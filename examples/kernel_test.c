@@ -150,6 +150,10 @@ int main(void)
             for (c = 0; c < 4; ++c)
                 memcpy(expected[c], values[k->output[0][c]],
                        sizeof(expected[c]));
+            /* Native kernels store outputs and spills, not every SSA
+             * intermediate. Clear old results to catch missing stores. */
+            for (i = k->uniform_count + k->input_count; i < k->count; ++i)
+                memset(values[k->schedule[i]], 0, sizeof(*values));
             _mesa_kernel_execute(k, values);
             for (c = 0; c < 4; ++c)
                 for (lane = 0; lane < 4; ++lane) {
@@ -205,6 +209,47 @@ int main(void)
         _mesa_kernel_destroy(k);
         branch[3].BranchTarget = 5;
         CHECK(!_mesa_kernel_create(&p));
+    }
+    /* Keep twenty independent varying values live before summing them.
+     * This exceeds the native allocator's ten resident registers. */
+    {
+        struct prog_instruction pressure[41];
+        p.Instructions = pressure;
+        p.NumInstructions = 41;
+        for (i = 0; i < 20; ++i) {
+            instruction(pressure + i, OPCODE_ADD, PROGRAM_TEMPORARY,
+                        i, WRITEMASK_X);
+            pressure[i].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+            pressure[i].SrcReg[1].Index = i;
+            p.LocalParams[i][0] = (GLfloat) i;
+        }
+        instruction(pressure + 20, OPCODE_MOV, PROGRAM_OUTPUT, 0,
+                    WRITEMASK_X);
+        pressure[20].SrcReg[0].File = PROGRAM_TEMPORARY;
+        for (i = 1; i < 20; ++i) {
+            instruction(pressure + 20 + i, OPCODE_ADD, PROGRAM_OUTPUT, 0,
+                        WRITEMASK_X);
+            pressure[20 + i].SrcReg[0].File = PROGRAM_OUTPUT;
+            pressure[20 + i].SrcReg[1].File = PROGRAM_TEMPORARY;
+            pressure[20 + i].SrcReg[1].Index = i;
+        }
+        instruction(pressure + 40, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        k = _mesa_kernel_create(&p);
+        CHECK(k);
+        values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+        CHECK(values);
+        _mesa_kernel_prepare(k, &p, NULL, values);
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                for (lane = 0; lane < 4; ++lane)
+                    values[i][lane] = (GLfloat) lane;
+        _mesa_kernel_execute(k, values);
+        for (lane = 0; lane < 4; ++lane)
+            CHECK(values[k->output[0][0]][lane] == 190.0f + 20.0f * lane);
+        printf("Register pressure check passed (%s backend)\n",
+               k->native ? "native" : (k->simd ? "SSE2" : "portable"));
+        free(values);
+        _mesa_kernel_destroy(k);
     }
     puts("Kernel compiler, portable and SIMD execution passed");
     return 0;

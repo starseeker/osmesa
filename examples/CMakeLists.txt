@@ -24,7 +24,17 @@ set_tests_properties(osmesa_glsl_kernel_portable PROPERTIES
 
 # Compile the internal backend directly: its symbols remain private in
 # libosmesa, and the portable executor can be tested without a GL context.
-add_executable(kernel_test kernel_test.c ../src/shader/prog_kernel.c)
+add_executable(kernel_test kernel_test.c ../src/shader/prog_kernel.c
+  ../src/shader/prog_kernel_jit.c)
+if (OSMESA_ENABLE_SHADER_JIT)
+  target_compile_definitions(kernel_test PRIVATE OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_kernel_native COMMAND kernel_test)
+  set_tests_properties(osmesa_kernel_native PROPERTIES
+    ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_glsl_kernel_native COMMAND gl2_ext_test)
+  set_tests_properties(osmesa_glsl_kernel_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
 target_include_directories(kernel_test PRIVATE
   ../src/main ../src/glapi ../src/shader)
 target_link_libraries(kernel_test ${M_LIBRARY})

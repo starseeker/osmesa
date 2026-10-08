@@ -1,0 +1,150 @@
+/* SPDX-License-Identifier: MIT
+ * Optional native backend. Unsupported platforms and allocation failures
+ * leave the portable/SIMD interpreter available without changing shaders.
+ */
+#include "glheader.h"
+#include "prog_kernel.h"
+
+#if defined(OSMESA_ENABLE_SHADER_JIT) && \
+    (defined(__x86_64__) || defined(_M_X64)) && \
+    (defined(_WIN32) || defined(__unix__) || defined(__APPLE__))
+#define KERNEL_NATIVE_X64 1
+#include <setjmp.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
+#endif
+
+struct kernel_assembler {
+    struct dasm_State *state;
+    jmp_buf oom;
+    GLint *registers;
+    GLuint *last_use;
+    GLubyte *outputs;
+    GLuint resident[10];
+    void *code;
+    size_t size;
+};
+
+/* DynASM's default allocator exits on OOM. Keep the old allocation alive
+ * on realloc failure and unwind only this optional compilation attempt. */
+#define Dst_DECL struct kernel_assembler *Dst
+#define Dst_REF (Dst->state)
+#define DASM_CHECKS
+/* Use the upstream byte-writing encoder to avoid unaligned C stores. */
+#define DASM_ALIGNED_WRITES
+#if defined(__GNUC__) || defined(__clang__)
+#define DASM_FDEF static __attribute__((unused))
+#else
+#define DASM_FDEF static
+#endif
+#define DASM_M_GROW(ctx, t, p, sz, need) do { \
+    size_t kernel_need = (need); \
+    if ((sz) < kernel_need) { \
+        size_t kernel_size = kernel_need < 16 ? 16 : kernel_need; \
+        void *kernel_mem = realloc((p), kernel_size); \
+        if (!kernel_mem) longjmp((ctx)->oom, 1); \
+        (p) = (t *) kernel_mem; \
+        (sz) = kernel_size; \
+    } \
+} while (0)
+#include "dynasm/dasm_proto.h"
+#include "dynasm/dasm_x86.h"
+
+static void *
+kernel_code_alloc(size_t size)
+{
+#ifdef _WIN32
+    return VirtualAlloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#else
+    void *code = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return code == MAP_FAILED ? NULL : code;
+#endif
+}
+
+static GLboolean
+kernel_code_seal(void *code, size_t size)
+{
+#ifdef _WIN32
+    DWORD previous;
+    if (!VirtualProtect(code, size, PAGE_EXECUTE_READ, &previous))
+        return GL_FALSE;
+    return FlushInstructionCache(GetCurrentProcess(), code, size) != 0;
+#else
+    return mprotect(code, size, PROT_READ | PROT_EXEC) == 0;
+#endif
+}
+
+static void
+kernel_code_free(void *code, size_t size)
+{
+    if (!code) return;
+#ifdef _WIN32
+    (void) size;
+    VirtualFree(code, 0, MEM_RELEASE);
+#else
+    munmap(code, size);
+#endif
+}
+
+#include "prog_kernel_x64.h"
+
+/* The assembler lives on the heap so allocation failure can unwind with
+ * setjmp without accessing automatic variables modified after setjmp. */
+static void
+kernel_native_compile(struct mesa_kernel *k)
+{
+    struct kernel_assembler *a = (struct kernel_assembler *)
+        calloc(1, sizeof(*a));
+    if (!a) return;
+    if (setjmp(a->oom)) goto cleanup;
+    a->registers = (GLint *) malloc(k->count * sizeof(GLint));
+    a->last_use = (GLuint *) calloc(k->count, sizeof(GLuint));
+    a->outputs = (GLubyte *) calloc(k->count, sizeof(GLubyte));
+    if (!a->registers || !a->last_use || !a->outputs) goto cleanup;
+    if (!kernel_x64_emit(a, k)) goto cleanup;
+    if (dasm_link(a, &a->size) != DASM_S_OK || !a->size) goto cleanup;
+    a->code = kernel_code_alloc(a->size);
+    if (!a->code || dasm_encode(a, a->code) != DASM_S_OK ||
+        !kernel_code_seal(a->code, a->size)) goto cleanup;
+    k->native_code = a->code;
+    k->native_size = a->size;
+    /* Both supported x64 ABIs use equally sized code and data pointers. */
+    memcpy(&k->native, &a->code, sizeof(k->native));
+    a->code = NULL;
+cleanup:
+    kernel_code_free(a->code, a->size);
+    if (a->state) dasm_free(a);
+    free(a->registers);
+    free(a->last_use);
+    free(a->outputs);
+    free(a);
+}
+#endif
+
+void
+_mesa_kernel_native_create(struct mesa_kernel *k)
+{
+#ifdef KERNEL_NATIVE_X64
+    const char *enable = getenv("OSMESA_KERNEL_JIT");
+    if (k->simd && enable && enable[0] && enable[0] != '0')
+        kernel_native_compile(k);
+#else
+    (void) k;
+#endif
+}
+
+void
+_mesa_kernel_native_destroy(struct mesa_kernel *k)
+{
+#ifdef KERNEL_NATIVE_X64
+    kernel_code_free(k->native_code, k->native_size);
+#else
+    (void) k;
+#endif
+}

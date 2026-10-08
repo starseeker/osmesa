@@ -37,6 +37,9 @@ struct mesa_kernel {
     /* Uniform, input, then varying nodes, each in dependency order. */
     GLuint *schedule;
     GLboolean simd;
+    void (*native)(GLfloat (*)[4]);
+    void *native_code;
+    size_t native_size;
 };
 
 extern struct mesa_kernel *
@@ -58,5 +61,8 @@ _mesa_kernel_run(const struct mesa_kernel *kernel, GLfloat (*values)[4]);
 extern void
 _mesa_kernel_execute(const struct mesa_kernel *kernel,
                      GLfloat (*values)[4]);
+
+extern void _mesa_kernel_native_create(struct mesa_kernel *kernel);
+extern void _mesa_kernel_native_destroy(struct mesa_kernel *kernel);
 
 #endif

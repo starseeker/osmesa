@@ -71,6 +71,17 @@ fragment inputs retain the span interpreter's perspective calculation.
 The backend is opt-in while its execution and compilation costs are being
 evaluated. Unsupported programs keep the established interpreter paths.
 
+Configure with `-DOSMESA_ENABLE_SHADER_JIT=ON` to build the optional x64
+DynASM experiment. In addition to `OSMESA_SHADER_KERNEL=1`, set
+`OSMESA_KERNEL_JIT=1` to request native SSE2 kernels. Generated functions
+retain intermediate values in registers and spill to caller-owned scratch.
+Executable memory is first writable, then sealed read/execute; allocation
+or protection failures retain the interpreter. Other architectures keep
+the C/SIMD backend. No external compiler, assembler, or Lua runtime is
+needed. Vendored-source provenance and regeneration instructions are in
+src/shader/dynasm/README. The Windows x64 ABI is implemented but must be
+validated on Windows before enabling this experiment in production.
+
 `fragment_bench --grid N` varies triangle size without changing viewport
 coverage. Its `unlit` and `pass` modes provide matching fixed-function and
 programmable color passes; lighting modes use the same white light.

@@ -518,15 +518,17 @@ _mesa_kernel_create(const struct gl_program *program)
         _mesa_kernel_destroy(k);
         k = NULL;
     }
+    if (k) _mesa_kernel_native_create(k);
     {
         const char *stats = getenv("OSMESA_KERNEL_STATS");
         if (stats && stats[0] && stats[0] != '0')
             fprintf(stderr, "OSMesa kernel: stage=%s instructions=%u "
-                    "values=%u uniform=%u inputs=%u accepted=%u pc=%u\n",
+                    "values=%u uniform=%u inputs=%u accepted=%u pc=%u "
+                    "native_bytes=%lu\n",
                 program->Target == GL_VERTEX_PROGRAM_ARB ? "vertex" :
                 "fragment", program->NumInstructions, k ? k->count : 0,
                 k ? k->uniform_count : 0, k ? k->input_count : 0,
-                k != NULL, pc);
+                k != NULL, pc, (unsigned long) (k ? k->native_size : 0));
     }
     free(b->hash);
     free(b);
@@ -537,6 +539,7 @@ void
 _mesa_kernel_destroy(struct mesa_kernel *kernel)
 {
     if (!kernel) return;
+    _mesa_kernel_native_destroy(kernel);
     free(kernel->nodes);
     free(kernel->schedule);
     free(kernel);
@@ -592,6 +595,7 @@ _mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
 void
 _mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
 {
+    if (k->native) { k->native(values); return; }
 #if KERNEL_SSE2
     GLuint step;
     const __m128 zero = _mm_setzero_ps();

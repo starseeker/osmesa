@@ -1,0 +1,197 @@
+/* SPDX-License-Identifier: MIT
+ * Generate with the command in dynasm/README; commit the generated header.
+ * The entry point takes packet scratch storage and uses no context pointers.
+ */
+|.arch x64
+|.section code
+|.actionlist kernel_actions
+
+static void
+kernel_x64_load(struct kernel_assembler *Dst, GLuint value, GLint target)
+{
+    GLint reg = Dst->registers[value];
+    if (reg >= 0) {
+        | movaps xmm(target), xmm(reg)
+    } else {
+        | movups xmm(target), [rax + value * 16]
+    }
+}
+
+static GLboolean
+kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
+{
+    GLuint step, i, c;
+    const GLuint first = k->uniform_count + k->input_count;
+    memset(Dst->registers, 0xff, k->count * sizeof(GLint));
+    memset(Dst->resident, 0xff, sizeof(Dst->resident));
+    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+        for (c = 0; c < 4; ++c)
+            if (k->output[i][c] != MESA_KERNEL_NONE)
+                Dst->outputs[k->output[i][c]] = 1;
+    for (step = first; step < k->count; ++step) {
+        const struct mesa_kernel_node *n = k->nodes + k->schedule[step];
+        GLuint arity = n->op <= MESA_K_RSQ ? 1 :
+            (n->op == MESA_K_SELECT ? 3 : 2);
+        for (c = 0; c < arity; ++c) Dst->last_use[n->src[c]] = step;
+    }
+    dasm_init(Dst, 1);
+    dasm_setupglobal(Dst, NULL, 0);
+    dasm_setup(Dst, kernel_actions);
+    |.code
+    /* ENDBR64 is a nop on CPUs without CET. It permits indirect entry
+     * when the embedding application enables branch tracking. */
+    |.byte 0xf3, 0x0f, 0x1e, 0xfa
+#ifdef _WIN32
+    | mov rax, rcx
+#else
+    | mov rax, rdi
+#endif
+    | mov edx, 0x3f800000
+    | movd xmm4, edx
+    | pshufd xmm4, xmm4, 0
+    | mov edx, 0x80000000
+    | movd xmm5, edx
+    | pshufd xmm5, xmm5, 0
+    for (step = first; step < k->count; ++step) {
+        GLuint id = k->schedule[step];
+        const struct mesa_kernel_node *n = k->nodes + id;
+#ifndef _WIN32
+        GLuint slot = 10;
+#endif
+        kernel_x64_load(Dst, n->src[0], 0);
+        if (n->op > MESA_K_RSQ) kernel_x64_load(Dst, n->src[1], 1);
+        switch (n->op) {
+        case MESA_K_NEG:
+            | xorps xmm0, xmm5
+            break;
+        case MESA_K_ABS:
+            | movaps xmm1, xmm5
+            | andnps xmm1, xmm0
+            | movaps xmm0, xmm1
+            break;
+        case MESA_K_FLOOR:
+            /* Every finite float with magnitude >= 2^23 is integral.
+             * Use integer conversion only for smaller values; preserve
+             * large values, infinities, NaNs, and the sign of zero. */
+            | movaps xmm1, xmm5
+            | andnps xmm1, xmm0
+            | mov edx, 0x4b000000
+            | movd xmm2, edx
+            | pshufd xmm2, xmm2, 0
+            | cmpps xmm1, xmm2, 1
+            | movaps xmm3, xmm1
+            | andps xmm1, xmm0
+            | cvttps2dq xmm1, xmm1
+            | cvtdq2ps xmm1, xmm1
+            | movaps xmm2, xmm0
+            | cmpps xmm2, xmm1, 1
+            | andps xmm2, xmm4
+            | subps xmm1, xmm2
+            | movaps xmm2, xmm5
+            | andps xmm2, xmm0
+            | orps xmm1, xmm2
+            | andps xmm1, xmm3
+            | andnps xmm3, xmm0
+            | orps xmm1, xmm3
+            | movaps xmm0, xmm1
+            break;
+        case MESA_K_RCP:
+            | movaps xmm1, xmm4
+            | divps xmm1, xmm0
+            | movaps xmm0, xmm1
+            break;
+        case MESA_K_RSQ:
+            | movaps xmm1, xmm5
+            | andnps xmm1, xmm0
+            | sqrtps xmm1, xmm1
+            | movaps xmm0, xmm4
+            | divps xmm0, xmm1
+            break;
+        case MESA_K_ADD:
+            | addps xmm0, xmm1
+            break;
+        case MESA_K_SUB:
+            | subps xmm0, xmm1
+            break;
+        case MESA_K_MUL:
+            | mulps xmm0, xmm1
+            break;
+        case MESA_K_MIN:
+            | minps xmm0, xmm1
+            break;
+        case MESA_K_MAX:
+            | maxps xmm0, xmm1
+            break;
+        case MESA_K_EQ:
+            | cmpps xmm0, xmm1, 0
+            | andps xmm0, xmm4
+            break;
+        case MESA_K_NE:
+            | cmpps xmm0, xmm1, 4
+            | andps xmm0, xmm4
+            break;
+        case MESA_K_LT:
+            | cmpps xmm0, xmm1, 1
+            | andps xmm0, xmm4
+            break;
+        case MESA_K_LE:
+            | cmpps xmm0, xmm1, 2
+            | andps xmm0, xmm4
+            break;
+        case MESA_K_GT:
+            | cmpps xmm1, xmm0, 1
+            | movaps xmm0, xmm1
+            | andps xmm0, xmm4
+            break;
+        case MESA_K_GE:
+            | cmpps xmm1, xmm0, 2
+            | movaps xmm0, xmm1
+            | andps xmm0, xmm4
+            break;
+        case MESA_K_SELECT:
+            kernel_x64_load(Dst, n->src[2], 2);
+            | xorps xmm3, xmm3
+            | cmpps xmm0, xmm3, 4
+            | andps xmm1, xmm0
+            | andnps xmm0, xmm2
+            | orps xmm0, xmm1
+            break;
+        default: return GL_FALSE;
+        }
+#ifdef _WIN32
+        /* Windows XMM6..15 are nonvolatile. The first Windows backend
+         * uses scratch slots so this stays a true leaf function: no
+         * stack adjustment, saved registers, or unwind table is needed. */
+        | movups [rax + id * 16], xmm0
+#else
+        /* Retain SSA values in XMM6..15. Expired values need no store;
+         * evict the value whose last use is furthest away if necessary.
+         * Scratch slots are only written for spills and shader outputs. */
+        for (i = 0; i < 10; ++i) {
+            GLuint old = Dst->resident[i];
+            if (old != MESA_KERNEL_NONE && Dst->last_use[old] <= step) {
+                Dst->registers[old] = -1;
+                Dst->resident[i] = MESA_KERNEL_NONE;
+            }
+            if (Dst->resident[i] == MESA_KERNEL_NONE) slot = i;
+        }
+        if (slot == 10) {
+            slot = 0;
+            for (i = 1; i < 10; ++i)
+                if (Dst->last_use[Dst->resident[i]] >
+                    Dst->last_use[Dst->resident[slot]]) slot = i;
+            i = Dst->resident[slot];
+            | movups [rax + i * 16], xmm(slot + 6)
+            Dst->registers[i] = -1;
+        }
+        Dst->resident[slot] = id;
+        Dst->registers[id] = slot + 6;
+        | movaps xmm(slot + 6), xmm0
+        if (Dst->outputs[id]) {
+            | movups [rax + id * 16], xmm0
+        }
+#endif
+    }
+    | ret
+    return GL_TRUE;
+}

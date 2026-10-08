@@ -8,6 +8,8 @@ include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag(-O2 O2_COMPILER_FLAG)
 check_cxx_compiler_flag(-O3 O3_COMPILER_FLAG)
 option(OSMESA_FAST "Use faster math (with reduced consistency cross platform)" ON)
+option(OSMESA_ENABLE_SHADER_JIT
+  "Build the optional experimental C/DynASM shader backend" OFF)
 
 find_package(Threads REQUIRED)
 if (WIN32)

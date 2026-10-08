@@ -98,6 +98,7 @@ set(osmesa_srcs
   shader/prog_execute.c
   shader/prog_instruction.c
   shader/prog_kernel.c
+  shader/prog_kernel_jit.c
   shader/prog_parameter.c
   shader/prog_print.c
   shader/prog_statevars.c
@@ -189,6 +190,9 @@ set(osmesa_srcs
   )
 
 add_library(osmesa SHARED ${osmesa_srcs})
+if (OSMESA_ENABLE_SHADER_JIT)
+  target_compile_definitions(osmesa PRIVATE OSMESA_ENABLE_SHADER_JIT)
+endif ()
 set_target_properties(osmesa PROPERTIES UNITY_BUILD ON)
 # grammar_mesa.c must not be merged into a unity batch because it directly
 # #includes grammar.c (a non-compiled .c file).  Files that use heavy
@@ -197,6 +201,7 @@ set_target_properties(osmesa PROPERTIES UNITY_BUILD ON)
 # translation-unit boundaries inside a batch.
 set_source_files_properties(
   shader/grammar/grammar_mesa.c
+  shader/prog_kernel_jit.c
   drivers/osmesa/osmesa.c
   math/m_translate.c
   math/m_xform.c
