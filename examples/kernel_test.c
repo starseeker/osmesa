@@ -116,6 +116,52 @@ int main(void)
         CHECK(k->output[0][0] != k->output[0][1]);
         _mesa_kernel_destroy(k);
     }
-    puts("Kernel compiler and portable execution passed");
+    /* Differential arithmetic coverage, including values outside the
+     * range of SSE float-to-int conversions and unordered comparisons. */
+    {
+        static const gl_inst_opcode ops[] = {
+            OPCODE_ADD, OPCODE_SUB, OPCODE_MUL, OPCODE_MAD,
+            OPCODE_MIN, OPCODE_MAX, OPCODE_ABS, OPCODE_FLR, OPCODE_FRC,
+            OPCODE_RCP, OPCODE_RSQ, OPCODE_DP3, OPCODE_DP4, OPCODE_XPD,
+            OPCODE_SEQ, OPCODE_SNE, OPCODE_SLT, OPCODE_SLE,
+            OPCODE_SGT, OPCODE_SGE
+        };
+        static const GLfloat sample[] = {
+            -1.25f, 0.0f, -0.0f, 1.0e20f, -1.0e20f, 0.25f
+        };
+        GLuint op, c;
+        p.Parameters = NULL;
+        for (op = 0; op < sizeof(ops) / sizeof(ops[0]); ++op) {
+            GLfloat expected[4][4];
+            instruction(inst, ops[op], PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+            inst[0].SrcReg[1].Index = 1;
+            inst[0].SrcReg[2].Index = 2;
+            k = _mesa_kernel_create(&p);
+            CHECK(k);
+            values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+            CHECK(values);
+            _mesa_kernel_prepare(k, &p, NULL, values);
+            for (i = 0; i < k->count; ++i)
+                if (k->nodes[i].op == MESA_K_INPUT)
+                    for (lane = 0; lane < 4; ++lane)
+                        values[i][lane] = sample[(lane +
+                            k->nodes[i].index + k->nodes[i].component) % 6];
+            _mesa_kernel_run(k, values);
+            for (c = 0; c < 4; ++c)
+                memcpy(expected[c], values[k->output[0][c]],
+                       sizeof(expected[c]));
+            _mesa_kernel_execute(k, values);
+            for (c = 0; c < 4; ++c)
+                for (lane = 0; lane < 4; ++lane) {
+                    GLfloat actual = values[k->output[0][c]][lane];
+                    GLfloat want = expected[c][lane];
+                    CHECK((actual != actual && want != want) ||
+                          memcmp(&actual, &want, sizeof(actual)) == 0);
+                }
+            free(values);
+            _mesa_kernel_destroy(k);
+        }
+    }
+    puts("Kernel compiler, portable and SIMD execution passed");
     return 0;
 }

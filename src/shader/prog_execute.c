@@ -44,6 +44,7 @@
 #include "prog_parameter.h"
 #include "prog_print.h"
 #include "slang_library_noise.h"
+#include "prog_kernel.h"
 
 #if defined(__SSE2__) || defined(_M_X64) || \
     (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -510,6 +511,9 @@ struct gl_program_fast {
     GLboolean batchSupported;
     GLboolean fragmentSimdSupported;
     GLbitfield fragmentInputMask;
+    struct mesa_kernel *kernel;
+    GLfloat (*kernelValues)[4];
+    GLboolean kernelFragmentBatch;
 };
 
 static GLboolean
@@ -832,6 +836,28 @@ _mesa_create_fast_program(GLcontext *ctx,
 	    }
 	}
     }
+    {
+        const char *enable = getenv("OSMESA_SHADER_KERNEL");
+        const char *disable;
+        if (enable && enable[0] && enable[0] != '0')
+            fast->kernel = _mesa_kernel_create(program);
+        if (fast->kernel) {
+            fast->kernelValues = (GLfloat (*)[4])
+                calloc(fast->kernel->count, sizeof(*fast->kernelValues));
+            if (!fast->kernelValues) {
+                _mesa_kernel_destroy(fast->kernel);
+                fast->kernel = NULL;
+            } else if (program->Target == GL_VERTEX_PROGRAM_ARB) {
+                disable = getenv("OSMESA_DISABLE_FAST_VERTEX_BATCH");
+                fast->batchSupported =
+                    !(disable && disable[0] && disable[0] != '0');
+            } else {
+                disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
+                fast->kernelFragmentBatch =
+                    !(disable && disable[0] && disable[0] != '0');
+            }
+        }
+    }
     return fast;
 
 unsupported:
@@ -845,7 +871,117 @@ _mesa_destroy_fast_program(struct gl_program_fast *program)
     if (!program)
 	return;
     free(program->instructions);
+    _mesa_kernel_destroy(program->kernel);
+    free(program->kernelValues);
     free(program);
+}
+
+void
+_mesa_prepare_fast_program(const struct gl_program_fast *program)
+{
+    if (program && program->kernel)
+        _mesa_kernel_prepare(program->kernel, program->machine->CurProgram,
+            (const GLfloat (*)[4]) program->machine->EnvParams,
+            program->kernelValues);
+}
+
+static void
+fast_kernel_fragment(const struct gl_program_fast *program,
+                     const GLuint columns[4])
+{
+    const struct mesa_kernel *k = program->kernel;
+    GLuint step, lane;
+    for (step = 0; step < k->input_count; ++step) {
+        GLuint i = k->schedule[k->uniform_count + step];
+        const struct mesa_kernel_node *n = k->nodes + i;
+        for (lane = 0; lane < 4; ++lane)
+            program->kernelValues[i][lane] =
+                program->machine->Attribs[n->index][columns[lane]]
+                                        [n->component];
+    }
+    _mesa_kernel_execute(k, program->kernelValues);
+}
+
+static void
+fast_kernel_single(const struct gl_program_fast *program)
+{
+    const struct mesa_kernel *k = program->kernel;
+    struct gl_program_machine *machine = program->machine;
+    GLuint i, component, lane, step;
+    if (machine->CurProgram->Target == GL_VERTEX_PROGRAM_ARB) {
+        for (step = 0; step < k->input_count; ++step) {
+            i = k->schedule[k->uniform_count + step];
+            const struct mesa_kernel_node *n = k->nodes + i;
+            for (lane = 0; lane < 4; ++lane)
+                program->kernelValues[i][lane] =
+                    machine->VertAttribs[n->index][n->component];
+        }
+        _mesa_kernel_execute(k, program->kernelValues);
+    } else {
+        GLuint columns[4];
+        for (lane = 0; lane < 4; ++lane) columns[lane] = machine->CurElement;
+        fast_kernel_fragment(program, columns);
+    }
+    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+        for (component = 0; component < 4; ++component)
+            if (k->output[i][component] != MESA_KERNEL_NONE)
+                machine->Outputs[i][component] =
+                    program->kernelValues[k->output[i][component]][0];
+}
+
+static GLuint
+fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
+                  GLuint numInputs, const GLuint *inputAttributes,
+                  const GLuint *inputSizes, const GLuint *inputStrides,
+                  const GLubyte *const *inputData, GLuint numOutputs,
+                  const GLuint *outputAttributes,
+                  GLubyte *const *outputData, const GLuint *outputStrides)
+{
+    const struct mesa_kernel *k = program->kernel;
+    GLuint binding[VERT_ATTRIB_MAX], base, i, lane, c, step;
+    const GLuint batchCount = count - count % 4;
+    if (!program->batchSupported ||
+        (numInputs && (!inputAttributes || !inputSizes ||
+                       !inputStrides || !inputData)) ||
+        (numOutputs && (!outputAttributes || !outputData || !outputStrides)))
+        return 0;
+    memset(binding, 0xff, sizeof(binding));
+    for (i = 0; i < numInputs; ++i) {
+        if (inputAttributes[i] >= VERT_ATTRIB_MAX) return 0;
+        binding[inputAttributes[i]] = i;
+    }
+    for (i = 0; i < VERT_ATTRIB_MAX; ++i)
+        if ((k->inputs & (1u << i)) && binding[i] == MESA_KERNEL_NONE)
+            return 0;
+    for (i = 0; i < numOutputs; ++i)
+        if (outputAttributes[i] >= MESA_KERNEL_OUTPUTS) return 0;
+    for (base = 0; base < batchCount; base += 4) {
+        for (step = 0; step < k->input_count; ++step) {
+            i = k->schedule[k->uniform_count + step];
+            const struct mesa_kernel_node *n = k->nodes + i;
+            GLuint slot;
+            slot = binding[n->index];
+            for (lane = 0; lane < 4; ++lane) {
+                const GLfloat *src = (const GLfloat *) (inputData[slot] +
+                    (base + lane) * inputStrides[slot]);
+                program->kernelValues[i][lane] =
+                    n->component < inputSizes[slot] ? src[n->component] :
+                    (n->component == 3 ? 1.0f : 0.0f);
+            }
+        }
+        _mesa_kernel_execute(k, program->kernelValues);
+        for (i = 0; i < numOutputs; ++i)
+            for (lane = 0; lane < 4; ++lane) {
+                GLfloat *dst = (GLfloat *) (outputData[i] +
+                    (base + lane) * outputStrides[i]);
+                for (c = 0; c < 4; ++c) {
+                    GLuint value = k->output[outputAttributes[i]][c];
+                    if (value != MESA_KERNEL_NONE)
+                        dst[c] = program->kernelValues[value][lane];
+                }
+            }
+    }
+    return batchCount;
 }
 
 static INLINE void
@@ -967,6 +1103,11 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 {
     struct gl_program_machine *machine = program->machine;
     GLuint pc;
+
+    if (program->kernel) {
+        fast_kernel_single(program);
+        return GL_TRUE;
+    }
 
     for (pc = 0; pc < program->count; ++pc) {
 	const struct gl_fast_instruction *instruction =
@@ -1410,7 +1551,8 @@ fast_fragment_simd_eval_condition(
 GLboolean
 _mesa_fast_fragment_simd_supported(const struct gl_program_fast *program)
 {
-    return program && program->fragmentSimdSupported;
+    return program && (program->kernelFragmentBatch ||
+                       program->fragmentSimdSupported);
 }
 
 GLboolean
@@ -1419,6 +1561,19 @@ _mesa_execute_fast_fragment_program_simd(
     const GLuint columns[4],
     GLfloat output[4][4])
 {
+    if (program && program->kernel) {
+        GLuint lane, component;
+        for (component = 0; component < 4; ++component)
+            if (program->kernel->output[FRAG_RESULT_COLR][component] ==
+                MESA_KERNEL_NONE) return GL_FALSE;
+        fast_kernel_fragment(program, columns);
+        for (lane = 0; lane < 4; ++lane)
+            for (component = 0; component < 4; ++component)
+                output[lane][component] = program->kernelValues[
+                    program->kernel->output[FRAG_RESULT_COLR][component]]
+                    [lane];
+        return GL_TRUE;
+    }
 #if MESA_FAST_PROGRAM_SIMD
     struct gl_fast_fragment_simd_machine state;
     struct {
@@ -2128,6 +2283,11 @@ _mesa_execute_fast_program_batch(
     GLubyte *const *outputData,
     const GLuint *outputStrides)
 {
+    _mesa_prepare_fast_program(program);
+    if (program && program->kernel)
+        return fast_kernel_batch(program, count, numInputs, inputAttributes,
+            inputSizes, inputStrides, inputData, numOutputs,
+            outputAttributes, outputData, outputStrides);
 #if MESA_FAST_PROGRAM_SIMD
     return fast_program_batch_simd(
 	program, count, numInputs, inputAttributes, inputSizes, inputStrides,

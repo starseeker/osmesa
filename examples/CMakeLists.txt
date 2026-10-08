@@ -15,6 +15,12 @@ add_test(NAME osmesa_glsl COMMAND gl2_ext_test)
 add_test(NAME osmesa_glsl_reference COMMAND gl2_ext_test)
 set_tests_properties(osmesa_glsl_reference PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+add_test(NAME osmesa_glsl_kernel COMMAND gl2_ext_test)
+set_tests_properties(osmesa_glsl_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_glsl_kernel_portable COMMAND gl2_ext_test)
+set_tests_properties(osmesa_glsl_kernel_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 
 # Compile the internal backend directly: its symbols remain private in
 # libosmesa, and the portable executor can be tested without a GL context.

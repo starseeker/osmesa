@@ -33,6 +33,10 @@ struct mesa_kernel {
     GLuint output[MESA_KERNEL_OUTPUTS][4];
     GLbitfield inputs;
     GLuint uniform_count;
+    GLuint input_count;
+    /* Uniform, input, then varying nodes, each in dependency order. */
+    GLuint *schedule;
+    GLboolean simd;
 };
 
 extern struct mesa_kernel *
@@ -50,5 +54,9 @@ _mesa_kernel_prepare(const struct mesa_kernel *kernel,
 
 extern void
 _mesa_kernel_run(const struct mesa_kernel *kernel, GLfloat (*values)[4]);
+
+extern void
+_mesa_kernel_execute(const struct mesa_kernel *kernel,
+                     GLfloat (*values)[4]);
 
 #endif

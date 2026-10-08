@@ -90,6 +90,9 @@ _mesa_create_fast_program(GLcontext *ctx,
 extern void
 _mesa_destroy_fast_program(struct gl_program_fast *program);
 
+extern void
+_mesa_prepare_fast_program(const struct gl_program_fast *program);
+
 extern GLboolean
 _mesa_execute_fast_program(const struct gl_program_fast *program);
 

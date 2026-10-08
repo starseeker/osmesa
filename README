@@ -60,6 +60,19 @@ Useful diagnostic controls are:
 * `OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1`
 * `OSMESA_FRAGMENT_STATS=1`
 
+An experimental component-SSA backend can be selected with
+`OSMESA_SHADER_KERNEL=1`. It eliminates unused components and register
+copies, evaluates uniform-only arithmetic once per vertex batch or span,
+and executes supported arithmetic through a portable C or SSE2 packet
+executor. `OSMESA_DISABLE_KERNEL_SIMD=1` selects its portable executor.
+The backend is opt-in while its execution and compilation costs are being
+evaluated. Unsupported programs keep the established interpreter paths.
+
+`fragment_bench --grid N` varies triangle size without changing viewport
+coverage. Its `unlit` and `pass` modes provide matching fixed-function and
+programmable color passes; lighting modes use the same white light.
+Grid timings include vertex and triangle processing, not only shading.
+
 This is still a span rasterizer, not a tiled JIT renderer.  Small triangles
 frequently produce one-pixel spans which cannot fill a four-lane packet, and
 the retained instruction plan still incurs interpreter dispatch.  Applications

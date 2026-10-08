@@ -244,6 +244,7 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
 	    program->Base.NumInstructions;
     }
     fast = swrast->FragProgFast;
+    _mesa_prepare_fast_program(fast);
     useSimd =
 	outputsWritten == (1u << FRAG_RESULT_COLR) &&
 	_mesa_fast_fragment_simd_supported(fast);

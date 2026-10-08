@@ -9,6 +9,14 @@
 #include "prog_instruction.h"
 #include "prog_parameter.h"
 
+#if defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define KERNEL_SSE2 1
+#else
+#define KERNEL_SSE2 0
+#endif
+
 /* Bound compilation memory and the quadratic worst case of malformed
  * input. The hash table stays at most half full. */
 #define KERNEL_MAX_NODES 16384
@@ -330,6 +338,19 @@ kernel_compact(struct mesa_kernel *k)
                 k->output[i][c] = map[k->output[i][c]];
     k->count = count;
     free(map);
+    k->schedule = (GLuint *) malloc(count * sizeof(GLuint));
+    if (!k->schedule) return GL_FALSE;
+    count = 0;
+    for (i = 0; i < k->count; ++i)
+        if (k->nodes[i].uniform) k->schedule[count++] = i;
+    for (i = 0; i < k->count; ++i)
+        if (k->nodes[i].op == MESA_K_INPUT) {
+            k->schedule[count++] = i;
+            ++k->input_count;
+        }
+    for (i = 0; i < k->count; ++i)
+        if (!k->nodes[i].uniform && k->nodes[i].op != MESA_K_INPUT)
+            k->schedule[count++] = i;
     return GL_TRUE;
 }
 
@@ -347,6 +368,11 @@ _mesa_kernel_create(const struct gl_program *program)
     k = (struct mesa_kernel *) calloc(1, sizeof(*k));
     if (!b || !k) { free(b); free(k); return NULL; }
     b->kernel = k;
+    {
+        const char *disable = getenv("OSMESA_DISABLE_KERNEL_SIMD");
+        k->simd = KERNEL_SSE2 &&
+            !(disable && disable[0] && disable[0] != '0');
+    }
     b->source = program;
     b->hash = (GLuint *) calloc(KERNEL_HASH_SIZE, sizeof(GLuint));
     if (!b->hash) { free(b); free(k); return NULL; }
@@ -389,6 +415,7 @@ _mesa_kernel_destroy(struct mesa_kernel *kernel)
 {
     if (!kernel) return;
     free(kernel->nodes);
+    free(kernel->schedule);
     free(kernel);
 }
 
@@ -397,11 +424,11 @@ _mesa_kernel_prepare(const struct mesa_kernel *k,
                      const struct gl_program *program,
                      const GLfloat (*env)[4], GLfloat (*values)[4])
 {
-    GLuint i, lane;
-    for (i = 0; i < k->count; ++i) {
+    GLuint step, lane;
+    for (step = 0; step < k->uniform_count; ++step) {
+        GLuint i = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + i;
         GLfloat value;
-        if (!n->uniform) continue;
         if (n->op == MESA_K_CONST) value = n->literal;
         else if (n->op == MESA_K_PARAM) {
             const GLfloat (*params)[4];
@@ -425,15 +452,73 @@ _mesa_kernel_prepare(const struct mesa_kernel *k,
 void
 _mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
 {
-    GLuint i, lane;
-    for (i = 0; i < k->count; ++i) {
+    GLuint step, lane;
+    for (step = k->uniform_count + k->input_count;
+         step < k->count; ++step) {
+        GLuint i = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + i;
         GLuint arity = kernel_arity(n->op);
-        if (n->uniform || n->op == MESA_K_INPUT) continue;
         for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane)
             values[i][lane] = kernel_scalar(n->op,
                 values[n->src[0]][lane],
                 arity > 1 ? values[n->src[1]][lane] : 0.0f,
                 arity > 2 ? values[n->src[2]][lane] : 0.0f);
     }
+}
+
+void
+_mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
+{
+#if KERNEL_SSE2
+    GLuint step;
+    const __m128 zero = _mm_setzero_ps();
+    const __m128 one = _mm_set1_ps(1.0f);
+    const __m128 sign = _mm_set1_ps(-0.0f);
+    if (!k->simd) { _mesa_kernel_run(k, values); return; }
+    for (step = k->uniform_count + k->input_count;
+         step < k->count; ++step) {
+        GLuint i = k->schedule[step];
+        const struct mesa_kernel_node *n = k->nodes + i;
+        __m128 a, b = zero, c, result;
+        a = _mm_loadu_ps(values[n->src[0]]);
+        if (kernel_arity(n->op) > 1)
+            b = _mm_loadu_ps(values[n->src[1]]);
+        switch (n->op) {
+        case MESA_K_NEG: result = _mm_xor_ps(a, sign); break;
+        case MESA_K_ABS: result = _mm_andnot_ps(sign, a); break;
+        case MESA_K_FLOOR: {
+            GLuint lane;
+            for (lane = 0; lane < 4; ++lane)
+                values[i][lane] = (GLfloat) floor(values[n->src[0]][lane]);
+            continue;
+        }
+        case MESA_K_RCP: result = _mm_div_ps(one, a); break;
+        case MESA_K_RSQ:
+            result = _mm_div_ps(one, _mm_sqrt_ps(_mm_andnot_ps(sign, a)));
+            break;
+        case MESA_K_ADD: result = _mm_add_ps(a, b); break;
+        case MESA_K_SUB: result = _mm_sub_ps(a, b); break;
+        case MESA_K_MUL: result = _mm_mul_ps(a, b); break;
+        /* SSE min/max choose the second operand for equal or unordered
+         * values, matching the scalar conditional expressions. */
+        case MESA_K_MIN: result = _mm_min_ps(a, b); break;
+        case MESA_K_MAX: result = _mm_max_ps(a, b); break;
+        case MESA_K_EQ: result = _mm_and_ps(_mm_cmpeq_ps(a, b), one); break;
+        case MESA_K_NE: result = _mm_and_ps(_mm_cmpneq_ps(a, b), one); break;
+        case MESA_K_LT: result = _mm_and_ps(_mm_cmplt_ps(a, b), one); break;
+        case MESA_K_LE: result = _mm_and_ps(_mm_cmple_ps(a, b), one); break;
+        case MESA_K_GT: result = _mm_and_ps(_mm_cmpgt_ps(a, b), one); break;
+        case MESA_K_GE: result = _mm_and_ps(_mm_cmpge_ps(a, b), one); break;
+        case MESA_K_SELECT:
+            a = _mm_cmpneq_ps(a, zero);
+            c = _mm_loadu_ps(values[n->src[2]]);
+            result = _mm_or_ps(_mm_and_ps(a, b), _mm_andnot_ps(a, c));
+            break;
+        default: continue;
+        }
+        _mm_storeu_ps(values[i], result);
+    }
+#else
+    _mesa_kernel_run(k, values);
+#endif
 }
