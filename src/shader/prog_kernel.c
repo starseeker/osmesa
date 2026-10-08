@@ -1,0 +1,439 @@
+/* SPDX-License-Identifier: MIT
+ *
+ * Lower the existing Mesa instruction stream to component SSA. This is
+ * intentionally a bounded arithmetic compiler: rejection is atomic and
+ * callers keep the established interpreter for unsupported programs.
+ */
+#include "glheader.h"
+#include "prog_kernel.h"
+#include "prog_instruction.h"
+#include "prog_parameter.h"
+
+/* Bound compilation memory and the quadratic worst case of malformed
+ * input. The hash table stays at most half full. */
+#define KERNEL_MAX_NODES 16384
+#define KERNEL_HASH_SIZE (2 * KERNEL_MAX_NODES)
+
+struct kernel_builder {
+    struct mesa_kernel *kernel;
+    const struct gl_program *source;
+    GLuint temporary[MAX_PROGRAM_TEMPS][4];
+    GLuint *hash;
+    GLuint capacity;
+    GLboolean failed;
+};
+
+static GLuint
+kernel_arity(enum mesa_kernel_op op)
+{
+    if (op <= MESA_K_PARAM) return 0;
+    if (op <= MESA_K_RSQ) return 1;
+    if (op == MESA_K_SELECT) return 3;
+    return 2;
+}
+
+static GLfloat
+kernel_scalar(enum mesa_kernel_op op, GLfloat a, GLfloat b, GLfloat c)
+{
+    switch (op) {
+    case MESA_K_NEG: return -a;
+    case MESA_K_ABS: return (GLfloat) fabs(a);
+    case MESA_K_FLOOR: return (GLfloat) floor(a);
+    case MESA_K_RCP: return 1.0f / a;
+    case MESA_K_RSQ: return 1.0f / (GLfloat) sqrt(fabs(a));
+    case MESA_K_ADD: return a + b;
+    case MESA_K_SUB: return a - b;
+    case MESA_K_MUL: return a * b;
+    case MESA_K_MIN: return a < b ? a : b;
+    case MESA_K_MAX: return a > b ? a : b;
+    case MESA_K_EQ: return a == b ? 1.0f : 0.0f;
+    case MESA_K_NE: return a != b ? 1.0f : 0.0f;
+    case MESA_K_LT: return a < b ? 1.0f : 0.0f;
+    case MESA_K_LE: return a <= b ? 1.0f : 0.0f;
+    case MESA_K_GT: return a > b ? 1.0f : 0.0f;
+    case MESA_K_GE: return a >= b ? 1.0f : 0.0f;
+    case MESA_K_SELECT: return a != 0.0f ? b : c;
+    default: return 0.0f;
+    }
+}
+
+static GLuint
+kernel_intern(struct kernel_builder *b, struct mesa_kernel_node node)
+{
+    struct mesa_kernel *k = b->kernel;
+    GLuint hash = 2166136261u, slot, i, bits;
+    const GLuint arity = kernel_arity(node.op);
+
+    if (b->failed) return MESA_KERNEL_NONE;
+    node.uniform = node.op != MESA_K_INPUT;
+    for (i = 0; i < arity; ++i) {
+        if (node.src[i] >= k->count) {
+            b->failed = GL_TRUE;
+            return MESA_KERNEL_NONE;
+        }
+        node.uniform &= k->nodes[node.src[i]].uniform;
+    }
+    /* Compare float bit patterns: +0 and -0 must not become aliases. */
+    memcpy(&bits, &node.literal, sizeof(bits));
+    hash = (hash ^ node.op) * 16777619u;
+    hash = (hash ^ bits) * 16777619u;
+    hash = (hash ^ node.file) * 16777619u;
+    hash = (hash ^ node.index) * 16777619u;
+    hash = (hash ^ node.component) * 16777619u;
+    for (i = 0; i < arity; ++i)
+        hash = (hash ^ node.src[i]) * 16777619u;
+    slot = hash % KERNEL_HASH_SIZE;
+    while (b->hash[slot]) {
+        GLuint id = b->hash[slot] - 1;
+        if (memcmp(&k->nodes[id], &node, sizeof(node)) == 0)
+            return id;
+        slot = (slot + 1) % KERNEL_HASH_SIZE;
+    }
+    if (k->count == KERNEL_MAX_NODES) {
+        b->failed = GL_TRUE;
+        return MESA_KERNEL_NONE;
+    }
+    if (k->count == b->capacity) {
+        GLuint capacity = b->capacity ? 2 * b->capacity : 64;
+        struct mesa_kernel_node *nodes = (struct mesa_kernel_node *)
+            realloc(k->nodes, capacity * sizeof(*nodes));
+        if (!nodes) {
+            b->failed = GL_TRUE;
+            return MESA_KERNEL_NONE;
+        }
+        b->capacity = capacity;
+        k->nodes = nodes;
+    }
+    k->nodes[k->count] = node;
+    b->hash[slot] = k->count + 1;
+    return k->count++;
+}
+
+static GLuint
+kernel_literal(struct kernel_builder *b, GLfloat value)
+{
+    struct mesa_kernel_node n;
+    memset(&n, 0, sizeof(n));
+    n.op = MESA_K_CONST;
+    n.literal = value;
+    return kernel_intern(b, n);
+}
+
+static GLuint
+kernel_op(struct kernel_builder *b, enum mesa_kernel_op op,
+          GLuint a, GLuint c, GLuint d)
+{
+    struct mesa_kernel_node n;
+    const GLuint arity = kernel_arity(op);
+    GLboolean constant = GL_TRUE;
+    GLfloat value[3] = {0, 0, 0};
+    GLuint i;
+    memset(&n, 0, sizeof(n));
+    n.op = op;
+    n.src[0] = a;
+    if (arity > 1) n.src[1] = c;
+    if (arity > 2) n.src[2] = d;
+    for (i = 0; i < arity; ++i) {
+        if (n.src[i] >= b->kernel->count) {
+            b->failed = GL_TRUE;
+            return MESA_KERNEL_NONE;
+        }
+        constant &= b->kernel->nodes[n.src[i]].op == MESA_K_CONST;
+        value[i] = b->kernel->nodes[n.src[i]].literal;
+    }
+    if (constant)
+        return kernel_literal(b, kernel_scalar(op, value[0],
+                                              value[1], value[2]));
+    /* Do not reassociate floating point expressions or apply x*0/x+0
+     * identities. Those change NaNs, signed zero, or rounding. */
+    return kernel_intern(b, n);
+}
+
+static GLuint
+kernel_source(struct kernel_builder *b,
+              const struct prog_src_register *s, GLuint component)
+{
+    struct mesa_kernel_node n;
+    GLuint value = MESA_KERNEL_NONE;
+    const GLuint swizzle = GET_SWZ(s->Swizzle, component);
+    const GLint index = s->Index;
+    memset(&n, 0, sizeof(n));
+    if (s->RelAddr || index < 0 || swizzle > 3) goto reject;
+    switch (s->File) {
+    case PROGRAM_TEMPORARY:
+        if (index >= MAX_PROGRAM_TEMPS) goto reject;
+        value = b->temporary[index][swizzle];
+        break;
+    case PROGRAM_OUTPUT:
+        if (index >= MESA_KERNEL_OUTPUTS) goto reject;
+        value = b->kernel->output[index][swizzle];
+        break;
+    case PROGRAM_INPUT:
+        if (index >= (b->source->Target == GL_VERTEX_PROGRAM_ARB ?
+                      (GLint) VERT_ATTRIB_MAX :
+                      (GLint) FRAG_ATTRIB_MAX)) goto reject;
+        n.op = MESA_K_INPUT;
+        n.index = index;
+        n.component = swizzle;
+        value = kernel_intern(b, n);
+        break;
+    case PROGRAM_LOCAL_PARAM:
+    case PROGRAM_ENV_PARAM:
+    case PROGRAM_STATE_VAR:
+    case PROGRAM_UNIFORM:
+    case PROGRAM_NAMED_PARAM:
+    case PROGRAM_CONSTANT:
+        if (s->File == PROGRAM_LOCAL_PARAM) {
+            if (index >= MAX_PROGRAM_LOCAL_PARAMS) goto reject;
+        } else if (s->File == PROGRAM_ENV_PARAM) {
+            if (index >= MAX_PROGRAM_ENV_PARAMS) goto reject;
+        } else if (!b->source->Parameters ||
+                   (GLuint) index >= b->source->Parameters->NumParameters)
+            goto reject;
+        if (s->File == PROGRAM_CONSTANT) {
+            value = kernel_literal(b,
+                b->source->Parameters->ParameterValues[index][swizzle]);
+        } else {
+            n.op = MESA_K_PARAM;
+            n.file = s->File;
+            n.index = index;
+            n.component = swizzle;
+            value = kernel_intern(b, n);
+        }
+        break;
+    default: goto reject;
+    }
+    if (value == MESA_KERNEL_NONE) goto reject;
+    /* The accepted ARB/GLSL instruction model negates whole operands. */
+    if (s->NegateBase && s->NegateBase != NEGATE_XYZW) goto reject;
+    if (s->NegateBase) value = kernel_op(b, MESA_K_NEG, value, 0, 0);
+    if (s->Abs) value = kernel_op(b, MESA_K_ABS, value, 0, 0);
+    if (s->NegateAbs) value = kernel_op(b, MESA_K_NEG, value, 0, 0);
+    return value;
+reject:
+    b->failed = GL_TRUE;
+    return MESA_KERNEL_NONE;
+}
+
+static GLuint
+kernel_component(struct kernel_builder *b,
+                 const struct prog_instruction *inst, GLuint component)
+{
+    const struct prog_src_register *s = inst->SrcReg;
+    enum mesa_kernel_op op;
+    GLuint a, c, d, value, i;
+    switch (inst->Opcode) {
+    case OPCODE_DP3:
+    case OPCODE_DP4:
+        value = MESA_KERNEL_NONE;
+        for (i = 0; i < (inst->Opcode == OPCODE_DP3 ? 3u : 4u); ++i) {
+            a = kernel_source(b, s, i);
+            c = kernel_source(b, s + 1, i);
+            d = kernel_op(b, MESA_K_MUL, a, c, 0);
+            value = i ? kernel_op(b, MESA_K_ADD, value, d, 0) : d;
+        }
+        return value;
+    case OPCODE_RCP:
+    case OPCODE_RSQ:
+        a = kernel_source(b, s, 0);
+        return kernel_op(b, inst->Opcode == OPCODE_RCP ?
+                         MESA_K_RCP : MESA_K_RSQ, a, 0, 0);
+    case OPCODE_XPD:
+        if (component == 3) return kernel_literal(b, 1.0f);
+        a = kernel_source(b, s, (component + 1) % 3);
+        c = kernel_source(b, s + 1, (component + 2) % 3);
+        value = kernel_op(b, MESA_K_MUL, a, c, 0);
+        a = kernel_source(b, s, (component + 2) % 3);
+        c = kernel_source(b, s + 1, (component + 1) % 3);
+        d = kernel_op(b, MESA_K_MUL, a, c, 0);
+        return kernel_op(b, MESA_K_SUB, value, d, 0);
+    default: break;
+    }
+    a = kernel_source(b, s, component);
+    switch (inst->Opcode) {
+    case OPCODE_MOV: return a;
+    case OPCODE_ABS: return kernel_op(b, MESA_K_ABS, a, 0, 0);
+    case OPCODE_FLR: return kernel_op(b, MESA_K_FLOOR, a, 0, 0);
+    case OPCODE_FRC:
+        c = kernel_op(b, MESA_K_FLOOR, a, 0, 0);
+        return kernel_op(b, MESA_K_SUB, a, c, 0);
+    case OPCODE_ADD: op = MESA_K_ADD; break;
+    case OPCODE_SUB: op = MESA_K_SUB; break;
+    case OPCODE_MUL: op = MESA_K_MUL; break;
+    case OPCODE_MIN: op = MESA_K_MIN; break;
+    case OPCODE_MAX: op = MESA_K_MAX; break;
+    case OPCODE_SEQ: op = MESA_K_EQ; break;
+    case OPCODE_SNE: op = MESA_K_NE; break;
+    case OPCODE_SLT: op = MESA_K_LT; break;
+    case OPCODE_SLE: op = MESA_K_LE; break;
+    case OPCODE_SGT: op = MESA_K_GT; break;
+    case OPCODE_SGE: op = MESA_K_GE; break;
+    case OPCODE_MAD:
+        c = kernel_source(b, s + 1, component);
+        d = kernel_source(b, s + 2, component);
+        value = kernel_op(b, MESA_K_MUL, a, c, 0);
+        return kernel_op(b, MESA_K_ADD, value, d, 0);
+    default:
+        b->failed = GL_TRUE;
+        return MESA_KERNEL_NONE;
+    }
+    c = kernel_source(b, s + 1, component);
+    return kernel_op(b, op, a, c, 0);
+}
+
+static GLboolean
+kernel_opcode_supported(gl_inst_opcode op)
+{
+    switch (op) {
+    case OPCODE_MOV: case OPCODE_ABS: case OPCODE_FLR: case OPCODE_FRC:
+    case OPCODE_RCP: case OPCODE_RSQ: case OPCODE_DP3: case OPCODE_DP4:
+    case OPCODE_XPD: case OPCODE_ADD: case OPCODE_SUB: case OPCODE_MUL:
+    case OPCODE_MAD: case OPCODE_MIN: case OPCODE_MAX: case OPCODE_SEQ:
+    case OPCODE_SNE: case OPCODE_SLT: case OPCODE_SLE: case OPCODE_SGT:
+    case OPCODE_SGE:
+        return GL_TRUE;
+    default:
+        return GL_FALSE;
+    }
+}
+
+/* Mark from observable outputs, then compact in topological order.
+ * Unused components and intermediate moves disappear before execution. */
+static GLboolean
+kernel_compact(struct mesa_kernel *k)
+{
+    GLuint *map = (GLuint *) calloc(k->count, sizeof(*map));
+    GLuint i, c, count = 0;
+    if (!map) return GL_FALSE;
+    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+        for (c = 0; c < 4; ++c)
+            if (k->output[i][c] != MESA_KERNEL_NONE)
+                map[k->output[i][c]] = 1;
+    for (i = k->count; i-- > 0;)
+        if (map[i])
+            for (c = 0; c < kernel_arity(k->nodes[i].op); ++c)
+                map[k->nodes[i].src[c]] = 1;
+    for (i = 0; i < k->count; ++i) {
+        struct mesa_kernel_node n;
+        if (!map[i]) continue;
+        map[i] = count;
+        n = k->nodes[i];
+        for (c = 0; c < kernel_arity(n.op); ++c)
+            n.src[c] = map[n.src[c]];
+        k->nodes[count++] = n;
+        if (n.op == MESA_K_INPUT) k->inputs |= 1u << n.index;
+        if (n.uniform) ++k->uniform_count;
+    }
+    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+        for (c = 0; c < 4; ++c)
+            if (k->output[i][c] != MESA_KERNEL_NONE)
+                k->output[i][c] = map[k->output[i][c]];
+    k->count = count;
+    free(map);
+    return GL_TRUE;
+}
+
+struct mesa_kernel *
+_mesa_kernel_create(const struct gl_program *program)
+{
+    struct kernel_builder *b;
+    struct mesa_kernel *k;
+    GLuint pc;
+    GLboolean ended = GL_FALSE;
+    if (!program || !program->Instructions ||
+        (program->Target != GL_VERTEX_PROGRAM_ARB &&
+         program->Target != GL_FRAGMENT_PROGRAM_ARB)) return NULL;
+    b = (struct kernel_builder *) calloc(1, sizeof(*b));
+    k = (struct mesa_kernel *) calloc(1, sizeof(*k));
+    if (!b || !k) { free(b); free(k); return NULL; }
+    b->kernel = k;
+    b->source = program;
+    b->hash = (GLuint *) calloc(KERNEL_HASH_SIZE, sizeof(GLuint));
+    if (!b->hash) { free(b); free(k); return NULL; }
+    memset(b->temporary, 0xff, sizeof(b->temporary));
+    memset(k->output, 0xff, sizeof(k->output));
+    for (pc = 0; pc < program->NumInstructions && !b->failed; ++pc) {
+        const struct prog_instruction *inst = program->Instructions + pc;
+        GLuint value[4], c, *destination;
+        if (inst->Opcode == OPCODE_END) { ended = GL_TRUE; break; }
+        if (inst->Opcode == OPCODE_NOP) continue;
+        if (!kernel_opcode_supported(inst->Opcode) ||
+            inst->CondUpdate || inst->DstReg.CondMask != COND_TR ||
+            inst->SaturateMode != SATURATE_OFF) break;
+        if (inst->DstReg.File == PROGRAM_TEMPORARY &&
+            inst->DstReg.Index < MAX_PROGRAM_TEMPS)
+            destination = b->temporary[inst->DstReg.Index];
+        else if (inst->DstReg.File == PROGRAM_OUTPUT &&
+                 inst->DstReg.Index < MESA_KERNEL_OUTPUTS)
+            destination = k->output[inst->DstReg.Index];
+        else break;
+        /* Fetch before publishing: a swizzled write may alias its source. */
+        for (c = 0; c < 4; ++c)
+            if (inst->DstReg.WriteMask & (1u << c))
+                value[c] = kernel_component(b, inst, c);
+        for (c = 0; c < 4; ++c)
+            if (inst->DstReg.WriteMask & (1u << c))
+                destination[c] = value[c];
+    }
+    if (b->failed || !ended || !k->count || !kernel_compact(k)) {
+        _mesa_kernel_destroy(k);
+        k = NULL;
+    }
+    free(b->hash);
+    free(b);
+    return k;
+}
+
+void
+_mesa_kernel_destroy(struct mesa_kernel *kernel)
+{
+    if (!kernel) return;
+    free(kernel->nodes);
+    free(kernel);
+}
+
+void
+_mesa_kernel_prepare(const struct mesa_kernel *k,
+                     const struct gl_program *program,
+                     const GLfloat (*env)[4], GLfloat (*values)[4])
+{
+    GLuint i, lane;
+    for (i = 0; i < k->count; ++i) {
+        const struct mesa_kernel_node *n = k->nodes + i;
+        GLfloat value;
+        if (!n->uniform) continue;
+        if (n->op == MESA_K_CONST) value = n->literal;
+        else if (n->op == MESA_K_PARAM) {
+            const GLfloat (*params)[4];
+            if (n->file == PROGRAM_ENV_PARAM) params = env;
+            else if (n->file == PROGRAM_LOCAL_PARAM)
+                params = program->LocalParams;
+            else params = (const GLfloat (*)[4])
+                program->Parameters->ParameterValues;
+            value = params[n->index][n->component];
+        } else {
+            GLuint arity = kernel_arity(n->op);
+            value = kernel_scalar(n->op, values[n->src[0]][0],
+                arity > 1 ? values[n->src[1]][0] : 0.0f,
+                arity > 2 ? values[n->src[2]][0] : 0.0f);
+        }
+        for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane)
+            values[i][lane] = value;
+    }
+}
+
+void
+_mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
+{
+    GLuint i, lane;
+    for (i = 0; i < k->count; ++i) {
+        const struct mesa_kernel_node *n = k->nodes + i;
+        GLuint arity = kernel_arity(n->op);
+        if (n->uniform || n->op == MESA_K_INPUT) continue;
+        for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane)
+            values[i][lane] = kernel_scalar(n->op,
+                values[n->src[0]][lane],
+                arity > 1 ? values[n->src[1]][lane] : 0.0f,
+                arity > 2 ? values[n->src[2]][lane] : 0.0f);
+    }
+}

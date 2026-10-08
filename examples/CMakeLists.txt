@@ -16,6 +16,14 @@ add_test(NAME osmesa_glsl_reference COMMAND gl2_ext_test)
 set_tests_properties(osmesa_glsl_reference PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 
+# Compile the internal backend directly: its symbols remain private in
+# libosmesa, and the portable executor can be tested without a GL context.
+add_executable(kernel_test kernel_test.c ../src/shader/prog_kernel.c)
+target_include_directories(kernel_test PRIVATE
+  ../src/main ../src/glapi ../src/shader)
+target_link_libraries(kernel_test ${M_LIBRARY})
+add_test(NAME osmesa_kernel COMMAND kernel_test)
+
 add_executable(texfloat texfloat.c)
 target_link_libraries(texfloat osmesa ${M_LIBRARY} ${CMAKE_THREAD_LIBS_INIT})
 set_property(TARGET texfloat APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")

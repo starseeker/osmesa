@@ -97,6 +97,7 @@ set(osmesa_srcs
   shader/nvvertparse.c
   shader/prog_execute.c
   shader/prog_instruction.c
+  shader/prog_kernel.c
   shader/prog_parameter.c
   shader/prog_print.c
   shader/prog_statevars.c

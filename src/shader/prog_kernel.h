@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef PROG_KERNEL_H
+#define PROG_KERNEL_H
+
+#include "mtypes.h"
+
+/* A value is one shader component across four independent invocations.
+ * SSA indices make swizzles and moves aliases rather than runtime work.
+ * The compiled object owns no context, uniform, or invocation pointers. */
+#define MESA_KERNEL_WIDTH 4
+#define MESA_KERNEL_NONE (~0u)
+#define MESA_KERNEL_OUTPUTS VERT_RESULT_MAX
+
+enum mesa_kernel_op {
+    MESA_K_CONST, MESA_K_INPUT, MESA_K_PARAM,
+    MESA_K_NEG, MESA_K_ABS, MESA_K_FLOOR, MESA_K_RCP, MESA_K_RSQ,
+    MESA_K_ADD, MESA_K_SUB, MESA_K_MUL, MESA_K_MIN, MESA_K_MAX,
+    MESA_K_EQ, MESA_K_NE, MESA_K_LT, MESA_K_LE, MESA_K_GT, MESA_K_GE,
+    MESA_K_SELECT
+};
+
+struct mesa_kernel_node {
+    enum mesa_kernel_op op;
+    GLuint src[3];
+    GLuint file, index, component;
+    GLfloat literal;
+    GLboolean uniform;
+};
+
+struct mesa_kernel {
+    struct mesa_kernel_node *nodes;
+    GLuint count;
+    GLuint output[MESA_KERNEL_OUTPUTS][4];
+    GLbitfield inputs;
+    GLuint uniform_count;
+};
+
+extern struct mesa_kernel *
+_mesa_kernel_create(const struct gl_program *program);
+
+extern void
+_mesa_kernel_destroy(struct mesa_kernel *kernel);
+
+/* Refresh the uniform prelude at a draw/batch boundary. The caller owns
+ * count vectors of scratch storage; input nodes are supplied separately. */
+extern void
+_mesa_kernel_prepare(const struct mesa_kernel *kernel,
+                     const struct gl_program *program,
+                     const GLfloat (*env)[4], GLfloat (*values)[4]);
+
+extern void
+_mesa_kernel_run(const struct mesa_kernel *kernel, GLfloat (*values)[4]);
+
+#endif
