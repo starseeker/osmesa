@@ -69,6 +69,8 @@ Structured IF/ELSE blocks use per-lane predicates; derivatives of direct
 fragment inputs retain the span interpreter's perspective calculation.
 Bounded, nonrecursive subroutines are inlined, including per-lane early
 returns. Loops and indirect register addressing still use the older VM.
+Complete uniform-color and pass-through fragment programs can copy span
+colors directly, retaining the normal depth, stencil and blend pipeline.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance and live value counts.
 The backend is opt-in while its execution and compilation costs are being
 evaluated. Unsupported programs keep the established interpreter paths.
@@ -89,13 +91,88 @@ coverage. Its `unlit` and `pass` modes provide matching fixed-function and
 programmable color passes; lighting modes use the same white light.
 Grid timings include vertex and triangle processing, not only shading.
 
-This is still a span rasterizer, not a tiled JIT renderer.  Small triangles
-frequently produce one-pixel spans which cannot fill a four-lane packet, and
-the retained instruction plan still incurs interpreter dispatch.  Applications
-should therefore benchmark programmable and fixed-function paths for their
-workload rather than assuming that GLSL is faster in software.  Closing that
-remaining structural gap requires a masked quad/tile rasterizer and
-ISA-dispatched compiled shader kernels, not wider arithmetic alone.
+Shader backend experiment, 2026-10-08
+
+Measurements below are medians of three sequential runs on an Intel
+Core i7-8700K, Linux x64, GCC 13.3.0, RelWithDebInfo, OSMESA_FAST=ON
+(library compiled with -O3). The same library was used for all backends.
+"Existing" has no kernel environment variables, "SSA" enables only
+OSMESA_SHADER_KERNEL, and "Native" also enables OSMESA_KERNEL_JIT.
+Warm-up draws exclude first-use compilation from the reported timings.
+
+Workload                         Existing       SSA    Native
+------------------------------   --------   -------   -------
+Fragment pass, ns/pixel              18.53      6.91      7.03
+Fragment normal, ns/pixel            64.06     45.94     25.70
+Fragment face normal, ns/pixel       69.46     49.86     32.43
+Vertex pass, ns/vertex                6.89      8.23      8.06
+Vertex PoP, ns/vertex                37.37     34.78     12.68
+Vertex original Obol PoP, ns/vertex  363.80    119.87     26.31
+Vertex optimized Obol PoP, ns/vertex  57.72     56.13     15.33
+
+Commands, repeated three times for each environment:
+
+  examples/fragment_bench --mode all --frames 12 --warmup 3
+  examples/shader_bench --mode all --vertices 262144 --frames 10 --warmup 2
+  examples/fragment_bench --mode all --width 512 --height 512 \
+      --grid 512 --frames 3 --warmup 1
+
+The first fragment test uses 1024x768 pixels and two triangles. All
+fragment hashes matched across the three backends. The equivalent fixed
+lighting and unlit passes cost about 2.3-2.4 ns/pixel. Native compilation
+substantially narrows the shading gap but does not reach that baseline.
+The trivial vertex pass regresses slightly because kernel invocation and
+component packing are not yet specialized.
+
+The 512x512 triangle grid exposes the remaining rasterization cost. Normal
+shading changes only from 680.63 to 672.33 ns/pixel with native kernels;
+fixed lighting costs 272.98 ns/pixel. These timings include 524288 tiny
+triangles and their vertices. One-pixel spans repeatedly pay setup and
+uniform-prelude costs while leaving three packet lanes unused. The SSA
+interpreter alone is slower here (743.69 ns/pixel).
+
+Validation used all nine CTests with the JIT build and all seven with the
+JIT disabled at build time. Compiler tests compare portable, SSE2 and
+native arithmetic, including register spills, divergent returns, signed
+zero, infinities and NaNs; direct tests also passed ASan and UBSan.
+The checked-in emitter reproduces exactly with the vendored generator.
+
+Obol was built separately at revision 65dccf1c against this libosmesa.
+obol_render_tests produced 472 passes, six skips and the same two failures
+with both the existing and native backends:
+
+  RenderSceneFactories.ShadowSceneRendersVisibleGeometry
+  CadSubpixelProxyContracts.AuthoredWireStylesSurviveViewsAndRasterPaths
+
+obol_cad_render_benchmark with arguments 8 3 passed both backends, and
+all four SG/CAD perspective/orthographic RGB files were byte-identical.
+That small wire workload showed no material end-to-end speedup. The PoP
+vertex result above is a focused shader benchmark, not an application
+throughput claim.
+
+The next stages should address the costs the measurements leave exposed:
+
+* Cache immutable kernels by program version/backend rather than only the
+  most recently used program in each context. Keep uniform values and
+  invocation scratch separate. Refresh uniform preludes at validated draw
+  boundaries and specialize input/output packing for the live components.
+* Add a masked 2x2 quad adapter and then tile coverage in C. Helper lanes
+  must be evaluated before coverage/depth masks suppress writes so computed
+  derivatives and texture gradients have the correct neighbors. Current
+  kernels only accelerate direct-input derivatives; other derivatives
+  retain the legacy interpreter's limitations.
+* Extend packet execution to texture sampling and structured loops before
+  treating the native path as a general GLSL backend. Keep unsupported
+  programs on the existing VM and validate each extension against it.
+* Add wider ISA variants and tile workers after the packet/raster contract
+  is stable. Tile ownership must preserve primitive order for blending;
+  worker state must use draw snapshots and private scratch.
+
+The slang frontend, component IR, C executor and optional DynASM emitter
+provide a self-contained base for that work. A new frontend or an external
+compiler runtime is not required. The current renderer still processes
+spans; quad/tile rasterization, general derivative support and parallel
+tile execution are future stages, not part of this experiment.
 
 
 --------------------------------------------------------------------------------
