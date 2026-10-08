@@ -2266,6 +2266,99 @@ test_glsl_shader(int W, int H)
 }
 
 /* ------------------------------------------------------------------ */
+/* Trivial fragment programs still participate in depth and blending. */
+static void
+test_glsl_fragment_color_spans(int W, int H)
+{
+    const char *vert =
+	"#version 110\n"
+	"uniform float depth;\n"
+	"varying vec4 color;\n"
+	"void main() {\n"
+	"  gl_Position = vec4(gl_Vertex.xy, depth, 1.0);\n"
+	"  color = gl_Color;\n"
+	"}\n";
+    const char *pass =
+	"#version 110\n"
+	"varying vec4 color;\n"
+	"void main() { gl_FragColor = color; }\n";
+    const char *uniform =
+	"#version 110\n"
+	"uniform vec4 u_color;\n"
+	"void main() { gl_FragColor = u_color; }\n";
+    GLuint programs[2] = { make_program(vert, pass),
+			   make_program(vert, uniform) };
+    GLubyte left[4], right[4];
+    GLint color;
+    int failed = 0;
+
+    printf("Test: GLSL pass-through and uniform fragment spans\n");
+    if (!programs[0] || !programs[1]) {
+	fprintf(stderr, "  FAIL: fragment color span shader compilation\n");
+	g_failed++;
+	goto cleanup;
+    }
+    clear_errors();
+    glViewport(0, 0, W, H);
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LESS);
+    glDepthMask(GL_TRUE);
+    glClearDepth(1.0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glUseProgram(programs[0]);
+
+    /* A nearer left half rejects only some fragments of each later span. */
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, W/2, H);
+    glUniform1f(glGetUniformLocation(programs[0], "depth"), -0.5f);
+    glColor4f(1, 0, 0, 1);
+    draw_quad();
+    glDisable(GL_SCISSOR_TEST);
+    glUniform1f(glGetUniformLocation(programs[0], "depth"), 0.5f);
+    glColor4f(0, 0, 1, 1);
+    draw_quad();
+    glReadPixels(W/4, H/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
+    glReadPixels(3*W/4, H/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right);
+    failed |= left[0] != 255 || left[1] || left[2] ||
+	right[0] || right[1] || right[2] != 255;
+
+    /* Refresh the same program's uniform, then blend into a clipped span. */
+    glDisable(GL_DEPTH_TEST);
+    glUseProgram(programs[1]);
+    color = glGetUniformLocation(programs[1], "u_color");
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, W/2, H);
+    glUniform4f(color, 0, 1, 0, 1);
+    draw_quad();
+    glScissor(W/2, 0, W - W/2, H);
+    glUniform4f(color, 1, 0, 0, 0.5f);
+    glEnable(GL_BLEND);
+    glBlendEquation(GL_FUNC_ADD);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    draw_quad();
+    glReadPixels(W/4, H/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, left);
+    glReadPixels(3*W/4, H/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, right);
+    failed |= left[0] || left[1] != 255 || left[2] || right[1] ||
+	abs((int) right[0] - 128) > 1 || abs((int) right[2] - 128) > 1;
+    failed |= check_gl_error("fragment color spans");
+    if (failed) {
+	fprintf(stderr, "  FAIL: fragment color span depth/mask/uniform/blend\n");
+	g_failed++;
+    } else {
+	printf("  PASS: fragment color spans preserve depth, masks and blending\n");
+    }
+    glDisable(GL_BLEND);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DEPTH_TEST);
+cleanup:
+    glUseProgram(0);
+    glDeleteProgram(programs[0]);
+    glDeleteProgram(programs[1]);
+}
+
+/* ------------------------------------------------------------------ */
 /* Test 18aa: GLSL variable uniform-array indexing                     */
 /* ------------------------------------------------------------------ */
 static void
@@ -4206,6 +4299,7 @@ main(void)
     test_vertex_program(W, H);
     test_fragment_program(W, H);
     test_glsl_shader(W, H);
+    test_glsl_fragment_color_spans(W, H);
     test_glsl_uniform_array_index(W, H);
     test_glsl_uniform_matrix_vector(W, H);
     test_glsl_shared_uniform_stages(W, H);

@@ -568,7 +568,33 @@ _mesa_kernel_create(const struct gl_program *program)
         _mesa_kernel_destroy(k);
         k = NULL;
     }
-    if (k) _mesa_kernel_native_create(k);
+    if (k) {
+        k->color_input = -1;
+        if (program->Target == GL_FRAGMENT_PROGRAM_ARB &&
+            program->OutputsWritten == (1u << FRAG_RESULT_COLR)) {
+            GLboolean uniform = GL_TRUE, copy = GL_TRUE;
+            GLint input = -1;
+            GLuint c;
+            for (c = 0; c < 4; ++c) {
+                GLuint value = k->output[FRAG_RESULT_COLR][c];
+                const struct mesa_kernel_node *n;
+                if (value == MESA_KERNEL_NONE) {
+                    uniform = copy = GL_FALSE;
+                    break;
+                }
+                n = k->nodes + value;
+                uniform &= n->uniform;
+                if (!c) input = n->index;
+                /* FOGC.y is populated with gl_FrontFacing by the normal
+                 * invocation adapter, so it cannot use this shortcut. */
+                copy &= n->op == MESA_K_INPUT && n->component == c &&
+                    n->index == (GLuint) input && input != FRAG_ATTRIB_FOGC;
+            }
+            k->uniform_color = uniform;
+            if (copy) k->color_input = input;
+        }
+        _mesa_kernel_native_create(k);
+    }
     {
         const char *stats = getenv("OSMESA_KERNEL_STATS");
         if (stats && stats[0] && stats[0] != '0')

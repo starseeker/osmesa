@@ -887,6 +887,34 @@ _mesa_prepare_fast_program(const struct gl_program_fast *program)
             program->kernelValues);
 }
 
+GLboolean
+_mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
+    GLfloat (*attribs)[MAX_WIDTH][4], const GLubyte *mask,
+    GLuint start, GLuint end)
+{
+    const struct mesa_kernel *k = program ? program->kernel : NULL;
+    GLuint i;
+    if (!k) return GL_FALSE;
+    /* The compiler proves that these programs only copy an input or a
+     * uniform color. Depth, stencil and blending stay in the span pipeline. */
+    if (k->color_input >= 0) {
+        if (k->color_input != FRAG_ATTRIB_COL0)
+            for (i = start; i < end; ++i)
+                if (mask[i]) COPY_4V(attribs[FRAG_ATTRIB_COL0][i],
+                                     attribs[k->color_input][i]);
+        return GL_TRUE;
+    }
+    if (k->uniform_color) {
+        GLfloat color[4];
+        for (i = 0; i < 4; ++i)
+            color[i] = program->kernelValues[k->output[FRAG_RESULT_COLR][i]][0];
+        for (i = start; i < end; ++i)
+            if (mask[i]) COPY_4V(attribs[FRAG_ATTRIB_COL0][i], color);
+        return GL_TRUE;
+    }
+    return GL_FALSE;
+}
+
 static void
 fast_kernel_fragment(const struct gl_program_fast *program,
                      const GLuint columns[4])

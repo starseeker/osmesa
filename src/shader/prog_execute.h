@@ -93,6 +93,13 @@ _mesa_destroy_fast_program(struct gl_program_fast *program);
 extern void
 _mesa_prepare_fast_program(const struct gl_program_fast *program);
 
+/* Copy a proven pass-through or uniform color shader over a masked span.
+ * All raster tests and framebuffer operations remain with the caller. */
+extern GLboolean
+_mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
+    GLfloat (*attribs)[MAX_WIDTH][4], const GLubyte *mask,
+    GLuint start, GLuint end);
+
 extern GLboolean
 _mesa_execute_fast_program(const struct gl_program_fast *program);
 

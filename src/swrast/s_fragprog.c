@@ -245,6 +245,14 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
     }
     fast = swrast->FragProgFast;
     _mesa_prepare_fast_program(fast);
+    if (_mesa_execute_fast_fragment_span(fast, span->array->attribs,
+                                         span->array->mask, start, end)) {
+        if (swrast->FragProgStatsEnabled)
+            for (i = start; i < end; ++i)
+                swrast->FragProgKernelCopyFragments +=
+                    span->array->mask[i] != 0;
+        return;
+    }
     useSimd =
 	outputsWritten == (1u << FRAG_RESULT_COLR) &&
 	_mesa_fast_fragment_simd_supported(fast);

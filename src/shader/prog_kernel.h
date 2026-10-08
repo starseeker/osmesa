@@ -37,6 +37,9 @@ struct mesa_kernel {
     /* Uniform, input, then varying nodes, each in dependency order. */
     GLuint *schedule;
     GLboolean simd;
+    /* Complete color-only programs can bypass per-packet invocation setup. */
+    GLint color_input;
+    GLboolean uniform_color;
     void (*native)(GLfloat (*)[4]);
     void *native_code;
     size_t native_size;
