@@ -126,10 +126,16 @@ int main(void)
             OPCODE_SEQ, OPCODE_SNE, OPCODE_SLT, OPCODE_SLE,
             OPCODE_SGT, OPCODE_SGE
         };
-        static const GLfloat sample[] = {
+        GLfloat sample[9] = {
             -1.25f, 0.0f, -0.0f, 1.0e20f, -1.0e20f, 0.25f
         };
+        const GLuint exceptional[3] = {
+            0x7f800000u, 0xff800000u, 0x7fc00000u
+        };
         GLuint op, c;
+        /* Supply infinities and a quiet NaN without depending on the
+         * platform C library's NAN/INFINITY macro availability. */
+        memcpy(sample + 6, exceptional, sizeof(exceptional));
         p.Parameters = NULL;
         for (op = 0; op < sizeof(ops) / sizeof(ops[0]); ++op) {
             GLfloat expected[4][4];
@@ -145,7 +151,7 @@ int main(void)
                 if (k->nodes[i].op == MESA_K_INPUT)
                     for (lane = 0; lane < 4; ++lane)
                         values[i][lane] = sample[(lane +
-                            k->nodes[i].index + k->nodes[i].component) % 6];
+                            k->nodes[i].index + k->nodes[i].component) % 9];
             _mesa_kernel_run(k, values);
             for (c = 0; c < 4; ++c)
                 memcpy(expected[c], values[k->output[0][c]],
