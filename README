@@ -67,6 +67,8 @@ and executes supported arithmetic through a portable C or SSE2 packet
 executor. `OSMESA_DISABLE_KERNEL_SIMD=1` selects its portable executor.
 Structured IF/ELSE blocks use per-lane predicates; derivatives of direct
 fragment inputs retain the span interpreter's perspective calculation.
+Bounded, nonrecursive subroutines are inlined, including per-lane early
+returns. Loops and indirect register addressing still use the older VM.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance and live value counts.
 The backend is opt-in while its execution and compilation costs are being
 evaluated. Unsupported programs keep the established interpreter paths.

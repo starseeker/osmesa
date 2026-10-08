@@ -251,6 +251,57 @@ int main(void)
         free(values);
         _mesa_kernel_destroy(k);
     }
+    /* Inline a function with a lane-dependent early return. Lanes that
+     * returned in the IF must not execute the later assignment. */
+    {
+        struct prog_instruction sub[12];
+        GLuint c;
+        p.Instructions = sub;
+        p.NumInstructions = 12;
+        instruction(sub, OPCODE_CAL, PROGRAM_UNDEFINED, 0, 0);
+        sub[0].BranchTarget = 3;
+        instruction(sub + 1, OPCODE_MOV, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+        sub[1].SrcReg[0].File = PROGRAM_TEMPORARY;
+        sub[1].SrcReg[0].Index = 1;
+        instruction(sub + 2, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        instruction(sub + 3, OPCODE_BGNSUB, PROGRAM_UNDEFINED, 0, 0);
+        instruction(sub + 4, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+        sub[4].CondUpdate = 1;
+        instruction(sub + 5, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+        sub[5].SrcReg[0].File = PROGRAM_UNDEFINED;
+        sub[5].DstReg.CondMask = COND_GT;
+        sub[5].DstReg.CondSwizzle = SWIZZLE_XXXX;
+        sub[5].BranchTarget = 8;
+        instruction(sub + 6, OPCODE_MOV, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+        sub[6].SrcReg[0].Index = 1;
+        instruction(sub + 7, OPCODE_RET, PROGRAM_UNDEFINED, 0, 0);
+        instruction(sub + 8, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+        instruction(sub + 9, OPCODE_MOV, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+        sub[9].SrcReg[0].Index = 2;
+        instruction(sub + 10, OPCODE_RET, PROGRAM_UNDEFINED, 0, 0);
+        instruction(sub + 11, OPCODE_ENDSUB, PROGRAM_UNDEFINED, 0, 0);
+        k = _mesa_kernel_create(&p);
+        CHECK(k);
+        values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+        CHECK(values);
+        _mesa_kernel_prepare(k, &p, NULL, values);
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                for (lane = 0; lane < 4; ++lane)
+                    values[i][lane] = k->nodes[i].index ?
+                        (GLfloat) (10 * k->nodes[i].index + lane) :
+                        (GLfloat) lane - 1.0f;
+        _mesa_kernel_execute(k, values);
+        for (c = 0; c < 4; ++c)
+            for (lane = 0; lane < 4; ++lane)
+                CHECK(values[k->output[0][c]][lane] ==
+                      (GLfloat) (lane > 1 ? 10 + lane : 20 + lane));
+        free(values);
+        _mesa_kernel_destroy(k);
+        instruction(sub + 9, OPCODE_CAL, PROGRAM_UNDEFINED, 0, 0);
+        sub[9].BranchTarget = 3;
+        CHECK(!_mesa_kernel_create(&p));
+    }
     puts("Kernel compiler, portable and SIMD execution passed");
     return 0;
 }

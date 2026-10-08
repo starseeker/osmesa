@@ -415,10 +415,13 @@ _mesa_kernel_create(const struct gl_program *program)
     struct kernel_builder *b;
     struct mesa_kernel *k;
     GLuint pc;
-    GLuint active, zero, depth = 0;
+    GLuint active, live, zero, depth = 0, call_depth = 0, steps = 0;
     struct {
         GLuint parent, predicate, if_pc, else_pc;
     } stack[MAX_PROGRAM_CALL_DEPTH];
+    struct {
+        GLuint return_pc, target, active, live, if_depth;
+    } calls[MAX_PROGRAM_CALL_DEPTH];
     GLboolean ended = GL_FALSE;
     if (!program || !program->Instructions ||
         (program->Target != GL_VERTEX_PROGRAM_ARB &&
@@ -439,12 +442,57 @@ _mesa_kernel_create(const struct gl_program *program)
     memset(k->output, 0xff, sizeof(k->output));
     zero = kernel_literal(b, 0.0f);
     active = kernel_literal(b, 1.0f);
+    live = active;
     for (pc = 0; pc < 4; ++pc) b->condition[pc] = zero;
     for (pc = 0; pc < program->NumInstructions && !b->failed; ++pc) {
         const struct prog_instruction *inst = program->Instructions + pc;
         GLuint value[4], c, *destination;
-        if (inst->Opcode == OPCODE_END) { ended = depth == 0; break; }
+        /* Bound inlining separately from SSA size: repeated no-op calls
+         * must not turn shader compilation into unbounded work. */
+        if (++steps > 65536) break;
+        if (inst->Opcode == OPCODE_END) {
+            ended = depth == 0 && call_depth == 0;
+            break;
+        }
         if (inst->Opcode == OPCODE_NOP) continue;
+        if (inst->Opcode == OPCODE_CAL) {
+            GLint target = inst->BranchTarget;
+            GLboolean recursive = GL_FALSE;
+            if (call_depth == MAX_PROGRAM_CALL_DEPTH || target < 0 ||
+                (GLuint) target >= program->NumInstructions ||
+                inst->DstReg.CondMask != COND_TR ||
+                program->Instructions[target].Opcode != OPCODE_BGNSUB)
+                break;
+            for (c = 0; c < call_depth; ++c)
+                if (calls[c].target == (GLuint) target) recursive = GL_TRUE;
+            if (recursive) break;
+            calls[call_depth].return_pc = pc;
+            calls[call_depth].target = target;
+            calls[call_depth].active = active;
+            calls[call_depth].live = live;
+            calls[call_depth].if_depth = depth;
+            ++call_depth;
+            live = active;
+            pc = target; /* Skip BGNSUB; the for loop advances to its body. */
+            continue;
+        }
+        if (inst->Opcode == OPCODE_RET) {
+            if (!call_depth || inst->DstReg.CondMask != COND_TR) break;
+            /* Retired lanes must stay inactive when ENDIF restores its
+             * parent's mask. Other lanes continue to the next return. */
+            live = kernel_op(b, MESA_K_SELECT, active, zero, live);
+            active = zero;
+            continue;
+        }
+        if (inst->Opcode == OPCODE_ENDSUB) {
+            if (!call_depth || depth != calls[call_depth - 1].if_depth)
+                break;
+            --call_depth;
+            active = calls[call_depth].active;
+            live = calls[call_depth].live;
+            pc = calls[call_depth].return_pc;
+            continue;
+        }
         if (inst->Opcode == OPCODE_IF) {
             GLuint condition = zero;
             if (depth == MAX_PROGRAM_CALL_DEPTH ||
@@ -472,6 +520,7 @@ _mesa_kernel_create(const struct gl_program *program)
                 stack[depth - 1].predicate, zero, 0);
             active = kernel_op(b, MESA_K_SELECT,
                 stack[depth - 1].parent, inverse, zero);
+            active = kernel_op(b, MESA_K_SELECT, live, active, zero);
             continue;
         }
         if (inst->Opcode == OPCODE_ENDIF) {
@@ -485,6 +534,7 @@ _mesa_kernel_create(const struct gl_program *program)
             } else if (program->Instructions[branch].BranchTarget !=
                        (GLint) pc + 1) break;
             active = stack[--depth].parent;
+            active = kernel_op(b, MESA_K_SELECT, live, active, zero);
             continue;
         }
         if (!kernel_opcode_supported(inst->Opcode) ||
