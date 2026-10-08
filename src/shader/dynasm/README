@@ -1,0 +1,27 @@
+DynASM 1.5.0, vendored from LuaJIT
+================================
+
+Upstream: https://github.com/LuaJIT/LuaJIT
+Revision: c6ffc141a8762b41703f9287d63d93622a13dd8f
+License: MIT; see COPYRIGHT and the notice in dynasm.lua.
+
+The dasm_* files and dynasm.lua are unmodified copies from upstream's
+dynasm directory. minilua.c is copied from src/host/minilua.c. It is a
+maintainer tool for generating the checked-in shader emitter, not a
+runtime dependency or part of the libosmesa build.
+
+Only dasm_proto.h and dasm_x86.h enter the optional native backend.
+OSMesa supplies its own allocation failure handling and executable
+memory management; the upstream encoder's exit-on-OOM default is not
+used.
+
+From src/shader, regenerate the x64 emitter with:
+
+  cc -O2 dynasm/minilua.c -lm -o /tmp/osmesa-minilua
+  /tmp/osmesa-minilua dynasm/dynasm.lua \
+      -o prog_kernel_x64.h prog_kernel_x64.dasc
+
+Ordinary library builds compile the generated C directly and do not run
+the generator. Changes to the .dasc source must include the regenerated
+header. Keep these vendored files unmodified so upstream updates can be
+reviewed independently from OSMesa's backend.
