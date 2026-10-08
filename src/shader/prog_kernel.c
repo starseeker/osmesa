@@ -29,6 +29,7 @@ struct kernel_builder {
     GLuint *hash;
     GLuint capacity;
     GLboolean failed;
+    GLuint condition[4];
 };
 
 static GLuint
@@ -73,7 +74,8 @@ kernel_intern(struct kernel_builder *b, struct mesa_kernel_node node)
     const GLuint arity = kernel_arity(node.op);
 
     if (b->failed) return MESA_KERNEL_NONE;
-    node.uniform = node.op != MESA_K_INPUT;
+    node.uniform = node.op != MESA_K_INPUT &&
+        node.op != MESA_K_DDX && node.op != MESA_K_DDY;
     for (i = 0; i < arity; ++i) {
         if (node.src[i] >= k->count) {
             b->failed = GL_TRUE;
@@ -141,6 +143,11 @@ kernel_op(struct kernel_builder *b, enum mesa_kernel_op op,
     n.src[0] = a;
     if (arity > 1) n.src[1] = c;
     if (arity > 2) n.src[2] = d;
+    if (op == MESA_K_SELECT && a < b->kernel->count &&
+        b->kernel->nodes[a].op == MESA_K_CONST)
+        return b->kernel->nodes[a].literal != 0.0f ? c : d;
+    if (op == MESA_K_SELECT && c == d) return c;
+    if ((op == MESA_K_MIN || op == MESA_K_MAX) && a == c) return a;
     for (i = 0; i < arity; ++i) {
         if (n.src[i] >= b->kernel->count) {
             b->failed = GL_TRUE;
@@ -211,7 +218,10 @@ kernel_source(struct kernel_builder *b,
         break;
     default: goto reject;
     }
-    if (value == MESA_KERNEL_NONE) goto reject;
+    /* Slang can copy a whole vec4 after defining only xyz. Unwritten
+     * components are undefined, and frequently disappear in DCE. Give
+     * those components a stable value without rejecting the live xyz. */
+    if (value == MESA_KERNEL_NONE) value = kernel_literal(b, 0.0f);
     /* The accepted ARB/GLSL instruction model negates whole operands. */
     if (s->NegateBase && s->NegateBase != NEGATE_XYZW) goto reject;
     if (s->NegateBase) value = kernel_op(b, MESA_K_NEG, value, 0, 0);
@@ -231,6 +241,28 @@ kernel_component(struct kernel_builder *b,
     enum mesa_kernel_op op;
     GLuint a, c, d, value, i;
     switch (inst->Opcode) {
+    case OPCODE_DDX:
+    case OPCODE_DDY: {
+        struct mesa_kernel_node n;
+        memset(&n, 0, sizeof(n));
+        /* The span adapter only has derivatives of interpolated inputs.
+         * Computed-expression derivatives require a true quad adapter. */
+        if (b->source->Target != GL_FRAGMENT_PROGRAM_ARB ||
+            s->File != PROGRAM_INPUT || s->RelAddr || s->Index < 0 ||
+            s->Index >= FRAG_ATTRIB_MAX ||
+            GET_SWZ(s->Swizzle, component) > 3) {
+            b->failed = GL_TRUE;
+            return MESA_KERNEL_NONE;
+        }
+        n.op = inst->Opcode == OPCODE_DDX ? MESA_K_DDX : MESA_K_DDY;
+        n.index = s->Index;
+        n.component = GET_SWZ(s->Swizzle, component);
+        value = kernel_intern(b, n);
+        if (s->NegateBase) value = kernel_op(b, MESA_K_NEG, value, 0, 0);
+        if (s->Abs) value = kernel_op(b, MESA_K_ABS, value, 0, 0);
+        if (s->NegateAbs) value = kernel_op(b, MESA_K_NEG, value, 0, 0);
+        return value;
+    }
     case OPCODE_DP3:
     case OPCODE_DP4:
         value = MESA_KERNEL_NONE;
@@ -299,10 +331,31 @@ kernel_opcode_supported(gl_inst_opcode op)
     case OPCODE_MAD: case OPCODE_MIN: case OPCODE_MAX: case OPCODE_SEQ:
     case OPCODE_SNE: case OPCODE_SLT: case OPCODE_SLE: case OPCODE_SGT:
     case OPCODE_SGE:
+    case OPCODE_DDX: case OPCODE_DDY:
         return GL_TRUE;
     default:
         return GL_FALSE;
     }
+}
+
+static GLuint
+kernel_condition(struct kernel_builder *b, GLuint mask, GLuint component)
+{
+    enum mesa_kernel_op op;
+    GLuint zero = kernel_literal(b, 0.0f);
+    switch (mask) {
+    case COND_TR: return kernel_literal(b, 1.0f);
+    case COND_FL: return zero;
+    case COND_EQ: op = MESA_K_EQ; break;
+    case COND_NE: op = MESA_K_NE; break;
+    case COND_LT: op = MESA_K_LT; break;
+    case COND_LE: op = MESA_K_LE; break;
+    case COND_GT: op = MESA_K_GT; break;
+    case COND_GE: op = MESA_K_GE; break;
+    default: b->failed = GL_TRUE; return MESA_KERNEL_NONE;
+    }
+    if (component > 3) { b->failed = GL_TRUE; return MESA_KERNEL_NONE; }
+    return kernel_op(b, op, b->condition[component], zero, 0);
 }
 
 /* Mark from observable outputs, then compact in topological order.
@@ -329,7 +382,8 @@ kernel_compact(struct mesa_kernel *k)
         for (c = 0; c < kernel_arity(n.op); ++c)
             n.src[c] = map[n.src[c]];
         k->nodes[count++] = n;
-        if (n.op == MESA_K_INPUT) k->inputs |= 1u << n.index;
+        if (!n.uniform && n.op <= MESA_K_PARAM)
+            k->inputs |= 1u << n.index;
         if (n.uniform) ++k->uniform_count;
     }
     for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
@@ -338,18 +392,19 @@ kernel_compact(struct mesa_kernel *k)
                 k->output[i][c] = map[k->output[i][c]];
     k->count = count;
     free(map);
+    if (!count) return GL_FALSE;
     k->schedule = (GLuint *) malloc(count * sizeof(GLuint));
     if (!k->schedule) return GL_FALSE;
     count = 0;
     for (i = 0; i < k->count; ++i)
         if (k->nodes[i].uniform) k->schedule[count++] = i;
     for (i = 0; i < k->count; ++i)
-        if (k->nodes[i].op == MESA_K_INPUT) {
+        if (!k->nodes[i].uniform && k->nodes[i].op <= MESA_K_PARAM) {
             k->schedule[count++] = i;
             ++k->input_count;
         }
     for (i = 0; i < k->count; ++i)
-        if (!k->nodes[i].uniform && k->nodes[i].op != MESA_K_INPUT)
+        if (!k->nodes[i].uniform && k->nodes[i].op > MESA_K_PARAM)
             k->schedule[count++] = i;
     return GL_TRUE;
 }
@@ -360,6 +415,10 @@ _mesa_kernel_create(const struct gl_program *program)
     struct kernel_builder *b;
     struct mesa_kernel *k;
     GLuint pc;
+    GLuint active, zero, depth = 0;
+    struct {
+        GLuint parent, predicate, if_pc, else_pc;
+    } stack[MAX_PROGRAM_CALL_DEPTH];
     GLboolean ended = GL_FALSE;
     if (!program || !program->Instructions ||
         (program->Target != GL_VERTEX_PROGRAM_ARB &&
@@ -378,13 +437,58 @@ _mesa_kernel_create(const struct gl_program *program)
     if (!b->hash) { free(b); free(k); return NULL; }
     memset(b->temporary, 0xff, sizeof(b->temporary));
     memset(k->output, 0xff, sizeof(k->output));
+    zero = kernel_literal(b, 0.0f);
+    active = kernel_literal(b, 1.0f);
+    for (pc = 0; pc < 4; ++pc) b->condition[pc] = zero;
     for (pc = 0; pc < program->NumInstructions && !b->failed; ++pc) {
         const struct prog_instruction *inst = program->Instructions + pc;
         GLuint value[4], c, *destination;
-        if (inst->Opcode == OPCODE_END) { ended = GL_TRUE; break; }
+        if (inst->Opcode == OPCODE_END) { ended = depth == 0; break; }
         if (inst->Opcode == OPCODE_NOP) continue;
+        if (inst->Opcode == OPCODE_IF) {
+            GLuint condition = zero;
+            if (depth == MAX_PROGRAM_CALL_DEPTH ||
+                inst->SrcReg[0].File != PROGRAM_UNDEFINED) break;
+            for (c = 0; c < 4; ++c) {
+                GLuint test = kernel_condition(b, inst->DstReg.CondMask,
+                    GET_SWZ(inst->DstReg.CondSwizzle, c));
+                condition = kernel_op(b, MESA_K_MAX, condition, test, 0);
+            }
+            stack[depth].parent = active;
+            stack[depth].predicate = condition;
+            stack[depth].if_pc = pc;
+            stack[depth].else_pc = MESA_KERNEL_NONE;
+            ++depth;
+            active = kernel_op(b, MESA_K_SELECT, active, condition, zero);
+            continue;
+        }
+        if (inst->Opcode == OPCODE_ELSE) {
+            GLuint inverse;
+            if (!depth || stack[depth - 1].else_pc != MESA_KERNEL_NONE ||
+                program->Instructions[stack[depth - 1].if_pc].BranchTarget
+                != (GLint) pc + 1) break;
+            stack[depth - 1].else_pc = pc;
+            inverse = kernel_op(b, MESA_K_EQ,
+                stack[depth - 1].predicate, zero, 0);
+            active = kernel_op(b, MESA_K_SELECT,
+                stack[depth - 1].parent, inverse, zero);
+            continue;
+        }
+        if (inst->Opcode == OPCODE_ENDIF) {
+            GLuint branch;
+            if (!depth) break;
+            branch = stack[depth - 1].else_pc;
+            if (branch == MESA_KERNEL_NONE) {
+                branch = stack[depth - 1].if_pc;
+                if (program->Instructions[branch].BranchTarget !=
+                    (GLint) pc) break;
+            } else if (program->Instructions[branch].BranchTarget !=
+                       (GLint) pc + 1) break;
+            active = stack[--depth].parent;
+            continue;
+        }
         if (!kernel_opcode_supported(inst->Opcode) ||
-            inst->CondUpdate || inst->DstReg.CondMask != COND_TR ||
+            inst->DstReg.CondMask != COND_TR ||
             inst->SaturateMode != SATURATE_OFF) break;
         if (inst->DstReg.File == PROGRAM_TEMPORARY &&
             inst->DstReg.Index < MAX_PROGRAM_TEMPS)
@@ -398,12 +502,31 @@ _mesa_kernel_create(const struct gl_program *program)
             if (inst->DstReg.WriteMask & (1u << c))
                 value[c] = kernel_component(b, inst, c);
         for (c = 0; c < 4; ++c)
-            if (inst->DstReg.WriteMask & (1u << c))
-                destination[c] = value[c];
+            if (inst->DstReg.WriteMask & (1u << c)) {
+                /* An unwritten component is undefined in the source
+                 * program. Give inactive lanes a benign initial value. */
+                GLuint old = destination[c] == MESA_KERNEL_NONE ?
+                    zero : destination[c];
+                destination[c] = kernel_op(b, MESA_K_SELECT, active,
+                                            value[c], old);
+                if (inst->CondUpdate)
+                    b->condition[c] = kernel_op(b, MESA_K_SELECT, active,
+                                                value[c], b->condition[c]);
+            }
     }
     if (b->failed || !ended || !k->count || !kernel_compact(k)) {
         _mesa_kernel_destroy(k);
         k = NULL;
+    }
+    {
+        const char *stats = getenv("OSMESA_KERNEL_STATS");
+        if (stats && stats[0] && stats[0] != '0')
+            fprintf(stderr, "OSMesa kernel: stage=%s instructions=%u "
+                    "values=%u uniform=%u inputs=%u accepted=%u pc=%u\n",
+                program->Target == GL_VERTEX_PROGRAM_ARB ? "vertex" :
+                "fragment", program->NumInstructions, k ? k->count : 0,
+                k ? k->uniform_count : 0, k ? k->input_count : 0,
+                k != NULL, pc);
     }
     free(b->hash);
     free(b);

@@ -162,6 +162,50 @@ int main(void)
             _mesa_kernel_destroy(k);
         }
     }
+    /* Divergent lanes must merge values using the saved IF predicate,
+     * even when the then body changes the condition register. */
+    {
+        struct prog_instruction branch[7];
+        GLuint c;
+        p.Instructions = branch;
+        p.NumInstructions = 7;
+        instruction(branch, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+        branch[0].CondUpdate = 1;
+        instruction(branch + 1, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+        branch[1].SrcReg[0].File = PROGRAM_UNDEFINED;
+        branch[1].DstReg.CondMask = COND_GT;
+        branch[1].DstReg.CondSwizzle = SWIZZLE_XXXX;
+        branch[1].BranchTarget = 4;
+        instruction(branch + 2, OPCODE_MOV, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+        branch[2].SrcReg[0].Index = 1;
+        branch[2].CondUpdate = 1;
+        instruction(branch + 3, OPCODE_ELSE, PROGRAM_UNDEFINED, 0, 0);
+        branch[3].BranchTarget = 6;
+        instruction(branch + 4, OPCODE_MOV, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+        branch[4].SrcReg[0].Index = 2;
+        instruction(branch + 5, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+        instruction(branch + 6, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        k = _mesa_kernel_create(&p);
+        CHECK(k);
+        values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+        CHECK(values);
+        _mesa_kernel_prepare(k, &p, NULL, values);
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                for (lane = 0; lane < 4; ++lane)
+                    values[i][lane] = k->nodes[i].index ?
+                        (GLfloat) (10 * k->nodes[i].index + lane) :
+                        (GLfloat) lane - 1.0f;
+        _mesa_kernel_execute(k, values);
+        for (c = 0; c < 4; ++c)
+            for (lane = 0; lane < 4; ++lane)
+                CHECK(values[k->output[0][c]][lane] ==
+                      (GLfloat) (lane > 1 ? 10 + lane : 20 + lane));
+        free(values);
+        _mesa_kernel_destroy(k);
+        branch[3].BranchTarget = 5;
+        CHECK(!_mesa_kernel_create(&p));
+    }
     puts("Kernel compiler, portable and SIMD execution passed");
     return 0;
 }

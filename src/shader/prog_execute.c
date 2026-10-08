@@ -841,6 +841,8 @@ _mesa_create_fast_program(GLcontext *ctx,
         const char *disable;
         if (enable && enable[0] && enable[0] != '0')
             fast->kernel = _mesa_kernel_create(program);
+        if (enable && enable[0] && enable[0] != '0' &&
+            getenv("OSMESA_KERNEL_DUMP")) _mesa_print_program(program);
         if (fast->kernel) {
             fast->kernelValues = (GLfloat (*)[4])
                 calloc(fast->kernel->count, sizeof(*fast->kernelValues));
@@ -894,10 +896,21 @@ fast_kernel_fragment(const struct gl_program_fast *program,
     for (step = 0; step < k->input_count; ++step) {
         GLuint i = k->schedule[k->uniform_count + step];
         const struct mesa_kernel_node *n = k->nodes + i;
-        for (lane = 0; lane < 4; ++lane)
-            program->kernelValues[i][lane] =
-                program->machine->Attribs[n->index][columns[lane]]
-                                        [n->component];
+        for (lane = 0; lane < 4; ++lane) {
+            const struct gl_program_machine *machine = program->machine;
+            GLfloat value = machine->Attribs[n->index][columns[lane]]
+                                            [n->component];
+            if (n->op == MESA_K_DDX || n->op == MESA_K_DDY) {
+                const GLfloat (*derivative)[4] = n->op == MESA_K_DDX ?
+                    (const GLfloat (*)[4]) machine->DerivX :
+                    (const GLfloat (*)[4]) machine->DerivY;
+                const GLfloat q =
+                    machine->Attribs[FRAG_ATTRIB_WPOS][columns[lane]][3];
+                value = (derivative[n->index][n->component] - value *
+                         derivative[FRAG_ATTRIB_WPOS][3]) * (1.0f / q);
+            }
+            program->kernelValues[i][lane] = value;
+        }
     }
     _mesa_kernel_execute(k, program->kernelValues);
 }
