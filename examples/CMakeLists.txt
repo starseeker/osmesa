@@ -11,6 +11,10 @@ set_property(TARGET osdemo APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")
 add_executable(gl2_ext_test gl2_ext_test.c)
 target_link_libraries(gl2_ext_test osmesa ${M_LIBRARY} ${CMAKE_THREAD_LIBS_INIT})
 set_property(TARGET gl2_ext_test APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")
+add_test(NAME osmesa_glsl COMMAND gl2_ext_test)
+add_test(NAME osmesa_glsl_reference COMMAND gl2_ext_test)
+set_tests_properties(osmesa_glsl_reference PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 
 add_executable(texfloat texfloat.c)
 target_link_libraries(texfloat osmesa ${M_LIBRARY} ${CMAKE_THREAD_LIBS_INIT})

@@ -1,7 +1,7 @@
 /*
  * Focused OSMesa fragment-shader benchmark.
  *
- * A pair of triangles covers the viewport.  The GLSL shaders mirror Obol's
+ * A triangle grid covers the viewport.  The GLSL shaders mirror Obol's
  * common one-directional-light CAD programs, including the derivative-normal
  * path used by PoP meshes without authored normals.  Fixed-function lighting
  * provides the compatibility-path baseline.
@@ -27,6 +27,8 @@
 
 #define MAX_DIMENSION 16384L
 #define MAX_COUNT (1L << 30)
+
+static GLint draw_vertex_count = 6;
 
 static const char *cad_vertex_shader =
     "#version 110\n"
@@ -179,6 +181,7 @@ prepare_program(GLuint program)
 {
     const GLfloat color[4] = {0.8f, 0.25f, 0.1f, 1.0f};
     const GLfloat light[3] = {0.0f, 0.0f, 1.0f};
+    const GLfloat light_color[3] = {1.0f, 1.0f, 1.0f};
     GLint location;
     glUseProgram(program);
     location = glGetUniformLocation(program, "u_color");
@@ -186,7 +189,7 @@ prepare_program(GLuint program)
     location = glGetUniformLocation(program, "u_lightVec");
     if (location >= 0) glUniform3fv(location, 1, light);
     location = glGetUniformLocation(program, "u_lightColor");
-    if (location >= 0) glUniform3fv(location, 1, light);
+    if (location >= 0) glUniform3fv(location, 1, light_color);
     location = glGetUniformLocation(program, "u_viewTowardEye");
     if (location >= 0) glUniform3fv(location, 1, light);
     return glGetError() == GL_NO_ERROR;
@@ -229,6 +232,11 @@ run_mode(const char *name, GLuint program, GLint width, GLint height,
     const double pixels = (double) width * (double) height * frames;
     if (strcmp(name, "fixed") == 0)
 	prepare_fixed();
+    else if (strcmp(name, "unlit") == 0) {
+	glUseProgram(0);
+	glDisable(GL_LIGHTING);
+	glColor4f(0.8f, 0.25f, 0.1f, 1.0f);
+    }
     else {
 	glDisable(GL_LIGHTING);
 	if (!prepare_program(program)) return 0;
@@ -236,12 +244,12 @@ run_mode(const char *name, GLuint program, GLint width, GLint height,
     glClearColor(0, 0, 0, 0);
     glClear(GL_COLOR_BUFFER_BIT);
     for (frame = 0; frame < warmup; ++frame) {
-	glDrawArrays(GL_TRIANGLES, 0, 6);
+	glDrawArrays(GL_TRIANGLES, 0, draw_vertex_count);
 	glFinish();
     }
     start = now_seconds();
     for (frame = 0; frame < frames; ++frame) {
-	glDrawArrays(GL_TRIANGLES, 0, 6);
+	glDrawArrays(GL_TRIANGLES, 0, draw_vertex_count);
 	glFinish();
     }
     elapsed = now_seconds() - start;
@@ -261,13 +269,10 @@ run_mode(const char *name, GLuint program, GLint width, GLint height,
 int
 main(int argc, char **argv)
 {
-    static const GLfloat vertices[6][6] = {
-	{-1, -1, 0, 0, 0, 1}, { 1, -1, 0, 0, 0, 1},
-	{ 1,  1, 0, 0, 0, 1}, {-1, -1, 0, 0, 0, 1},
-	{ 1,  1, 0, 0, 0, 1}, {-1,  1, 0, 0, 0, 1}
-    };
+    GLfloat *vertices = NULL;
     const char *mode = "all";
     GLint width = 1024, height = 768, frames = 20, warmup = 4;
+    GLint grid = 1;
     size_t framebuffer_size;
     GLubyte *framebuffer = NULL;
     OSMesaContext context = NULL;
@@ -287,11 +292,15 @@ main(int argc, char **argv)
 	} else if (strcmp(argv[i], "--warmup") == 0 && i + 1 < argc) {
 	    if (!parse_positive("--warmup", argv[++i], MAX_COUNT, &warmup))
 		return 1;
+	} else if (strcmp(argv[i], "--grid") == 0 && i + 1 < argc) {
+	    if (!parse_positive("--grid", argv[++i], 1024, &grid))
+		return 1;
 	} else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
 	    mode = argv[++i];
 	} else if (strcmp(argv[i], "--help") == 0) {
-	    printf("usage: %s [--mode all|fixed|pass|normal|face] "
-		   "[--width N] [--height N] [--frames N] [--warmup N]\n",
+	    printf("usage: %s [--mode all|fixed|unlit|pass|normal|face] "
+		   "[--width N] [--height N] [--frames N] [--warmup N] "
+		   "[--grid N]\n",
 		   argv[0]);
 	    return 0;
 	} else {
@@ -300,9 +309,11 @@ main(int argc, char **argv)
 	}
     }
     if (strcmp(mode, "all") != 0 && strcmp(mode, "fixed") != 0 &&
+	strcmp(mode, "unlit") != 0 &&
 	strcmp(mode, "pass") != 0 && strcmp(mode, "normal") != 0 &&
 	strcmp(mode, "face") != 0) {
-	fprintf(stderr, "mode must be all, fixed, pass, normal, or face\n");
+	fprintf(stderr,
+		"mode must be all, fixed, unlit, pass, normal, or face\n");
 	return 1;
     }
     if ((size_t) width > SIZE_MAX / 4 / (size_t) height) {
@@ -329,9 +340,38 @@ main(int argc, char **argv)
     glLoadIdentity();
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
+    /* Keep coverage and shading constant while varying triangle size.
+     * Timing includes geometry processing as well as fragment work. */
+    draw_vertex_count = grid * grid * 6;
+    vertices = (GLfloat *) malloc((size_t) draw_vertex_count *
+				 6 * sizeof(GLfloat));
+    if (!vertices) {
+	ok = 0;
+	goto cleanup;
+    }
+    {
+	static const GLint corners[6][2] = {
+	    {0, 0}, {1, 0}, {1, 1}, {0, 0}, {1, 1}, {0, 1}
+	};
+	GLfloat *v = vertices;
+	GLint row, col, corner;
+	for (row = 0; row < grid; ++row)
+	    for (col = 0; col < grid; ++col)
+		for (corner = 0; corner < 6; ++corner) {
+		    v[0] = -1.0f + 2.0f *
+			(col + corners[corner][0]) / grid;
+		    v[1] = -1.0f + 2.0f *
+			(row + corners[corner][1]) / grid;
+		    v[2] = v[3] = v[4] = 0.0f;
+		    v[5] = 1.0f;
+		    v += 6;
+		}
+    }
+    printf("grid=%d triangles=%d\n", grid, draw_vertex_count / 3);
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
-    glBufferData(GL_ARRAY_BUFFER, sizeof(vertices), vertices, GL_STATIC_DRAW);
+    glBufferData(GL_ARRAY_BUFFER, (size_t) draw_vertex_count *
+		 6 * sizeof(GLfloat), vertices, GL_STATIC_DRAW);
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_NORMAL_ARRAY);
     glVertexPointer(3, GL_FLOAT, 6 * sizeof(GLfloat), (const GLvoid *) 0);
@@ -352,6 +392,9 @@ main(int argc, char **argv)
     }
     if ((strcmp(mode, "all") == 0 || strcmp(mode, "fixed") == 0) &&
 	!run_mode("fixed", 0, width, height, warmup, frames,
+		  framebuffer, framebuffer_size)) ok = 0;
+    if ((strcmp(mode, "all") == 0 || strcmp(mode, "unlit") == 0) &&
+	!run_mode("unlit", 0, width, height, warmup, frames,
 		  framebuffer, framebuffer_size)) ok = 0;
     if ((strcmp(mode, "all") == 0 || strcmp(mode, "pass") == 0) &&
 	!run_mode("pass", pass_program, width, height, warmup, frames,
@@ -375,5 +418,6 @@ cleanup:
     if (face_program) glDeleteProgram(face_program);
     if (context) OSMesaDestroyContext(context);
     free(framebuffer);
+    free(vertices);
     return ok ? 0 : 1;
 }
