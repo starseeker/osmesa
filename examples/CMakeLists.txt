@@ -28,6 +28,7 @@ add_executable(kernel_test kernel_test.c ../src/shader/prog_kernel.c
   ../src/shader/prog_kernel_jit.c)
 if (OSMESA_ENABLE_SHADER_JIT)
   target_compile_definitions(kernel_test PRIVATE OSMESA_ENABLE_SHADER_JIT)
+  osmesa_use_shader_codegen(kernel_test)
   add_test(NAME osmesa_kernel_native COMMAND kernel_test)
   set_tests_properties(osmesa_kernel_native PROPERTIES
     ENVIRONMENT "OSMESA_KERNEL_JIT=1")

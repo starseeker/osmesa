@@ -33,6 +33,9 @@ if (OSMESA_NAME_MANGLING)
 endif ()
 
 # The primary libosmesa library
+if (OSMESA_ENABLE_SHADER_JIT)
+  include(cmake/OSMesaShaderJit.cmake)
+endif ()
 add_subdirectory(src)
 add_subdirectory(include)
 

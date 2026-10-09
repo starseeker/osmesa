@@ -192,6 +192,7 @@ set(osmesa_srcs
 add_library(osmesa SHARED ${osmesa_srcs})
 if (OSMESA_ENABLE_SHADER_JIT)
   target_compile_definitions(osmesa PRIVATE OSMESA_ENABLE_SHADER_JIT)
+  osmesa_use_shader_codegen(osmesa)
 endif ()
 set_target_properties(osmesa PROPERTIES UNITY_BUILD ON)
 # grammar_mesa.c must not be merged into a unity batch because it directly

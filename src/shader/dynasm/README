@@ -7,21 +7,44 @@ License: MIT; see COPYRIGHT and the notice in dynasm.lua.
 
 The dasm_* files and dynasm.lua are unmodified copies from upstream's
 dynasm directory. minilua.c is copied from src/host/minilua.c. It is a
-maintainer tool for generating the checked-in shader emitter, not a
-runtime dependency or part of the libosmesa build.
+build-time tool for generating the shader emitter, not a library runtime
+dependency. Its source uses standard C library headers and supports MSVC
+as well as GCC/Clang. LuaJIT's upstream MSVC build also compiles this file.
 
 Only dasm_proto.h and dasm_x86.h enter the optional native backend.
 OSMesa supplies its own allocation failure handling and executable
 memory management; the upstream encoder's exit-on-OOM default is not
 used.
 
-From src/shader, regenerate the x64 emitter with:
+With OSMESA_ENABLE_SHADER_JIT=ON, CMake builds the vendored minilua and
+generates prog_kernel_x64.h in the build directory before compiling the
+backend. The .dasc source, Lua generator modules and minilua executable
+are explicit dependencies. No generated header is stored in the source
+tree. Builds without the optional JIT do not build or run minilua.
+
+For cross-compilation, the generator must run on the build host. Either
+set OSMESA_MINILUA_EXECUTABLE to a host-built copy or configure CMake's
+CMAKE_CROSSCOMPILING_EMULATOR. The latter lets CMake run a target-built
+minilua through the emulator. Do not point OSMESA_MINILUA_EXECUTABLE at a
+target executable which the build host cannot run.
+
+One way to build a host copy with a native CMake configuration is:
+
+  cmake -S . -B host-build -DOSMESA_ENABLE_SHADER_JIT=ON \
+      -DOSMESA_BUILD_EXAMPLES=OFF
+  cmake --build host-build --target osmesa_minilua --config Release
+
+Pass the resulting executable's absolute path to the cross-build via
+-DOSMESA_MINILUA_EXECUTABLE=... . With multi-config generators, it is
+normally under host-build/Release; with single-config generators it is
+under host-build. Windows executables have the .exe suffix.
+
+For standalone use, a POSIX host can also build it directly:
 
   cc -O2 dynasm/minilua.c -lm -o /tmp/osmesa-minilua
-  /tmp/osmesa-minilua dynasm/dynasm.lua \
-      -o prog_kernel_x64.h prog_kernel_x64.dasc
 
-Ordinary library builds compile the generated C directly and do not run
-the generator. Changes to the .dasc source must include the regenerated
-header. Keep these vendored files unmodified so upstream updates can be
-reviewed independently from OSMesa's backend.
+Run this command from src/shader. Only the host compiler and its standard
+C/math library are required; an installed Lua or LuaJIT is unnecessary.
+
+Keep the vendored upstream files unmodified so upstream updates can be
+reviewed independently from OSMesa's backend and CMake generation rules.

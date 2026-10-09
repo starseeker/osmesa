@@ -62,7 +62,7 @@ Useful diagnostic controls are:
 
 An experimental component-SSA backend can be selected with
 `OSMESA_SHADER_KERNEL=1`. It eliminates unused components and register
-copies, evaluates uniform-only arithmetic once per vertex batch or span,
+copies, evaluates uniform-only arithmetic once per vertex or raster batch,
 and executes supported arithmetic through a portable C or SSE2 packet
 executor. `OSMESA_DISABLE_KERNEL_SIMD=1` selects its portable executor.
 Structured IF/ELSE blocks use per-lane predicates; derivatives of direct
@@ -81,8 +81,11 @@ DynASM experiment. In addition to `OSMESA_SHADER_KERNEL=1`, set
 retain intermediate values in registers and spill to caller-owned scratch.
 Executable memory is first writable, then sealed read/execute; allocation
 or protection failures retain the interpreter. Other architectures keep
-the C/SIMD backend. No external compiler, assembler, or Lua runtime is
-needed. Vendored-source provenance and regeneration instructions are in
+the C/SIMD backend. Native builds compile the vendored minilua and run
+DynASM to generate the emitter in the build directory. No installed Lua,
+assembler, or runtime compiler is needed. Cross-builds require a host
+minilua (OSMESA_MINILUA_EXECUTABLE) or a configured CMake emulator.
+Vendored-source provenance and generation instructions are in
 src/shader/dynasm/README. The Windows x64 ABI is implemented but must be
 validated on Windows before enabling this experiment in production.
 
@@ -127,15 +130,17 @@ component packing are not yet specialized.
 The 512x512 triangle grid exposes the remaining rasterization cost. Normal
 shading changes only from 680.63 to 672.33 ns/pixel with native kernels;
 fixed lighting costs 272.98 ns/pixel. These timings include 524288 tiny
-triangles and their vertices. One-pixel spans repeatedly pay setup and
-uniform-prelude costs while leaving three packet lanes unused. The SSA
-interpreter alone is slower here (743.69 ns/pixel).
+triangles and their vertices. One-pixel spans repeatedly pay setup costs
+while leaving three packet lanes unused. The SSA interpreter alone is
+slower here (743.69 ns/pixel). Uniform work has since moved from each span
+to render-batch boundaries; a repeat of this test remained within timing
+variation, so invocation and rasterization work are still the priorities.
 
 Validation used all nine CTests with the JIT build and all seven with the
 JIT disabled at build time. Compiler tests compare portable, SSE2 and
 native arithmetic, including register spills, divergent returns, signed
 zero, infinities and NaNs; direct tests also passed ASan and UBSan.
-The checked-in emitter reproduces exactly with the vendored generator.
+The emitter is now generated automatically from the vendored sources.
 
 Obol was built separately at revision 65dccf1c against this libosmesa.
 obol_render_tests produced 472 passes, six skips and the same two failures
