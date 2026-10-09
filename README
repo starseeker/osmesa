@@ -307,8 +307,10 @@ existing, SSA and native backends; there are no failures. Cache tests add
 concurrent execution with private scratch, retained code across
 replacement/deletion, shared-context relinking and ARB source replacement.
 Focused short-input packet and perspective-derivative checks pass ASan
-and UBSan. The full extension executable still encounters a signed-shift
-diagnostic in the legacy blend code; it is not a sanitizer-clean suite.
+and UBSan. The full extension executable previously encountered a signed
+left shift in legacy byte blending. Bounded multiplication now preserves
+its integer result without that undefined behavior; all five executor
+variants pass ASan/UBSan.
 The spatial-quad tests also pass ASan/UBSan, including a single covered
 pixel, sparse masks, perspective inputs, front-facing state, built-in
 inputs, shader depth and texture-backed multiple render targets. These

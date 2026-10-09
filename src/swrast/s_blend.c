@@ -51,8 +51,11 @@
  * Declare "int divtemp" before using.
  * This satisfies Glean and should be reasonably fast.
  * Contributed by Nathan Hand.
+ * Byte products/differences bound X to [-65025, 65025]. Multiplication
+ * stays within GLint and also handles negative transparency differences,
+ * for which a signed left shift would be undefined.
  */
-#define DIV255(X)  (divtemp = (X), ((divtemp << 8) + divtemp + 256) >> 16)
+#define DIV255(X)  (divtemp = (X), (divtemp * 257 + 256) >> 16)
 
 
 
