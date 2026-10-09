@@ -77,6 +77,13 @@ Bounded, nonrecursive subroutines are inlined, including per-lane early
 returns. Loops and indirect register addressing still use the older VM.
 Complete uniform-color and pass-through fragment programs can copy span
 colors directly, retaining the normal depth, stencil and blend pipeline.
+Long triangle spans can also evaluate a pure color kernel once when every
+live input is proven invariant along the span. This currently covers
+generic varyings, front-facing state and eligible analytic derivatives at
+constant reciprocal W. Signed-zero changes and possible interpolation
+overflow reject the proof. Other spans retain packet execution. Set
+OSMESA_DISABLE_CONSTANT_SPANS=1 for comparisons; OSMESA_FRAGMENT_STATS=1
+also reports constant_spans and constant_fragments.
 Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
 Other SSE2 packets transpose grouped live inputs and complete output
@@ -168,8 +175,8 @@ a five-run comparison against the vertex-copy stage now gives
 signed zero, subnormals, non-finite values and large integral floats;
 boundary-value tests compare all three executors with the C math result.
 
-Validation now passes all seventeen CTests with the JIT build and all
-thirteen with the JIT disabled at build time. Compiler tests compare
+Validation now passes all twenty CTests with the JIT build and all
+fifteen with the JIT disabled at build time. Compiler tests compare
 portable, SSE2 and native arithmetic, including register spills, divergent
 returns, signed zero, infinities and NaNs; direct tests also passed ASan
 and UBSan.
@@ -274,6 +281,29 @@ alternating runs pinned to one CPU give 52.51/50.47 ns/pixel for SSE2 and
 than this difference, so this is not a demonstrated substantial speedup.
 The six quad/tile sanitizer tests and Obol's 474 passing tests remain clean.
 
+Span-invariant shading bypasses full attribute-array interpolation and
+repeated kernel evaluation. It fills float colors and keeps the existing
+alpha, depth, stencil, blending and framebuffer conversion order. The
+proof runs only for spans of at least sixteen fragments; short spans do
+not pay for input analysis. Fourteen comparisons with the optimization
+disabled cover byte/float buffers, varying and perspective inputs, affine
+derivatives, signed zero, large interpolants, alpha boundaries, masks,
+blending, shader depth and discard. Depth, stencil and query counts must
+match exactly; float colors allow two millionths, and byte colors are exact.
+All three executors pass, including the focused ASan/UBSan checks.
+
+Five alternating runs pinned to one CPU, toggling the optimization in the
+same binary (`fragment_bench --mode all --frames 24 --warmup 3`), give
+normal-shading costs of 40.80/4.74 ns/pixel in SSE2 and 25.05/4.41 in native
+code (disabled/enabled). Pass-through shading falls from 7.07/7.14 to
+4.43/4.25 ns/pixel for SSE2/native. All framebuffer hashes match. Classic
+lighting remains about 2.5 ns/pixel. The face-normal benchmark retains
+packet execution because of signed-zero derivative planes: its timings
+are 49.87/49.30 in SSE2 and 27.51/27.72 in native code. One-pixel grid
+spans do not enter the proof; their measurements varied substantially,
+including the fixed-function controls, with no demonstrated improvement.
+These are focused invariant-input results, not general GLSL speedups.
+
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
 That small wire workload showed no material end-to-end speedup. The PoP
@@ -285,12 +315,11 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching and render-batch uniform preludes are now
   implemented; one-pixel spans still execute arithmetic for four lanes.
-* Prove span-invariant shader inputs and evaluate those spans once. Fuse
-  remaining live-component interpolation with packet loading before
+* Extend the span-invariance proof to more input contracts. Fuse remaining
+  live-component interpolation with packet loading before
   moving ordinary arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
-  coverage;
-  evaluate direct tile edge tests separately against its coverage rules.
+  coverage; evaluate direct tile edge tests separately against its rules.
 * Extend packet execution to texture sampling and structured loops before
   treating the native path as a general GLSL backend. Keep unsupported
   programs on the existing VM and validate each extension against it.

@@ -1,0 +1,252 @@
+/* SPDX-License-Identifier: MIT
+ * Compare span-invariant shading with the ordinary packet adapter. Read
+ * colors as floats too, so framebuffer quantization cannot hide errors.
+ */
+#define _POSIX_C_SOURCE 200809L
+#define GL_GLEXT_PROTOTYPES
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "OSMesa/gl.h"
+#include "OSMesa/glext.h"
+#include "OSMesa/osmesa.h"
+
+#define WIDTH 97
+#define HEIGHT 65
+#define PIXELS (WIDTH * HEIGHT)
+#define CASES 14
+
+static const char *names[CASES] = {
+    "constant inputs", "affine derivatives", "varying input",
+    "perspective X", "perspective Y", "alpha boundary",
+    "blending and order", "stencil/scissor/stipple", "shader depth",
+    "discard", "signed zero", "large interpolants", "built-in color",
+    "color mask"
+};
+
+struct snapshot {
+    GLfloat rgba[PIXELS][4];
+    GLuint depth[PIXELS], samples;
+    GLubyte stencil[PIXELS];
+};
+
+static GLuint
+compile(GLenum type, const char *source)
+{
+    GLuint s = glCreateShader(type);
+    GLint ok;
+    glShaderSource(s, 1, &source, NULL);
+    glCompileShader(s);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+        glGetShaderInfoLog(s, sizeof(log), NULL, log);
+        fprintf(stderr, "%s\n", log);
+        glDeleteShader(s);
+        return 0;
+    }
+    return s;
+}
+
+static GLuint
+program(int test)
+{
+    const char *vert =
+        "#version 110\nvarying vec4 v; varying vec2 uv;"
+        "void main() { gl_Position = gl_Vertex; v = gl_MultiTexCoord0;"
+        "uv = gl_MultiTexCoord1.xy; gl_FrontColor = gl_Color;"
+        "gl_BackColor = gl_Color; }";
+    const char *expression =
+        "vec3 n = normalize(v.xyz);"
+        "vec4 c = vec4(v.rgb*(0.2 + dot(n, vec3(0.2, 0.3, 0.4))), v.a);"
+        "c.r += gl_FrontFacing ? 0.0 : 0.1;";
+    char frag[1800];
+    GLuint vs, fs, p;
+    GLint ok;
+    if (test == 10)
+        expression = "vec4 c = vec4(1.0/v.x < 0.0 ? 0.25 : 0.75, v.yzw);";
+    else if (test == 11)
+        expression = "vec4 c = vec4(dFdx(v.x)*1.0e-36, v.yzw);";
+    else if (test == 12)
+        expression = "vec4 c = gl_Color*0.75;";
+    snprintf(frag, sizeof(frag),
+        "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
+        "void main() { %s %s gl_FragColor = vec4(c.rgb*gain, c.a); %s }",
+        expression,
+        test == 1 || test == 3 || test == 4 ?
+            "c.rg += vec2(dFdx(uv.x), dFdy(uv.y))*8.0;" : "",
+        test == 8 ? "gl_FragDepth = 0.2 + 0.5*uv.x;" :
+        test == 9 ? "if (uv.x > 0.45) discard;" : "");
+    vs = compile(GL_VERTEX_SHADER, vert);
+    fs = compile(GL_FRAGMENT_SHADER, frag);
+    if (!vs || !fs) return 0;
+    p = glCreateProgram();
+    glAttachShader(p, vs);
+    glAttachShader(p, fs);
+    glLinkProgram(p);
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glGetProgramiv(p, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char log[2048];
+        glGetProgramInfoLog(p, sizeof(log), NULL, log);
+        fprintf(stderr, "%s\n", log);
+        glDeleteProgram(p);
+        return 0;
+    }
+    return p;
+}
+
+static void
+vertex(int test, GLfloat x, GLfloat y, int seed)
+{
+    const GLfloat u = x / WIDTH, v = y / HEIGHT;
+    const GLfloat q = test == 3 ? 1.0f + .4f*u :
+                      test == 4 ? 1.0f + .4f*v : 1.0f;
+    GLfloat red = .25f + .02f*(seed % 7);
+    if (test == 2) red += .4f*u;
+    if (test == 10) red = -0.0f;
+    if (test == 11) red = 1.0e38f + 1.0e38f*u;
+    glMultiTexCoord4f(GL_TEXTURE0, red, .5f, .75f,
+                     seed & 1 ? .50001f : .49999f);
+    glMultiTexCoord2f(GL_TEXTURE1, u, v);
+    glColor4f(.2f + .6f*u, .3f + .4f*v, .5f, .7f);
+    glVertex4f((2*u-1)/q, (2*v-1)/q, (-.8f + .06f*(seed % 23))/q, 1/q);
+}
+
+static int
+render(GLuint p, int test, struct snapshot *result)
+{
+    static const GLfloat shapes[][6] = {
+        {0, 0, WIDTH, 0, WIDTH, HEIGHT},
+        {0, 0, WIDTH, HEIGHT, 0, HEIGHT},
+        {-12, -6, 105, 12, 42, 75},
+        {11.1f, 20.1f, 11.8f, 20.1f, 11.1f, 21.7f},
+        {12, 10, 75, 58, 90, 15}
+    };
+    GLubyte stipple[128];
+    GLuint query;
+    unsigned i, j, state = 0x71ae47u;
+    glDisable(GL_BLEND);
+    glDisable(GL_ALPHA_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_POLYGON_STIPPLE);
+    glDisable(GL_DEPTH_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    glDepthMask(GL_TRUE);
+    glStencilMask(~0u);
+    glClearColor(.01f, .02f, .03f, .04f);
+    glClearDepth(1);
+    glClearStencil(0);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
+    if (test == 5) {
+        glEnable(GL_ALPHA_TEST);
+        glAlphaFunc(GL_GREATER, .5f);
+    }
+    if (test == 6) {
+        glEnable(GL_BLEND);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+                            GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+    }
+    if (test == 7) {
+        for (i = 0; i < sizeof(stipple); ++i) stipple[i] = (GLubyte) (i*17 + 39);
+        glEnable(GL_POLYGON_STIPPLE);
+        glPolygonStipple(stipple);
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(7, 5, WIDTH-13, HEIGHT-11);
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(GL_NOTEQUAL, 1, ~0u);
+        glStencilOp(GL_ZERO, GL_INCR, GL_REPLACE);
+    }
+    if (test == 5 || test == 7 || test == 8 || test == 9) {
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+    }
+    if (test == 13) glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_FALSE);
+    glUseProgram(p);
+    glGenQueries(1, &query);
+    glBeginQuery(GL_SAMPLES_PASSED, query);
+    for (i = 0; i < 29; ++i) {
+        GLfloat xy[6];
+        if (i < sizeof(shapes)/sizeof(shapes[0]))
+            memcpy(xy, shapes[i], sizeof(xy));
+        else
+            for (j = 0; j < 6; ++j) {
+                state = state*1664525u + 1013904223u;
+                xy[j] = (GLfloat) ((state >> 8) % (j & 1 ? HEIGHT*8 : WIDTH*8))/8;
+            }
+        /* New uniform values and front/back facing primitives share no
+         * constant-result cache; every span must use its own draw state. */
+        glUniform1f(glGetUniformLocation(p, "gain"), .6f + .07f*(i % 5));
+        glBegin(GL_TRIANGLES);
+        for (j = 0; j < 3; ++j) vertex(test, xy[2*j], xy[2*j+1], i);
+        glEnd();
+    }
+    glEndQuery(GL_SAMPLES_PASSED);
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result->samples);
+    glDeleteQueries(1, &query);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_FLOAT, result->rgba);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, result->depth);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, result->stencil);
+    return !result->samples || glGetError() != GL_NO_ERROR;
+}
+
+int main(void)
+{
+    struct snapshot *reference = calloc(CASES, sizeof(*reference));
+    struct snapshot *actual = malloc(sizeof(*actual));
+    void *framebuffer = malloc(PIXELS * 4 * sizeof(GLfloat));
+    int floating, enabled, test, failures = 0;
+    if (!reference || !actual || !framebuffer) return 1;
+    for (floating = 0; floating < 2; ++floating) {
+        printf("%s framebuffer\n", floating ? "float" : "byte");
+        for (enabled = 0; enabled < 2; ++enabled) {
+            OSMesaContext ctx;
+#ifdef _WIN32
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", enabled ? "0" : "1");
+#else
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", enabled ? "0" : "1", 1);
+#endif
+            ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
+            if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer,
+                    floating ? GL_FLOAT : GL_UNSIGNED_BYTE, WIDTH, HEIGHT))
+                return 1;
+            glViewport(0, 0, WIDTH, HEIGHT);
+            glDisable(GL_DITHER);
+            for (test = 0; test < CASES; ++test) {
+                GLuint p = program(test);
+                unsigned i, c, colors = 0, depths = 0, stencils = 0;
+                GLfloat maxDelta = 0;
+                struct snapshot *r = reference + test;
+                if (!p) return 1;
+                failures += render(p, test, enabled ? actual : r);
+                glUseProgram(0);
+                glDeleteProgram(p);
+                if (!enabled) continue;
+                for (i = 0; i < PIXELS; ++i) {
+                    for (c = 0; c < 4; ++c) {
+                        GLfloat delta = fabsf(actual->rgba[i][c] - r->rgba[i][c]);
+                        /* Native scalar tails may use different RSQ rounding;
+                         * bytes remain exact, floats allow a few ulps. */
+                        if (!(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
+                        if (delta > maxDelta) maxDelta = delta;
+                    }
+                    depths += actual->depth[i] != r->depth[i];
+                    stencils += actual->stencil[i] != r->stencil[i];
+                }
+                printf("%s: %u color, %u depth, %u stencil mismatches; "
+                       "max delta %g; samples %u/%u\n", names[test], colors,
+                       depths, stencils, maxDelta, actual->samples, r->samples);
+                failures += colors || depths || stencils || actual->samples != r->samples;
+            }
+            OSMesaDestroyContext(ctx);
+        }
+    }
+    free(reference);
+    free(actual);
+    free(framebuffer);
+    return failures != 0;
+}

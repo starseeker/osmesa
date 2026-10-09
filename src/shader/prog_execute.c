@@ -916,6 +916,40 @@ _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     return GL_FALSE;
 }
 
+/* Evaluate a pure color kernel once after its adapter proves every live
+ * leaf invariant. Keep the normal four-lane executor, including its native
+ * arithmetic, to preserve the selected backend's operations. */
+GLboolean
+_mesa_execute_constant_fragment(const struct gl_program_fast *program,
+    FetchConstantFragmentInput fetch, void *data, GLfloat color[4])
+{
+    const struct mesa_kernel *k = program ? program->kernel : NULL;
+    GLuint group, c, lane;
+    if (!k || k->quad || k->output_count != 1 ||
+        k->output_attributes[0] != FRAG_RESULT_COLR)
+        return GL_FALSE;
+    for (c = 0; c < 4; ++c)
+        if (k->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
+            return GL_FALSE;
+    for (group = 0; group < k->input_group_count; ++group) {
+        const struct mesa_kernel_input *input = k->input_groups + group;
+        const GLuint derivative = input->op == MESA_K_INPUT ? 0 :
+                                  input->op == MESA_K_DDX ? 1 : 2;
+        for (c = 0; c < 4; ++c) {
+            GLfloat value;
+            if (input->value[c] == MESA_KERNEL_NONE) continue;
+            if (!fetch(data, input->attribute, c, derivative, &value))
+                return GL_FALSE;
+            for (lane = 0; lane < 4; ++lane)
+                program->kernelValues[input->value[c]][lane] = value;
+        }
+    }
+    _mesa_kernel_execute(k, program->kernelValues);
+    for (c = 0; c < 4; ++c)
+        color[c] = program->kernelValues[k->output[FRAG_RESULT_COLR][c]][0];
+    return GL_TRUE;
+}
+
 #if MESA_FAST_PROGRAM_SIMD
 /* Mesa supplies short vertex attributes as tightly packed arrays too.
  * Only a size-four attribute permits an unconditional four-float load. */

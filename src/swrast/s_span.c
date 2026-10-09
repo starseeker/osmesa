@@ -1310,6 +1310,12 @@ shade_texture_span(GLcontext *ctx, SWspan *span)
     if (span->arrayMask & SPAN_SHADED)
         return;
 
+    /* Amortize the proof over long spans; short spans retain the packet
+     * path without constructing the constant-input adapter. */
+    if (ctx->FragmentProgram._Current && span->end >= 16 &&
+        _swrast_shade_constant_span(ctx, span))
+        return;
+
     /* Determine which fragment attributes are actually needed */
     if (ctx->FragmentProgram._Current) {
 	inputsRead = ctx->FragmentProgram._Current->Base.InputsRead;

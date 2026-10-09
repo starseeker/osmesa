@@ -30,6 +30,7 @@
 #include "s_fragprog.h"
 #include "s_span.h"
 #include "s_texfilter.h"
+#include <float.h>
 
 
 /**
@@ -351,6 +352,119 @@ prepare_fragment_program(GLcontext *ctx)
         swrast->FragProgUniformsDirty = GL_FALSE;
     }
     return swrast->FragProgFast;
+}
+
+
+struct constant_span_inputs {
+    const SWspan *span;
+    GLfloat inverseQ;
+};
+
+/* For a zero step, repeated addition preserves all finite nonzero values.
+ * Test the first addition bitwise too: -0 + +0 changes the sign of zero. */
+static GLboolean
+constant_interpolant(GLfloat start, GLfloat step)
+{
+    const GLfloat next = start + step;
+    return step == 0.0f && !IS_INF_OR_NAN(start) &&
+           memcmp(&start, &next, sizeof(start)) == 0;
+}
+
+static GLboolean
+constant_fragment_input(void *data, GLuint attr, GLuint c,
+                        GLuint derivative, GLfloat *result)
+{
+    const struct constant_span_inputs *inputs =
+        (const struct constant_span_inputs *) data;
+    const SWspan *span = inputs->span;
+    GLfloat start, step, value;
+    GLboolean constant;
+    if (attr == FRAG_ATTRIB_FOGC && c == 1 && !derivative) {
+        *result = 1.0f - span->facing;
+        return GL_TRUE;
+    }
+    /* Start with generic GLSL varyings. Built-in colors, fog and window
+     * coordinates have distinct interpolation/quantization contracts. */
+    if (attr < FRAG_ATTRIB_VAR0 || !(span->interpMask & SPAN_VARYING))
+        return GL_FALSE;
+    start = span->attrStart[attr][c];
+    step = span->attrStepX[attr][c];
+    constant = constant_interpolant(start, step);
+    value = start * inputs->inverseQ;
+    if (!derivative) {
+        if (!constant || IS_INF_OR_NAN(value)) return GL_FALSE;
+        *result = value;
+    } else {
+        const GLfloat (*plane)[4] = derivative == 1 ?
+            span->attrStepX : span->attrStepY;
+        const GLfloat dq = plane[FRAG_ATTRIB_WPOS][3];
+        const GLfloat d = plane[attr][c];
+        if (!constant) {
+            const GLfloat zero = 0.0f;
+            double bound;
+            /* With constant Q and a zero Q derivative, this leaf reduces
+             * to d/Q. Reject -0 planes: subtracting signed zero from -0
+             * can otherwise change the sign as the varying crosses zero. */
+            if (dq != 0.0f || IS_INF_OR_NAN(start) ||
+                IS_INF_OR_NAN(step) || IS_INF_OR_NAN(d) ||
+                (d == 0.0f && memcmp(&d, &zero, sizeof(d))))
+                return GL_FALSE;
+            /* A loose bound prevents intermediate overflow in the normal
+             * repeated-addition interpolator. At MAX_WIDTH=4096, rounding
+             * error is far below the factor-of-four margin retained here. */
+            bound = fabs((double) start) + span->end * fabs((double) step);
+            if (bound > FLT_MAX / 4.0 ||
+                bound * fabs((double) inputs->inverseQ) > FLT_MAX / 4.0)
+                return GL_FALSE;
+        }
+        {
+            /* Match the packed input adapter's separate mul/sub/mul even
+             * when the host compiler permits fused multiply-adds. */
+            volatile GLfloat product = value * dq;
+            volatile GLfloat difference = d - product;
+            *result = difference * inputs->inverseQ;
+        }
+        if (IS_INF_OR_NAN(*result)) return GL_FALSE;
+    }
+    return GL_TRUE;
+}
+
+/* Pure kernels cannot discard or write depth. The proof and first-sample
+ * evaluation precede attribute-array interpolation; successful spans still
+ * pass through the ordinary alpha/depth/stencil/blend/color pipeline. */
+GLboolean
+_swrast_shade_constant_span(GLcontext *ctx, SWspan *span)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct constant_span_inputs inputs;
+    GLfloat color[4], q;
+    GLuint i;
+    if (swrast->FragProgConstantDisabled || !ctx->Shader.CurrentProgram ||
+        span->primitive != GL_POLYGON || !(span->interpMask & SPAN_W) ||
+        (span->arrayMask & ~(SPAN_Z | SPAN_MASK)))
+        return GL_FALSE;
+    q = span->attrStart[FRAG_ATTRIB_WPOS][3];
+    if (q == 0.0f || !constant_interpolant(q,
+                            span->attrStepX[FRAG_ATTRIB_WPOS][3]))
+        return GL_FALSE;
+    inputs.span = span;
+    inputs.inverseQ = 1.0f / q;
+    if (IS_INF_OR_NAN(inputs.inverseQ) ||
+        !_mesa_execute_constant_fragment(prepare_fragment_program(ctx),
+            constant_fragment_input, &inputs, color))
+        return GL_FALSE;
+    for (i = 0; i < span->end; ++i)
+        if (span->array->mask[i])
+            COPY_4V(span->array->attribs[FRAG_ATTRIB_COL0][i], color);
+    span->array->ChanType = GL_FLOAT;
+    span->interpMask &= ~SPAN_RGBA;
+    span->arrayMask |= SPAN_RGBA;
+    if (swrast->FragProgStatsEnabled) {
+        ++swrast->FragProgConstantSpans;
+        for (i = 0; i < span->end; ++i)
+            swrast->FragProgConstantFragments += span->array->mask[i] != 0;
+    }
+    return GL_TRUE;
 }
 
 
