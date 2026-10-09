@@ -109,6 +109,11 @@ extern GLboolean
 _mesa_fast_fragment_inputs(const struct gl_program_fast *program,
                            GLbitfield *inputs);
 
+/* Proves the complete fragment result is its unmodified primary color,
+ * with no discard or depth/other outputs. Raster state remains the caller's. */
+extern GLboolean
+_mesa_fast_fragment_copies_primary_color(const struct gl_program_fast *program);
+
 
 /* Copy a proven pass-through or uniform color shader over a masked span.
  * All raster tests and framebuffer operations remain with the caller. */

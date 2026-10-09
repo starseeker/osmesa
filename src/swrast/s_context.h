@@ -248,9 +248,11 @@ typedef struct {
     unsigned long long FragProgFastSerial;
     GLboolean FragProgUniformsDirty;
     GLboolean FragProgGatherSpan;
+    GLboolean FragProgColorPassthrough;
     GLboolean FragProgStatsEnabled;
     GLboolean FragProgTilesDisabled;
     GLboolean FragProgConstantDisabled;
+    GLboolean FragProgColorPassthroughDisabled;
     GLboolean FragProgDirectDisabled;
     GLboolean FragProgSetupDisabled;
     GLboolean FragProgTextureBatchDisabled;
@@ -264,6 +266,7 @@ typedef struct {
     unsigned long long FragProgSimdThreeTails;
     unsigned long long FragProgSimdFallbacks;
     unsigned long long FragProgKernelCopyFragments;
+    unsigned long long FragProgColorPassthroughSpans;
     unsigned long long FragProgGatherSpans;
     unsigned long long FragProgGatherFragments;
     unsigned long long FragProgQuadGroups;

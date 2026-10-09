@@ -30,7 +30,15 @@
 #include "s_fragprog.h"
 #include "s_span.h"
 #include "s_texfilter.h"
+#include <fenv.h>
 #include <float.h>
+#if defined(__SSE__) || defined(_M_X64) || \
+    (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 1)
+#include <xmmintrin.h>
+#define SWRAST_SSE_ROUNDING 1
+#else
+#define SWRAST_SSE_ROUNDING 0
+#endif
 
 
 static INLINE GLboolean
@@ -362,6 +370,9 @@ prepare_fragment_program(GLcontext *ctx)
 	    ctx, &program->Base, machine);
         swrast->FragProgGatherSpan =
             _mesa_kernel_fragment_span_supported(swrast->FragProgFast);
+        swrast->FragProgColorPassthrough =
+            !swrast->FragProgColorPassthroughDisabled &&
+            _mesa_fast_fragment_copies_primary_color(swrast->FragProgFast);
 	swrast->FragProgFastSource = &program->Base;
 	swrast->FragProgFastInstructions = program->Base.Instructions;
 	swrast->FragProgFastInstructionCount =
@@ -389,6 +400,52 @@ GLboolean
 _swrast_fragment_program_inputs(GLcontext *ctx, GLbitfield *inputs)
 {
     return _mesa_fast_fragment_inputs(prepare_fragment_program(ctx), inputs);
+}
+
+GLboolean
+_swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span)
+{
+#ifdef FE_TONEAREST
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    const struct gl_framebuffer *fb = ctx->DrawBuffer;
+    GLuint i;
+    /* Byte -> normalized float -> byte is exact with round-to-nearest.
+     * Retain the byte colors only when no intervening operation needs
+     * float precision. In particular, byte alpha testing rounds its reference differently,
+     * and fog/coverage before quantization can produce different colors.
+     * Other channel or framebuffer types keep their established conversion.
+     */
+    if (swrast->FragProgColorPassthroughDisabled ||
+        span->array->ChanType != GL_UNSIGNED_BYTE || ctx->Color.AlphaEnabled ||
+        swrast->_FogEnabled || (span->arrayMask & SPAN_COVERAGE) ||
+        fb->_NumColorDrawBuffers[0] != 1 ||
+        fb->_ColorDrawBuffers[0][0]->DataType != GL_UNSIGNED_BYTE)
+        return GL_FALSE;
+    prepare_fragment_program(ctx);
+    if (!swrast->FragProgColorPassthrough || fegetround() != FE_TONEAREST)
+        return GL_FALSE;
+#if SWRAST_SSE_ROUNDING
+    /* The 32-bit START_FAST_MATH block changes x87 rounding without
+     * changing MXCSR. Applications can also change them independently;
+     * fegetround alone need not describe the converter's SSE arithmetic. */
+    if ((_mm_getcsr() & _MM_ROUND_MASK) != _MM_ROUND_NEAREST)
+        return GL_FALSE;
+#endif
+    /* Eligibility is derived from the complete compiled program, including
+     * its output contract. Depth, stencil, blending, logic operations,
+     * masks and occlusion queries continue through the ordinary span path.
+     */
+    if (swrast->FragProgStatsEnabled) {
+        ++swrast->FragProgColorPassthroughSpans;
+        for (i = 0; i < span->end; ++i)
+            swrast->FragProgKernelCopyFragments += span->array->mask[i] != 0;
+    }
+    return GL_TRUE;
+#else
+    (void) ctx;
+    (void) span;
+    return GL_FALSE;
+#endif
 }
 
 

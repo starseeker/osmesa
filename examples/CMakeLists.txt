@@ -172,6 +172,21 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
+add_executable(shader_color_copy_test shader_color_copy_test.c)
+target_link_libraries(shader_color_copy_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_color_copy_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_color_copy COMMAND shader_color_copy_test)
+set_tests_properties(osmesa_shader_color_copy PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_color_copy_portable COMMAND shader_color_copy_test)
+set_tests_properties(osmesa_shader_color_copy_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_color_copy_native COMMAND shader_color_copy_test)
+  set_tests_properties(osmesa_shader_color_copy_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 add_executable(shader_span_test shader_span_test.c)
 target_link_libraries(shader_span_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_span_test PRIVATE GL_DLL_IMPORTS)

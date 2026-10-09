@@ -50,6 +50,11 @@ _swrast_fragment_tiles_supported(GLcontext *ctx);
 extern GLboolean
 _swrast_shade_kernel_span(GLcontext *ctx, SWspan *span);
 
+/* True when primary byte colors can remain in their existing storage.
+ * The caller must still interpolate them and apply framebuffer operations. */
+extern GLboolean
+_swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span);
+
 extern void
 _swrast_begin_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows);
 

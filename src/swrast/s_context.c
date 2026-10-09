@@ -784,6 +784,7 @@ _swrast_CreateContext(GLcontext *ctx)
         const char *varyingPlan = getenv("OSMESA_DISABLE_VARYING_PLANS");
         const char *emptyTriangles = getenv("OSMESA_DISABLE_EMPTY_TRIANGLE_CULL");
 	const char *constant = getenv("OSMESA_DISABLE_CONSTANT_SPANS");
+        const char *colorPassthrough = getenv("OSMESA_DISABLE_COLOR_PASSTHROUGH");
 	const char *direct = getenv("OSMESA_DISABLE_DIRECT_SPANS");
 	const char *setup = getenv("OSMESA_DISABLE_SHADER_SETUP");
 	const char *textureBatch = getenv("OSMESA_DISABLE_TEXTURE_BATCH");
@@ -801,6 +802,8 @@ _swrast_CreateContext(GLcontext *ctx)
 	    tiles && tiles[0] != '\0' && tiles[0] != '0';
 	swrast->FragProgConstantDisabled =
 	    constant && constant[0] != '\0' && constant[0] != '0';
+        swrast->FragProgColorPassthroughDisabled =
+            colorPassthrough && colorPassthrough[0] && colorPassthrough[0] != '0';
 	swrast->FragProgDirectDisabled =
 	    direct && direct[0] != '\0' && direct[0] != '0';
 	swrast->FragProgSetupDisabled =
@@ -880,7 +883,8 @@ _swrast_DestroyContext(GLcontext *ctx)
 		"gather_spans=%llu gather_fragments=%llu "
 		"quad_groups=%llu quad_fragments=%llu "
 		"constant_spans=%llu constant_fragments=%llu "
-		"direct_spans=%llu direct_fragments=%llu\n",
+		"direct_spans=%llu direct_fragments=%llu "
+                "color_passthrough_spans=%llu\n",
 		swrast->FragProgSimdGroups,
 		swrast->FragProgSimdFragments,
 		swrast->FragProgSimdEligibleSpans,
@@ -897,7 +901,8 @@ _swrast_DestroyContext(GLcontext *ctx)
 		swrast->FragProgConstantSpans,
 		swrast->FragProgConstantFragments,
 		swrast->FragProgDirectSpans,
-		swrast->FragProgDirectFragments);
+		swrast->FragProgDirectFragments,
+                swrast->FragProgColorPassthroughSpans);
     }
 
     free(swrast->SpanArrays);

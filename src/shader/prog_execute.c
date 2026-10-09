@@ -1171,6 +1171,13 @@ _mesa_fast_fragment_inputs(const struct gl_program_fast *program,
 }
 
 GLboolean
+_mesa_fast_fragment_copies_primary_color(const struct gl_program_fast *program)
+{
+    return program && program->kernel &&
+        program->kernel->color_input == FRAG_ATTRIB_COL0;
+}
+
+GLboolean
 _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     GLfloat (*attribs)[MAX_WIDTH][4], const GLubyte *mask,
     GLuint start, GLuint end)

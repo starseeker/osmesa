@@ -1310,6 +1310,17 @@ shade_texture_span(GLcontext *ctx, SWspan *span)
     if (span->arrayMask & SPAN_SHADED)
         return;
 
+    /* The cached proof avoids another adapter lookup for other programs.
+     * Pixel paths can arrive before validation: a false hint keeps their
+     * first span on the old path; the helper revalidates every true hint. */
+    if (ctx->FragmentProgram._Current &&
+        SWRAST_CONTEXT(ctx)->FragProgColorPassthrough &&
+        _swrast_fragment_color_passthrough(ctx, span)) {
+        if (span->interpMask & SPAN_RGBA)
+            interpolate_colors(span);
+        return;
+    }
+
     /* Amortize the interpolation plan over long spans. Short spans retain
      * the established packet path without constructing another adapter. */
     if (ctx->FragmentProgram._Current && span->end >= 16 &&

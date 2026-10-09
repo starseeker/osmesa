@@ -2864,7 +2864,123 @@ does more work than the classic benchmark's per-vertex lighting. The new
 controls isolate a measurable implementation gap without treating those
 different lighting workloads as equivalent.
 
+Primary-color spans without conversion
+
+When the component compiler proves that the complete fragment result is
+the unmodified primary color, the span adapter can retain existing byte
+colors. It still uses the ordinary color interpolator, depth/stencil tests,
+blending, logic operations, color masks and framebuffer writes. It omits
+unused attribute interpolation, the fragment invocation and the redundant
+byte-to-float-to-byte conversion. The shortcut requires one byte color
+destination, no alpha testing, fog or antialias coverage, and the host's
+round-to-nearest mode. On x86, both x87 and SSE rounding must agree with
+that mode; the application and the legacy 32-bit render entry can change
+them independently. Other contracts retain the existing float path.
+
+The rounding check matters: an exhaustive probe of the production
+converter preserves all 256 byte values under round-to-nearest, but
+changes 254 under upward rounding on this host. Byte alpha testing also
+rounds its reference differently from float testing. An alpha EQUAL
+fixture with 128/255 input and 128.1/255 reference verifies that the float
+fallback still rejects every sample.
+
+The immutable compiler proof is cached with the fragment adapter, avoiding
+an extra adapter lookup on other shaders. A true cached hint is always
+revalidated before acceptance. Pixel paths with a false stale hint retain
+the ordinary adapter for their first span, which refreshes the proof.
+OSMESA_DISABLE_COLOR_PASSTHROUGH=1 disables the shortcut;
+OSMESA_FRAGMENT_STATS=1 adds color_passthrough_spans and includes accepted
+fragments in the existing kernel_copy_fragments count. The library remains
+C with no new external dependency; unavailable rounding-mode support keeps
+the existing path.
+
+The public fixture compares 26 cases in byte, ushort and float buffers,
+with eight separately checked draws per case. It covers perspective and
+flat colors, front/back colors, blending, logic operations, depth/stencil,
+scissor/stipple, queries, alpha thresholds, point/line/polygon coverage,
+shader depth/discard, uniform changes, pixel/bitmap operations, ARB fog,
+non-default and independent SSE rounding, and relinking the same program
+between copy and arithmetic outputs using fresh attached shaders. Comparisons require identical float color bits, depth,
+stencil and sample counts. The independent SSE rounding case fails all
+eight byte draws with a saved library lacking the MXCSR guard and passes
+with the guard. Five saved-library trace pairs match across all
+executors; three more pairs match with early input/tile/direct preparation
+disabled. Diagnostics confirm shortcut execution only in eligible byte
+contexts, including the initially unprepared adapter path.
+
+The final implementation passes all 115 JIT and 87 non-JIT tests, plus 13
+targeted ASan/UBSan checks. Clang compiles the affected production units and
+the public fixture. Valgrind reports no errors or leaks in the complete
+public fixture. Before the final SSE rounding guard, Obol passed 474
+rendering tests with six skips under reference, decoded and native
+requests. All 80 consumer images match the saved parent after that guard.
+All 1,007 public exports remain unchanged.
+
+Six alternating repetitions compare d21cff3 with the shortcut before the
+additional SSE rounding guard on
+CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven
+timed frames. Builds, correctness checks and profiles finish outside the
+timing runs. Unlit warm-frame milliseconds, as medians of within-run
+medians (small/dense means 2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic                               2.28 /  2.30         44.73 / 43.82
+GLSL / default decoded VM             5.77 /  5.76         78.83 / 77.71
+GLSL / portable C kernel              3.55 /  2.72         79.96 / 77.16
+GLSL / SSE2 kernel                    3.59 /  2.65         72.98 / 71.02
+GLSL / native kernel                  3.58 /  3.09         59.65 / 56.30
+
+Small C/SSE2/native frames improve 23.4%/26.3%/13.9%, with process
+instruction reductions of 22.6%/22.6%/22.7%. Dense frames improve
+3.5%/2.7%/5.6%, with 2.3%/2.5%/3.1% fewer instructions. Native process
+cycles fall 13.6%/9.2% on small/dense geometry. Counters include startup,
+probes and warmups. Dense SSE2 cycles instead rise 0.5%, so the smaller
+wall-time changes should not be treated as equally robust gains.
+
+The decoded controls add only 0.15%/0.06% instructions on small/dense
+geometry. Other shader controls change instructions by at most 0.14%;
+their wall times vary, with small generic-native and classic-unlit frames
+1.4%/1.1% slower. Timing outliers remain substantial: one small current
+native unlit repeat is 5.54 ms, and one dense native face-normal repeat is
+147.51 ms versus its 81.39 ms median. This establishes a targeted reduction,
+not a general speedup from unrelated code placement or system variation.
+
+Six further alternating repetitions compare disabled/enabled passthrough
+in that same binary. Portable C changes from 3.46/74.30 to 2.69/72.24 ms
+on small/dense geometry, improvements of 22.3%/2.8%. Native changes from
+3.56/57.50 to 2.65/56.14 ms, improvements of 25.4%/2.4%, with 22.8%/3.2%
+fewer instructions and 18.4%/7.6% fewer cycles. All 240 parent/current and
+48 disabled/enabled timing runs retain image hashes; all 24 saved image
+pairs match exactly. General triangle setup and vertex data movement still
+leave the dense GLSL path behind the classic control.
+
+Separate native profiles of that revision reduce shade_texture_span samples
+from 9.8% to 0.8%; color conversion falls below the 0.5% reporting threshold
+from 15.2%. Dense rendering still spends 35.0% in general_triangle and 8.7%
+in vertex-batch invocation. The per-span rounding-mode check itself is
+3.0% of small-scene samples, suggesting draw-batch validation as another
+opportunity once its lifetime contract is established.
+
+After adding the SSE rounding guard, six alternating disabled/enabled
+repetitions use the same settings and final binary. Portable C changes
+from 3.37/70.89 to 2.53/69.05 ms on small/dense geometry, improvements of
+24.8%/2.6%. Native changes from 3.32/55.22 to 2.56/52.81 ms, improvements
+of 23.0%/4.4%, with 22.8%/3.2% fewer instructions and 15.8%/3.3% fewer
+cycles. Classic measures 2.22/42.15 with the switch disabled and
+2.21/41.67 enabled; its instructions are unchanged and its cycles rise
+0.1%/0.6%, illustrating the control's wall-time variation. Native GLSL
+therefore remains about 16%/27% behind the enabled classic control.
+All 72 runs retain hashes and all six saved image pairs match. Cold
+native renders remain 26.70/78.38 ms versus classic's 6.52/48.78 ms;
+warm-frame improvements do not remove compilation and setup costs.
+
 The next stages should address the costs the measurements leave exposed:
+
+* Fix recompilation of an existing shader object: this fixture exposed
+  appended instructions and retained output metadata after replacing its
+  source. Fresh attached shaders let the fixture test linked-executable
+  replacement independently of that compiler lifetime issue.
 
 * Extend conditional input liveness to components in raster/vertex setup
   and sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
@@ -2881,9 +2997,9 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes and gathered
   span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.
-  Proven primary-color copies still pass through general raster setup and
-  shader color conversion; use the matched unlit controls to improve those
-  paths without attributing gains to reduced lighting work.
+  Proven primary-color copies can now retain byte colors, but still pass
+  through general raster setup; use the matched unlit controls to improve
+  that path without attributing gains to reduced lighting work.
 * Extend the span-invariance proof and direct interpolation to more input
   contracts. Reduce per-span machine setup and packet overhead before moving
   ordinary arithmetic shaders to tiles. Extend computed derivatives
