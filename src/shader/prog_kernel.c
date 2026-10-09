@@ -386,10 +386,15 @@ kernel_compact(struct mesa_kernel *k)
             k->inputs |= 1u << n.index;
         if (n.uniform) ++k->uniform_count;
     }
-    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i) {
+        GLboolean written = GL_FALSE;
         for (c = 0; c < 4; ++c)
-            if (k->output[i][c] != MESA_KERNEL_NONE)
+            if (k->output[i][c] != MESA_KERNEL_NONE) {
                 k->output[i][c] = map[k->output[i][c]];
+                written = GL_TRUE;
+            }
+        if (written) k->output_attributes[k->output_count++] = i;
+    }
     k->count = count;
     free(map);
     if (!count) return GL_FALSE;
@@ -671,6 +676,7 @@ _mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
 void
 _mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
 {
+    if (k->count == k->uniform_count + k->input_count) return;
     if (k->native) { k->native(values); return; }
 #if KERNEL_SSE2
     GLuint step;

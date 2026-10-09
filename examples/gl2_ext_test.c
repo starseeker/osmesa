@@ -3925,6 +3925,77 @@ test_glsl_vertex_batch_tail(int W, int H)
 }
 
 /* ------------------------------------------------------------------ */
+/* Copy-only shaders must still supply missing attribute components. */
+static void
+test_glsl_vertex_copy(int W, int H)
+{
+    const char *vert =
+	"#version 110\n"
+	"uniform float blue;\n"
+	"void main() {\n"
+	"  gl_Position = gl_Vertex;\n"
+	"  gl_FrontColor = vec4(gl_Color.b, gl_Color.r, blue, gl_Color.a);\n"
+	"}\n";
+    const char *frag =
+	"#version 110\n"
+	"void main() { gl_FragColor = gl_Color; }\n";
+    GLfloat positions[5][4];
+    const GLfloat colors[5][4] = {
+	{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0},
+	{1, 1, 0, 0}, {1, 0, 1, 0}
+    };
+    GLuint program = make_program(vert, frag);
+    GLint location;
+    int size, i, ok = 1;
+
+    printf("Test: copy-only vertex shaders with short strided inputs\n");
+    if (!program) { g_failed++; return; }
+    location = glGetUniformLocation(program, "blue");
+    glUseProgram(program);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glColorPointer(3, GL_FLOAT, sizeof(colors[0]), colors);
+    glPointSize(1);
+    for (size = 2; size <= 3; ++size) {
+	const GLfloat blue = size == 2 ? .25f : .5f;
+	for (i = 0; i < 5; ++i) {
+	    int x = (i + 1) * W / 6;
+	    positions[i][0] = 2.0f * (x + .5f) / W - 1.0f;
+	    positions[i][1] = 2.0f * (H / 2 + .5f) / H - 1.0f;
+	    /* Deliberately poison unused storage: size-two z defaults to 0,
+	     * and both input layouts must provide w=1 rather than this zero. */
+	    positions[i][2] = size == 2 ? 10.0f : 0.0f;
+	    positions[i][3] = 0.0f;
+	}
+	glVertexPointer(size, GL_FLOAT, sizeof(positions[0]), positions);
+	glUniform1f(location, blue);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glDrawArrays(GL_POINTS, 0, 5);
+	for (i = 0; i < 5; ++i) {
+	    GLubyte px[4];
+	    int x = (i + 1) * W / 6;
+	    glReadPixels(x, H / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
+	    if (abs(px[0] - (int) (255 * colors[i][2])) > 1 ||
+		abs(px[1] - (int) (255 * colors[i][0])) > 1 ||
+		abs(px[2] - (int) (255 * blue + .5f)) > 1 || px[3] != 255)
+		ok = 0;
+	}
+    }
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    if (check_gl_error("copy-only vertex inputs")) ok = 0;
+    if (ok)
+	printf("  PASS: strided short inputs, swizzles, uniforms and tails\n");
+    else {
+	fprintf(stderr, "  FAIL: copy-only vertex input/default/tail handling\n");
+	g_failed++;
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* Test 19: GL_ARB_occlusion_query                                     */
 /* ------------------------------------------------------------------ */
 static void
@@ -4311,6 +4382,7 @@ main(void)
     test_glsl_obol_cad_shading(W, H);
     test_glsl_obol_pop_specialized(W, H);
     test_glsl_vertex_batch_tail(W, H);
+    test_glsl_vertex_copy(W, H);
     test_occlusion_query(W, H);
     test_framebuffer_srgb(W, H);
     test_texture_integer(W, H);

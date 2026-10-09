@@ -71,6 +71,8 @@ Bounded, nonrecursive subroutines are inlined, including per-lane early
 returns. Loops and indirect register addressing still use the older VM.
 Complete uniform-color and pass-through fragment programs can copy span
 colors directly, retaining the normal depth, stencil and blend pipeline.
+Vertex programs with no varying arithmetic copy their resolved input or
+uniform components directly, including partial packets and short inputs.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance and live value counts.
 The backend is opt-in while its execution and compilation costs are being
 evaluated. Unsupported programs keep the established interpreter paths.
@@ -128,8 +130,11 @@ The first fragment test uses 1024x768 pixels and two triangles. All
 fragment hashes matched across the three backends. The equivalent fixed
 lighting and unlit passes cost about 2.3-2.4 ns/pixel. Native compilation
 substantially narrows the shading gap but does not reach that baseline.
-The trivial vertex pass regresses slightly because kernel invocation and
-component packing are not yet specialized.
+These initial measurements preceded specialization of copy-only vertex
+programs. With that specialization, three new runs (262144 vertices,
+20 frames, three warm-up frames) give 3.34 ns/vertex for the kernel pass,
+6.49 for the existing pass and 3.28 for the classic fixed-function path.
+Copy-only kernels use no native code or per-packet scratch packing.
 
 The 512x512 triangle grid exposes the remaining rasterization cost. Normal
 shading changes only from 680.63 to 672.33 ns/pixel with native kernels;
@@ -139,8 +144,11 @@ while leaving three packet lanes unused. The SSA interpreter alone is
 slower here (743.69 ns/pixel). Uniform work has since moved from each span
 to render-batch boundaries; a repeat of this test remained within timing
 variation, so invocation and rasterization work are still the priorities.
+Subsequent vertex-copy specialization and compact scalar output bindings
+reduce the native normal/face grid medians to 578.72/603.96 ns/pixel with
+the same grid command. This remains well above the classic pipeline.
 
-Validation used all nine CTests with the JIT build and all seven with the
+Validation now passes all eleven CTests with the JIT build and all nine with the
 JIT disabled at build time. Compiler tests compare portable, SSE2 and
 native arithmetic, including register spills, divergent returns, signed
 zero, infinities and NaNs; direct tests also passed ASan and UBSan.

@@ -964,11 +964,68 @@ fast_kernel_single(const struct gl_program_fast *program)
         for (lane = 0; lane < 4; ++lane) columns[lane] = machine->CurElement;
         fast_kernel_fragment(program, columns);
     }
-    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+    for (step = 0; step < k->output_count; ++step) {
+        i = k->output_attributes[step];
         for (component = 0; component < 4; ++component)
             if (k->output[i][component] != MESA_KERNEL_NONE)
                 machine->Outputs[i][component] =
                     program->kernelValues[k->output[i][component]][0];
+    }
+}
+
+/* With no varying arithmetic, SSA outputs alias inputs or the uniform
+ * prelude. Resolve those bindings once and copy directly to the vertex
+ * results, including short tails, without four-lane scratch packing. */
+static void
+fast_kernel_copy_vertices(const struct gl_program_fast *program, GLuint count,
+    const GLuint *binding, const GLuint *inputSizes, const GLuint *inputStrides,
+    const GLubyte *const *inputData, GLuint numOutputs,
+    const GLuint *outputAttributes, GLubyte *const *outputData,
+    const GLuint *outputStrides)
+{
+    const struct mesa_kernel *k = program->kernel;
+    const GLfloat defaults[4] = {0, 0, 0, 1};
+    GLuint output, vertex, c;
+    for (output = 0; output < numOutputs; ++output) {
+        const GLuint *values = k->output[outputAttributes[output]];
+        const GLubyte *source[4] = {NULL, NULL, NULL, NULL};
+        GLuint stride[4] = {0, 0, 0, 0};
+        GLuint copySlot = MESA_KERNEL_NONE;
+        GLboolean copy = GL_TRUE;
+        for (c = 0; c < 4; ++c) {
+            const struct mesa_kernel_node *n;
+            if (values[c] == MESA_KERNEL_NONE) { copy = GL_FALSE; continue; }
+            n = k->nodes + values[c];
+            if (n->op == MESA_K_INPUT) {
+                GLuint slot = binding[n->index];
+                if (!c) copySlot = slot;
+                copy &= slot == copySlot && n->component == c &&
+                    inputSizes[slot] == 4;
+                if (n->component < inputSizes[slot]) {
+                    source[c] = inputData[slot] + n->component * sizeof(GLfloat);
+                    stride[c] = inputStrides[slot];
+                } else {
+                    source[c] = (const GLubyte *) (defaults + n->component);
+                }
+            } else {
+                copy = GL_FALSE;
+                source[c] = (const GLubyte *) program->kernelValues[values[c]];
+            }
+        }
+        if (copy && inputStrides[copySlot] == 4 * sizeof(GLfloat) &&
+            outputStrides[output] == 4 * sizeof(GLfloat)) {
+            memmove(outputData[output], inputData[copySlot],
+                    (size_t) count * 4 * sizeof(GLfloat));
+            continue;
+        }
+        for (vertex = 0; vertex < count; ++vertex) {
+            GLfloat *dst = (GLfloat *) (outputData[output] +
+                vertex * outputStrides[output]);
+            for (c = 0; c < 4; ++c)
+                if (source[c])
+                    dst[c] = *(const GLfloat *) (source[c] + vertex * stride[c]);
+        }
+    }
 }
 
 static GLuint
@@ -982,7 +1039,7 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
     const struct mesa_kernel *k = program->kernel;
     GLuint binding[VERT_ATTRIB_MAX], base, i, lane, c, step;
     const GLuint batchCount = count - count % 4;
-    if (!program->batchSupported ||
+    if (!program->batchSupported || !count ||
         (numInputs && (!inputAttributes || !inputSizes ||
                        !inputStrides || !inputData)) ||
         (numOutputs && (!outputAttributes || !outputData || !outputStrides)))
@@ -997,6 +1054,12 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
             return 0;
     for (i = 0; i < numOutputs; ++i)
         if (outputAttributes[i] >= MESA_KERNEL_OUTPUTS) return 0;
+    if (k->count == k->uniform_count + k->input_count) {
+        fast_kernel_copy_vertices(program, count, binding, inputSizes,
+            inputStrides, inputData, numOutputs, outputAttributes,
+            outputData, outputStrides);
+        return count;
+    }
     for (base = 0; base < batchCount; base += 4) {
         for (step = 0; step < k->input_count; ++step) {
             i = k->schedule[k->uniform_count + step];

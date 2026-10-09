@@ -132,7 +132,8 @@ _mesa_kernel_native_create(struct mesa_kernel *k)
 {
 #ifdef KERNEL_NATIVE_X64
     const char *enable = getenv("OSMESA_KERNEL_JIT");
-    if (k->simd && enable && enable[0] && enable[0] != '0')
+    if (k->count > k->uniform_count + k->input_count &&
+        k->simd && enable && enable[0] && enable[0] != '0')
         kernel_native_compile(k);
 #else
     (void) k;

@@ -31,6 +31,8 @@ struct mesa_kernel {
     struct mesa_kernel_node *nodes;
     GLuint count;
     GLuint output[MESA_KERNEL_OUTPUTS][4];
+    GLuint output_count;
+    GLuint output_attributes[MESA_KERNEL_OUTPUTS];
     GLbitfield inputs;
     GLuint uniform_count;
     GLuint input_count;
