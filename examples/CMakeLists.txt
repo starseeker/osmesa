@@ -477,6 +477,17 @@ foreach (variant portable sse2 native)
     COMMAND shader_vertex_output_test --stores)
   set_tests_properties(osmesa_shader_vertex_stores_${variant} PROPERTIES
     ENVIRONMENT "${output_environment}")
+  if (variant STREQUAL "native")
+    add_test(NAME osmesa_shader_native_vertices_arrays
+      COMMAND shader_vertex_input_test --native-batch)
+    add_test(NAME osmesa_shader_native_vertices_partial
+      COMMAND shader_vertex_input_test --native-batch --partial)
+    add_test(NAME osmesa_shader_native_vertices
+      COMMAND shader_vertex_output_test --native-batch)
+    set_tests_properties(osmesa_shader_native_vertices_arrays
+      osmesa_shader_native_vertices_partial osmesa_shader_native_vertices
+      PROPERTIES ENVIRONMENT "${output_environment}")
+  endif ()
 endforeach ()
 
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)

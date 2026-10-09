@@ -18,11 +18,140 @@ kernel_x64_load(struct kernel_assembler *Dst, GLuint value, GLint target)
 }
 
 static GLboolean
+kernel_x64_vertex_supported(const struct mesa_kernel *k)
+{
+    GLuint i, c;
+    if (k->target != GL_VERTEX_PROGRAM_ARB || k->texture_count || k->quad ||
+        k->derivatives || !k->output_count) return GL_FALSE;
+    for (i = 0; i < k->output_count; ++i)
+        for (c = 0; c < 4; ++c)
+            if (k->output[k->output_attributes[i]][c] == MESA_KERNEL_NONE)
+                return GL_FALSE;
+    /* The batch entry is a leaf on both x64 ABIs. Per-packet entries keep
+     * their existing helper-call path for varying pow operations. */
+    for (i = k->uniform_count + k->input_count; i < k->count; ++i)
+        if (k->nodes[k->schedule[i]].op == MESA_K_POW) return GL_FALSE;
+    return GL_TRUE;
+}
+
+/* Transpose XMM0..3 into XMM0,2,4,5. The shader's resident values in
+ * XMM6..15 survive output packing; arithmetic constants are reloaded at
+ * the start of the next packet. No floating-point arithmetic is added. */
+static void
+kernel_x64_transpose(struct kernel_assembler *Dst)
+{
+    | movaps xmm4, xmm0
+    | unpcklps xmm0, xmm1
+    | unpckhps xmm4, xmm1
+    | movaps xmm5, xmm2
+    | unpcklps xmm2, xmm3
+    | unpckhps xmm5, xmm3
+    | movaps xmm1, xmm0
+    | movlhps xmm0, xmm2
+    | movhlps xmm2, xmm1
+    | movaps xmm3, xmm4
+    | movlhps xmm4, xmm5
+    | movhlps xmm5, xmm3
+}
+
+static void
+kernel_x64_vertex_inputs(struct kernel_assembler *Dst,
+                          const struct mesa_kernel *k, GLuint labels)
+{
+    static const GLuint reg[4] = {0, 2, 4, 5};
+    GLuint i, c;
+    for (i = 0; i < k->input_group_count; ++i) {
+        const struct mesa_kernel_input *input = k->input_groups + i;
+        const GLuint offset = input->attribute *
+            sizeof(((struct mesa_kernel_vertex_batch *) 0)->input[0]);
+        const GLuint data = offsetof(struct mesa_kernel_vertex_batch, input[0].data) + offset;
+        const GLuint stride = offsetof(struct mesa_kernel_vertex_batch, input[0].stride) + offset;
+        const GLuint size = offsetof(struct mesa_kernel_vertex_batch, input[0].size) + offset;
+        const GLuint done = labels + 6 * i, short_input = done + 5;
+        | mov r11, [r9 + data]
+        | test r11, r11
+        | jz =>done
+        | mov ecx, [r9 + stride]
+        | mov edx, r10d
+        | imul rdx, rcx
+        | add r11, rdx
+        | lea rdx, [rcx + rcx]
+        | cmp dword [r9 + size], 4
+        | jne =>short_input
+        | movups xmm0, [r11]
+        | movups xmm1, [r11 + rcx]
+        | movups xmm2, [r11 + rdx]
+        | add rdx, rcx
+        | movups xmm3, [r11 + rdx]
+        kernel_x64_transpose(Dst);
+        for (c = 0; c < 4; ++c)
+            if (input->value[c] != MESA_KERNEL_NONE) {
+                | movups [rax + input->value[c] * 16], xmm(reg[c])
+            }
+        | jmp =>done
+        |=>short_input:
+        /* Short, tightly packed inputs must not read an implicit component
+         * from the next vertex or beyond the final allocation. The C binder
+         * already broadcast those defaults once for the entire batch. */
+        for (c = 0; c < 4; ++c)
+            if (input->value[c] != MESA_KERNEL_NONE) {
+                const GLuint skip = done + 1 + c;
+                | cmp dword [r9 + size], c + 1
+                | jb =>skip
+                | movss xmm0, dword [r11 + c * 4]
+                | movss xmm1, dword [r11 + rcx + c * 4]
+                | unpcklps xmm0, xmm1
+                | movss xmm2, dword [r11 + rdx + c * 4]
+                | add rdx, rcx
+                | movss xmm3, dword [r11 + rdx + c * 4]
+                | sub rdx, rcx
+                | unpcklps xmm2, xmm3
+                | movlhps xmm0, xmm2
+                | movups [rax + input->value[c] * 16], xmm0
+                |=>skip:
+            }
+        |=>done:
+    }
+}
+
+static void
+kernel_x64_vertex_outputs(struct kernel_assembler *Dst,
+                           const struct mesa_kernel *k, GLuint labels)
+{
+    GLuint i, c;
+    for (i = 0; i < k->output_count; ++i) {
+        const GLuint attr = k->output_attributes[i];
+        const GLuint offset = attr * sizeof(((struct mesa_kernel_vertex_batch *) 0)->output[0]);
+        const GLuint data = offsetof(struct mesa_kernel_vertex_batch, output[0].data) + offset;
+        const GLuint stride = offsetof(struct mesa_kernel_vertex_batch, output[0].stride) + offset;
+        const GLuint done = labels + i;
+        | mov r11, [r9 + data]
+        | test r11, r11
+        | jz =>done
+        | mov ecx, [r9 + stride]
+        | test ecx, ecx
+        | jz =>done
+        | mov edx, r10d
+        | imul rdx, rcx
+        | add r11, rdx
+        for (c = 0; c < 4; ++c) kernel_x64_load(Dst, k->output[attr][c], c);
+        kernel_x64_transpose(Dst);
+        | movups [r11], xmm0
+        | movups [r11 + rcx], xmm2
+        | lea rdx, [rcx + rcx]
+        | movups [r11 + rdx], xmm4
+        | add rdx, rcx
+        | movups [r11 + rdx], xmm5
+        |=>done:
+    }
+}
+
+static GLboolean
 kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
-                      GLuint first, GLuint end, GLuint label)
+                      GLuint first, GLuint end, GLuint label,
+                      GLuint label_base, GLboolean vertex)
 {
     GLuint step, i, block_end = first, guard = MESA_KERNEL_NONE, skip = 0;
-    const GLuint label_base = k->texture_count ? k->stage_count : 1;
     |.code
     |=>label:
     /* ENDBR64 is a nop on CPUs without CET. It permits indirect entry
@@ -30,9 +159,24 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
     |.byte 0xf3, 0x0f, 0x1e, 0xfa
 #ifdef _WIN32
     | mov rax, rcx
+    if (vertex) {
+        | mov r9, r8
+        | mov r8d, edx
+    }
 #else
     | mov rax, rdi
+    if (vertex) {
+        | mov r9, rdx
+        | mov r8d, esi
+    }
 #endif
+    if (vertex) {
+        | test r8d, r8d
+        | jz =>label + 2
+        | xor r10d, r10d
+        |=>label + 1:
+        kernel_x64_vertex_inputs(Dst, k, label_base + 3 * k->count);
+    }
     | mov edx, 0x3f800000
     | movd xmm4, edx
     | pshufd xmm4, xmm4, 0
@@ -268,13 +412,30 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         Dst->resident[slot] = id;
         Dst->registers[id] = slot + 6;
         | movaps xmm(slot + 6), xmm0
-        if (Dst->outputs[id] || Dst->last_use[id] >= block_end) {
+        if ((!vertex && Dst->outputs[id]) ||
+            (Dst->last_use[id] >= block_end &&
+             (!vertex || block_end < end || !Dst->outputs[id]))) {
             | movups [rax + id * 16], xmm0
         }
 #endif
     }
     if (guard != MESA_KERNEL_NONE) {
         |=>skip:
+    }
+    if (vertex) {
+        kernel_x64_vertex_outputs(Dst, k,
+            label_base + 3 * k->count + 6 * k->input_group_count);
+        | add r10d, 4
+        | cmp r10d, r8d
+        | jb =>label + 1
+        /* The adapter reads constants from the final packet, and scalar
+         * tails still use the ordinary entry. Publish final output scratch
+         * only once; evicted values and inputs are already in memory. */
+        for (i = 0; i < k->count; ++i)
+            if (Dst->outputs[i] && Dst->registers[i] >= 0) {
+                | movups [rax + i * 16], xmm(Dst->registers[i])
+            }
+        |=>label + 2:
     }
     | ret
     return GL_TRUE;
@@ -285,6 +446,9 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
 {
     GLuint step, i, c;
     const GLuint first = k->uniform_count + k->input_count;
+    const GLuint labels = k->texture_count ? k->stage_count : 1;
+    const GLuint vertex_label = labels + 3 * k->count;
+    const GLboolean vertex = kernel_x64_vertex_supported(k);
     GLboolean emitted = GL_FALSE;
     memset(Dst->registers, 0xff, k->count * sizeof(GLint));
     memset(Dst->resident, 0xff, sizeof(Dst->resident));
@@ -303,13 +467,28 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     dasm_init(Dst, 1);
     dasm_setupglobal(Dst, NULL, 0);
     dasm_setup(Dst, kernel_actions);
-    dasm_growpc(Dst, (k->texture_count ? k->stage_count : 1) + 3 * k->count);
-    if (!k->texture_count)
-        return kernel_x64_emit_range(Dst, k, first, k->count, 0);
+    dasm_growpc(Dst, vertex_label + (vertex ?
+        3 + 3 * k->count + 6 * k->input_group_count + k->output_count : 0));
+    if (!k->texture_count) {
+        if (!kernel_x64_emit_range(Dst, k, first, k->count, 0, labels, GL_FALSE))
+            return GL_FALSE;
+        if (vertex) {
+            memset(Dst->registers, 0xff, k->count * sizeof(GLint));
+            memset(Dst->resident, 0xff, sizeof(Dst->resident));
+            /* Keep final outputs live through direct stores. Values that
+             * cross a conditional block still spill before its boundary. */
+            for (i = 0; i < k->count; ++i)
+                if (Dst->outputs[i]) Dst->last_use[i] = k->count;
+            if (!kernel_x64_emit_range(Dst, k, first, k->count, vertex_label,
+                                      vertex_label + 3, GL_TRUE)) return GL_FALSE;
+            Dst->vertex_label = vertex_label;
+        }
+        return GL_TRUE;
+    }
     for (i = 0; i < k->stage_count; ++i) {
         const struct mesa_kernel_stage *stage = k->stages + i;
         if (stage->texture != MESA_KERNEL_NONE) continue;
-        if (!kernel_x64_emit_range(Dst, k, stage->first, stage->end, i))
+        if (!kernel_x64_emit_range(Dst, k, stage->first, stage->end, i, labels, GL_FALSE))
             return GL_FALSE;
         emitted = GL_TRUE;
     }

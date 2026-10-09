@@ -219,7 +219,12 @@ DynASM experiment. In addition to `OSMESA_SHADER_KERNEL=1`, set
 retain intermediate values in registers and spill to caller-owned scratch.
 Executable memory is first writable, then sealed read/execute; allocation
 or protection failures retain the interpreter. Other architectures keep
-the C/SIMD backend. Native builds compile the vendored minilua and run
+the C/SIMD backend. Eligible vertex programs also receive a native batch
+entry that gathers inputs, evaluates arithmetic and stores complete output
+vectors in one loop. OSMESA_DISABLE_NATIVE_VERTEX_BATCH=1 restores the
+per-packet entry. Partial outputs and varying pow retain that entry; array
+descriptors are supplied per call and never embedded in generated code.
+Native builds compile the vendored minilua and run
 DynASM to generate the emitter in the build directory. No installed Lua,
 assembler, or runtime compiler is needed. Cross-builds require a host
 minilua (OSMESA_MINILUA_EXECUTABLE) or a configured CMake emulator.
@@ -3449,6 +3454,109 @@ instructions by 2.7%/5.0% in C and 1.3%/3.3% natively, with all 48 hashes
 and eight image pairs matching; native shaded wall times are mixed across
 the pilot and final run. Further gains still need less packet I/O and
 invocation setup, beyond resolving these output bindings once.
+
+Native vertex batch entry
+
+Eligible x64 vertex kernels now include a generated loop around input
+gathering, arithmetic and output stores. One call consumes all complete
+four-vertex packets in a TNL batch. The adapter supplies current array
+descriptors, after broadcasting current attributes and short-vector
+defaults. Inactive input groups have null descriptors; generated loads
+skip them. Four-component inputs use a transpose, while short inputs
+gather only components within their declared size. Input padding after
+the last vertex is never required.
+
+Generated output stores use resident registers where available. Outputs
+remain live through packing; register pressure and conditional-block
+boundaries retain the established spill rules. The final packet publishes
+output scratch once for constant stores and subsequent scalar-tail use.
+Null destinations and zero strides suppress direct stores. Generated
+stores follow attribute order, and callers requesting another order keep
+the C adapter. Arithmetic order and floating-point instructions are
+unchanged. OSMESA_DISABLE_NATIVE_VERTEX_BATCH=1 retains per-packet calls.
+
+The additional entry is a leaf on both x64 ABIs and shares the kernel's
+sealed executable allocation and cache lifetime. It contains no context,
+uniform or array pointers. Partial output vectors, textures, derivatives
+and varying pow keep their existing executors. The Windows path continues
+using volatile vector registers only; runtime Windows validation remains
+outstanding. Vendored minilua regenerates the emitter from the .dasc source
+during the build. No runtime compiler or additional library is introduced.
+
+An initial build exposed a 6.4% dense decoded-VM slowdown despite an
+identical vertex interpreter instruction sequence. That function had moved
+by 64 bytes. It now requests 4,096-byte alignment on GNU-compatible x86
+compilers, keeping its page offset stable as unrelated code grows; other
+targets retain their compiler's placement. Its 3,476 normalized machine
+instructions remain identical to the parent. New kernel metadata is also
+appended so existing hot fields retain their offsets. The extra alignment
+can add code padding, but changes no VM operations or rendering semantics.
+
+The direct kernel fixture compares 256 batch calls with separate packet
+calls. It checks exact output buffers and final scratch through empty and
+multi-packet calls, input sizes 1-4, tight/padded/current arrays, inactive
+uniform arms, missing/constant outputs, signed zero, infinities, NaNs and
+register pressure. Canaries protect output padding and ends. Public point
+and clipped/two-sided triangle fixtures add --native-batch comparisons,
+including partial-output fallback, shared contexts and indexed splits.
+
+All 157 JIT and 114 non-JIT tests pass, with 33 targeted ASan/UBSan checks.
+Valgrind reports no errors or leaks in the direct kernel fixture and both
+public vertex fixtures. Forty-two parent/current trace pairs match across
+five executors, including disabled input plans, disabled constant-output
+plans and scalar-only vertices. Clang compiles the three changed C units
+and three fixtures, including the regenerated emitter. Exports remain
+unchanged at 1,007. Obol passes 474 rendering tests with six skips under
+reference, decoded and native requests; all 80 consumer images match
+7696d1d. A debugger probe confirms that Obol enters the native loop for
+1,088 vertices before its scalar tail, with a three-component input stride
+of 12 bytes, a 16-byte position output and a zero-stride color output.
+The example's packet and batch entries occupy 2,014 bytes together.
+
+Six alternating repetitions compare 7696d1d with the batch entry on CPU 2
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. All builds, validation and debugger processes finish before timing.
+The expanded run covers sixteen workloads; all 192 hashes and sixteen
+saved image pairs match. Warm-frame milliseconds, as medians of run
+medians (small/dense means 2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.22 /  2.21         42.15 / 41.77
+GLSL unlit / default decoded VM        5.66 /  5.64         76.28 / 73.41
+GLSL normal / default decoded VM      17.66 / 17.59        131.18 /131.56
+GLSL face / default decoded VM        43.48 / 42.75        140.08 /140.71
+GLSL unlit / portable C kernel         2.41 /  2.29         70.08 / 59.21
+GLSL unlit / native kernel             2.35 /  2.36         49.10 / 45.01
+GLSL normal / portable C kernel       17.75 / 18.13        163.41 /138.10
+GLSL normal / native kernel            6.03 /  6.15         72.49 / 71.78
+
+This longer run has substantial timing variation. Dense native unlit run
+medians span 44.69-81.18 ms before and 43.14-72.63 ms after; its median
+process cycles rise 6.1% despite the lower frame-time median. Portable C
+appears about 15% faster in both dense workloads while instructions change
+by less than 0.11%. These results do not establish those wall-time gains.
+Process counters include initialization, probes and the cold frame, while
+the table measures warm frames; the two measures also cover different work.
+
+The reproducible result is 3.7% fewer dense native unlit instructions and
+3.8% fewer dense native normal instructions. A separate three-repeat run
+of the same final code gives 44.41/43.26 ms for dense native unlit and
+68.80/66.44 ms for normal, with 1.9%/3.2% fewer cycles and the same
+instruction reductions. All 24 hashes and four image pairs match. That
+focused run suggests roughly 2.6%/3.4% faster frames, but the expanded run
+does not establish a stable speedup. Neither run establishes a small-scene
+gain. The decoded unlit regression is absent after alignment in both runs;
+expanded decoded normal/face frame medians stay within 0.5% in dense scenes.
+
+Native unlit remains behind classic: about 7%/8% for small/dense scenes in
+the expanded run, and about 8% for dense scenes in the focused run. Cold
+native frames still include substantial frontend and compilation costs.
+Generating the vertex loop removes packet dispatch and some output scratch
+traffic, but input scratch, vertex layout conversions, triangle setup and
+fragment invocation overhead remain opportunities. Matching classic's work
+is still necessary when comparing shaded pipelines: per-pixel GLSL lighting
+and classic per-vertex lighting do not have equivalent arithmetic costs.
 
 The next stages should address the costs the measurements leave exposed:
 

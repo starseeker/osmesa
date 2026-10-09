@@ -1180,6 +1180,7 @@ _mesa_kernel_create(const struct gl_program *program)
             !(disable && disable[0] && disable[0] != '0');
     }
     b->source = program;
+    k->target = program->Target;
     b->hash = (GLuint *) calloc(KERNEL_HASH_SIZE, sizeof(GLuint));
     if (!b->hash) { free(b); free(k); return NULL; }
     memset(b->temporary, 0xff, sizeof(b->temporary));

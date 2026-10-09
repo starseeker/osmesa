@@ -534,6 +534,7 @@ struct gl_program_fast {
     GLboolean kernelVertexInputs;
     GLboolean kernelVertexOutputs;
     GLboolean kernelVertexStores;
+    GLboolean kernelNativeVertex;
     GLboolean fragmentSimdSupported;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
@@ -1059,6 +1060,9 @@ compile_kernel:
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_VERTEX_STORE_PLANS");
                 fast->kernelVertexStores =
+                    !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_NATIVE_VERTEX_BATCH");
+                fast->kernelNativeVertex =
                     !(disable && disable[0] && disable[0] != '0');
             } else {
                 disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
@@ -2185,6 +2189,41 @@ fast_store_vertex_outputs(const struct fast_vertex_output *plan, GLuint count,
     }
 }
 
+/* The generated leaf consumes these descriptors before returning. Current
+ * attributes and short-vector defaults have already been broadcast; omit
+ * inactive groups so no pointer from an untaken uniform arm is accessed. */
+static GLboolean
+fast_kernel_native_vertices(const struct gl_program_fast *program, GLuint count,
+    const GLuint *binding, const GLuint *sizes, const GLuint *strides,
+    const GLubyte *const *data, GLuint numOutputs, const GLuint *outputs,
+    GLubyte *const *outputData, const GLuint *outputStrides)
+{
+    const struct fast_kernel_inputs *inputs = fast_kernel_input_bindings(program);
+    struct mesa_kernel_vertex_batch batch;
+    GLuint i;
+    /* Generated stores follow the immutable kernel's attribute order.
+     * Keep the general adapter for callers requesting another order. */
+    for (i = 1; i < numOutputs; ++i)
+        if (outputs[i] <= outputs[i - 1]) return GL_FALSE;
+    memset(&batch, 0, sizeof(batch));
+    for (i = 0; i < inputs->groupCount; ++i) {
+        const GLuint attr = inputs->groups[i].attribute;
+        const GLuint slot = binding[attr];
+        if (!sizes[slot] || sizes[slot] > 4) return GL_FALSE;
+        if (strides[slot]) {
+            batch.input[attr].data = data[slot];
+            batch.input[attr].stride = strides[slot];
+            batch.input[attr].size = sizes[slot];
+        }
+    }
+    for (i = 0; i < numOutputs; ++i) {
+        batch.output[outputs[i]].data = outputData[i];
+        batch.output[outputs[i]].stride = outputStrides[i];
+    }
+    program->kernel->native_vertex(program->kernelValues, count, &batch);
+    return GL_TRUE;
+}
+
 static GLuint
 fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
                   GLuint numInputs, const GLuint *inputAttributes,
@@ -2228,6 +2267,11 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
     if (batchCount && program->kernelVertexInputs)
         plannedInputs = fast_prepare_vertex_inputs(program, binding, inputSizes,
                                                    inputStrides, inputData, inputPlan);
+    if (batchCount && plannedInputs != MESA_KERNEL_NONE &&
+        program->kernelNativeVertex && k->native_vertex &&
+        fast_kernel_native_vertices(program, batchCount, binding, inputSizes,
+            inputStrides, inputData, numOutputs, outputAttributes,
+            outputData, outputStrides)) goto store_constants;
     if (batchCount && plannedOutputs)
         for (step = 0; step < numVaryingOutputs; ++step) {
             struct fast_vertex_output *out = outputPlan + step;
@@ -2277,6 +2321,7 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
                 outputData[i] + base * outputStrides[i], outputStrides[i]);
         }
     }
+store_constants:
     /* Every lane and packet has the same value for proven constants. Keep
      * one vector from the final packet without transposing or replicating it.
      * With no full packet, the caller's final scalar vertex supplies it. */
@@ -3263,6 +3308,13 @@ fast_vertex_simd_floor(__m128 value)
     return _mm_loadu_ps(lane);
 }
 
+/* Keep the large VM dispatch loop at a stable page offset on x86. Growth
+ * in unrelated native code otherwise changes its instruction-cache
+ * placement even when the VM's machine instructions are unchanged. */
+#if (defined(__GNUC__) || defined(__clang__)) && \
+    (defined(__i386__) || defined(__x86_64__))
+__attribute__((aligned(4096)))
+#endif
 static GLuint
 fast_program_batch_simd(
     const struct gl_program_fast *program,

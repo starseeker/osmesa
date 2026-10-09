@@ -1353,6 +1353,181 @@ vertex_output_dependencies(void)
     return 0;
 }
 
+/* Compare a whole native vertex call with separate packet invocations.
+ * Tight and padded arrays expose short-input reads, byte canaries expose
+ * output overruns, and many live outputs force register eviction. */
+static int
+native_vertex_batches(void)
+{
+    static const GLuint counts[] = {0, 4, 8, 28};
+    static const GLuint attrs[] = {0, 1, 2, 3, 4, 5, 6, 13};
+    static const GLuint bits[] = {0, 0x80000000, 0x3f800000, 0xbf000000,
+        1, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc12345};
+    struct gl_program p;
+    struct prog_instruction inst[15];
+    struct mesa_kernel *k;
+    GLuint choice, size, padded, constant, n, cases = 0;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_VERTEX_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.NumInstructions = 15;
+    instruction(inst, OPCODE_MOV, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    inst[0].SrcReg[0].Index = 1;
+    instruction(inst + 1, OPCODE_MOV, PROGRAM_TEMPORARY, 2, WRITEMASK_XYZW);
+    inst[1].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    inst[1].SrcReg[0].Index = 3;
+    inst[1].CondUpdate = 1;
+    instruction(inst + 2, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+    inst[2].SrcReg[0].File = PROGRAM_UNDEFINED;
+    inst[2].DstReg.CondMask = COND_NE;
+    inst[2].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    inst[2].BranchTarget = 4;
+    instruction(inst + 3, OPCODE_MOV, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    inst[3].SrcReg[0].Index = 2;
+    instruction(inst + 4, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    instruction(inst + 5, OPCODE_MUL, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+    inst[5].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+    for (n = 0; n < 3; ++n) {
+        instruction(inst + 6 + n, n == 0 ? OPCODE_ADD : n == 1 ? OPCODE_SUB : OPCODE_MUL,
+                    PROGRAM_OUTPUT, attrs[n], WRITEMASK_XYZW);
+        inst[6 + n].SrcReg[0].File = PROGRAM_TEMPORARY;
+        inst[6 + n].SrcReg[1].File = PROGRAM_TEMPORARY;
+        inst[6 + n].SrcReg[1].Index = 1;
+    }
+    instruction(inst + 9, OPCODE_MOV, PROGRAM_OUTPUT, 3, WRITEMASK_XYZW);
+    instruction(inst + 10, OPCODE_MOV, PROGRAM_OUTPUT, 4, WRITEMASK_XYZW);
+    inst[10].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[10].SrcReg[0].Index = 1;
+    for (n = 0; n < 2; ++n) {
+        instruction(inst + 11 + n, n ? OPCODE_MUL : OPCODE_ADD,
+                    PROGRAM_OUTPUT, 5 + n, WRITEMASK_XYZW);
+        inst[11 + n].SrcReg[0].File = PROGRAM_TEMPORARY;
+        inst[11 + n].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+        inst[11 + n].SrcReg[1].Index = n + 1;
+    }
+    inst[13] = inst[6];
+    inst[13].DstReg.Index = 13;
+    inst[13].SrcReg[1].Swizzle = MAKE_SWIZZLE4(2, 1, 0, 3);
+    instruction(inst + 14, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    k = _mesa_kernel_create(&p);
+    CHECK(k);
+    if (!k->native) { _mesa_kernel_destroy(k); return 0; }
+    CHECK(k->native_vertex);
+    k->native_vertex(NULL, 0, NULL);
+    for (choice = 0; choice < 2; ++choice)
+    for (size = 1; size <= 4; ++size)
+    for (padded = 0; padded < 2; ++padded)
+    for (constant = 0; constant < 4; ++constant)
+    for (n = 0; n < sizeof(counts) / sizeof(counts[0]); ++n) {
+        struct mesa_kernel_vertex_batch batch;
+        GLfloat (*values[2])[4];
+        GLubyte *source[3], *result[2][8];
+        GLuint sizes[3], strides[3], outputStride[8];
+        size_t outputBytes[8];
+        const GLuint count = counts[n];
+        GLuint attr, c, lane, side, i, base;
+        memset(&batch, 0, sizeof(batch));
+        for (c = 0; c < 4; ++c) {
+            p.LocalParams[0][c] = .125f * (c + 1);
+            p.LocalParams[1][c] = c * .25f;
+            p.LocalParams[2][c] = -.5f;
+            p.LocalParams[3][c] = choice;
+        }
+        for (attr = 0; attr < 3; ++attr) {
+            size_t bytes;
+            sizes[attr] = attr ? 1 + size % 4 : size;
+            strides[attr] = (constant & (attr ? 2 : 1)) ? 0 :
+                (sizes[attr] + padded * 3) * sizeof(GLfloat);
+            bytes = (count ? count - 1 : 0) * strides[attr] + sizes[attr] * sizeof(GLfloat);
+            source[attr] = malloc(bytes);
+            CHECK(source[attr]);
+            memset(source[attr], 0xc7, bytes);
+            for (i = 0; i < (strides[attr] ? count : 1); ++i)
+                for (c = 0; c < sizes[attr]; ++c)
+                    memcpy(source[attr] + i * strides[attr] + c * sizeof(GLfloat),
+                           bits + (i + c + attr) % (sizeof(bits) / sizeof(bits[0])), sizeof(GLfloat));
+            if (strides[attr] && (!attr || attr == choice + 1)) {
+                batch.input[attr].data = source[attr];
+                batch.input[attr].stride = strides[attr];
+                batch.input[attr].size = sizes[attr];
+            }
+        }
+        for (attr = 0; attr < 8; ++attr) {
+            outputStride[attr] = attr == 4 && (constant & 2) ? 0 : (4 + 3 * padded) * sizeof(GLfloat);
+            outputBytes[attr] = (count ? count - 1 : 0) * outputStride[attr] + 24;
+            for (side = 0; side < 2; ++side) {
+                result[side][attr] = malloc(outputBytes[attr]);
+                CHECK(result[side][attr]);
+                memset(result[side][attr], 0xa5, outputBytes[attr]);
+            }
+            if (!(attr == 7 && choice)) {
+                batch.output[attrs[attr]].data = result[1][attr] + 4;
+                batch.output[attrs[attr]].stride = outputStride[attr];
+            }
+        }
+        for (side = 0; side < 2; ++side) {
+            values[side] = calloc(k->count, sizeof(*values[side]));
+            CHECK(values[side]);
+            _mesa_kernel_prepare(k, &p, NULL, values[side]);
+            for (i = 0; i < k->count; ++i)
+                if (k->nodes[i].op == MESA_K_INPUT) {
+                    const struct mesa_kernel_node *input = k->nodes + i;
+                    attr = input->index;
+                    c = input->component;
+                    if (!strides[attr] || c >= sizes[attr]) {
+                        const GLfloat v = c < sizes[attr] ? ((GLfloat *) source[attr])[c] : c == 3 ? 1 : 0;
+                        for (lane = 0; lane < 4; ++lane) values[side][i][lane] = v;
+                    }
+                }
+        }
+        for (base = 0; base < count; base += 4) {
+            for (i = 0; i < k->count; ++i)
+                if (k->nodes[i].op == MESA_K_INPUT) {
+                    const struct mesa_kernel_node *input = k->nodes + i;
+                    attr = input->index;
+                    c = input->component;
+                    if (batch.input[attr].data && c < sizes[attr])
+                        for (lane = 0; lane < 4; ++lane)
+                            values[0][i][lane] = ((GLfloat *) (source[attr] +
+                                (base + lane) * strides[attr]))[c];
+                }
+            _mesa_kernel_execute(k, values[0]);
+            for (attr = 0; attr < 8; ++attr)
+                if (batch.output[attrs[attr]].data && outputStride[attr])
+                    for (lane = 0; lane < 4; ++lane)
+                        for (c = 0; c < 4; ++c)
+                            ((GLfloat *) (result[0][attr] + 4 +
+                                (base + lane) * outputStride[attr]))[c] =
+                                values[0][k->output[attrs[attr]][c]][lane];
+        }
+        k->native_vertex(values[1], count, &batch);
+        for (attr = 0; attr < 8; ++attr) {
+            CHECK(!memcmp(result[0][attr], result[1][attr], outputBytes[attr]));
+            if (count)
+                for (c = 0; c < 4; ++c) {
+                    i = k->output[attrs[attr]][c];
+                    CHECK(!memcmp(values[0][i], values[1][i], sizeof(values[0][i])));
+                }
+            for (side = 0; side < 2; ++side) free(result[side][attr]);
+        }
+        for (side = 0; side < 2; ++side) free(values[side]);
+        for (attr = 0; attr < 3; ++attr) free(source[attr]);
+        ++cases;
+    }
+    _mesa_kernel_destroy(k);
+    inst[9].DstReg.WriteMask = WRITEMASK_X;
+    k = _mesa_kernel_create(&p);
+    CHECK(k && !k->native_vertex);
+    _mesa_kernel_destroy(k);
+    inst[9].DstReg.WriteMask = WRITEMASK_XYZW;
+    inst[6].Opcode = OPCODE_POW;
+    k = _mesa_kernel_create(&p);
+    CHECK(k && !k->native_vertex);
+    _mesa_kernel_destroy(k);
+    printf("Native vertex batches: %u exact buffer and final-scratch comparisons\n", cases);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -1369,6 +1544,7 @@ int main(void)
     CHECK(quad_derivatives() == 0);
     CHECK(guarded_derivatives() == 0);
     CHECK(vertex_output_dependencies() == 0);
+    CHECK(native_vertex_batches() == 0);
     memset(&p, 0, sizeof(p));
     p.Target = GL_VERTEX_PROGRAM_ARB;
     p.Instructions = inst;

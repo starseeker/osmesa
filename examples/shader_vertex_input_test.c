@@ -116,6 +116,8 @@ int main(int argc, char **argv)
             disable = "OSMESA_DISABLE_CONSTANT_VERTEX_EMIT";
         else if (!strcmp(argv[i], "--stores"))
             disable = "OSMESA_DISABLE_VERTEX_STORE_PLANS";
+        else if (!strcmp(argv[i], "--native-batch"))
+            disable = "OSMESA_DISABLE_NATIVE_VERTEX_BATCH";
         else if (!strcmp(argv[i], "--partial"))
             partial = GL_TRUE;
         else if (!strcmp(argv[i], "--snapshot") && i + 1 < (unsigned) argc && !trace) {

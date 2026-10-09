@@ -62,6 +62,21 @@ typedef void (*mesa_kernel_sample_func)(void *data, GLuint instruction,
 typedef void (*mesa_kernel_sample_batch_func)(void *data, GLuint instruction,
     GLuint count, GLfloat coords[][4], GLfloat colors[][4]);
 
+/* One native vertex call consumes a multiple of four vertices. Null input
+ * data leaves already prepared constants/defaults or inactive inputs alone;
+ * null output data and zero output strides suppress stores. Descriptors are
+ * call-local and never embedded in executable code. */
+struct mesa_kernel_vertex_batch {
+    struct {
+        const GLubyte *data;
+        GLuint stride, size;
+    } input[VERT_ATTRIB_MAX];
+    struct {
+        GLubyte *data;
+        GLuint stride;
+    } output[MESA_KERNEL_OUTPUTS];
+};
+
 struct mesa_kernel {
     struct mesa_kernel_node *nodes;
     GLuint count;
@@ -103,6 +118,9 @@ struct mesa_kernel {
     GLuint texture_count;
     struct mesa_kernel_stage *stages;
     GLuint stage_count;
+    GLenum target;
+    void (*native_vertex)(GLfloat (*)[4], GLuint,
+                          const struct mesa_kernel_vertex_batch *);
 };
 
 extern struct mesa_kernel *
