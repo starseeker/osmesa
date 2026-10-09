@@ -11,6 +11,14 @@ build-time tool for generating the shader emitter, not a library runtime
 dependency. Its source uses standard C library headers and supports MSVC
 as well as GCC/Clang. LuaJIT's upstream MSVC build also compiles this file.
 
+The bit library assumes 32-bit int, a 64-bit U64 type, and IEEE-754
+binary64 double with matching integer and floating-point byte order.
+These are conventional build-host properties, not a guarantee for every
+C implementation. They do not constrain the target when a host-built
+generator is supplied. Generating the C header does not execute x64
+instructions; the shader backend's x64 restriction is separate from
+minilua's host portability.
+
 Only dasm_proto.h and dasm_x86.h enter the optional native backend.
 OSMesa supplies its own allocation failure handling and executable
 memory management; the upstream encoder's exit-on-OOM default is not
