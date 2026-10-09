@@ -2802,6 +2802,68 @@ put dense portable face-normal at 151.94/141.47 ms, 6.9% faster, with
 instructions. This does not establish a small-scene improvement. All
 12 runs retain hashes and both saved image pairs match.
 
+Matched classic/GLSL workload controls
+
+The optional Obol consumer now has unlit and classic-unlit modes. Both
+render the same surface, transform, constant material color, depth and
+framebuffer output, with lighting disabled. The GLSL vertex program uses
+ftransform() and copies gl_Color to gl_FrontColor; the fragment program
+copies gl_Color to gl_FragColor. Each control verifies active program
+state, changes the material color to prove that the input reaches the
+image, then requires exact restoration. The existing shaded modes keep
+their fragment-light uniform probes.
+
+All eight modes at two geometry sizes pass under reference, decoded,
+portable C, SSE2 and native requests: 80 image checks. Existing modes
+retain their saved b3f29b2 images, and the two controls produce identical
+images across both pipelines and every executor. A debugger confirms
+actual native vertex execution (534 bytes of generated code) and the
+fragment primary-color shortcut. The compiler has already proved the
+fragment to be a copy, so no fragment arithmetic invocation is needed.
+
+Six alternating repetitions on CPU 2 of the i7-8700K, GCC 13.3 at -O3,
+512x512, two warmups and seven timed frames measure the unchanged b3f29b2
+library. Builds, correctness checks and profiles are outside timing.
+Warm-frame milliseconds, as medians of within-run medians:
+
+Unlit pipeline / executor                  2,048 triangles    524,288
+-------------------------------------- ------------------ ----------
+Classic                                              2.20      42.64
+GLSL / reference VM                                  6.58     176.43
+GLSL / default decoded VM                            5.51      71.05
+GLSL / portable C kernel                             3.32      71.68
+GLSL / SSE2 kernel                                   3.32      67.76
+GLSL / native kernel                                 3.36      55.65
+
+All 72 timing runs retain the same image hash at each geometry size; all
+12 saved images match their corresponding control. Native is 52.6% slower
+than classic on the small scene and 30.5% slower on the dense scene. Dense
+process instructions/cycles are 30.1%/32.6% higher; those counters include
+setup, probes and warmups. Small kernel times are effectively equal across
+C/SSE2/native because very little vertex arithmetic is involved. First
+renders also include compilation/setup: native measures 27.09/81.76 ms,
+versus classic's 6.42/48.18 ms for small/dense geometry. Kernel execution
+remains opt-in; the default decoded path is shown separately.
+
+Separate profiles identify costs beyond shader arithmetic. Small native
+frames spend 13.6% of samples in color conversion and 9.3% in
+shade_texture_span, despite the proven fragment copy. Dense native frames
+spend 38.5% in general_triangle and 8.5% in the vertex-batch invocation.
+Classic uses smooth_rgba_triangle instead of general_triangle. These
+results motivate bypassing redundant color conversion and specializing
+raster setup for proven simple fragment outputs, followed by reducing
+vertex gathering/copying. Such shortcuts must preserve raster, depth,
+stencil and blending behavior; the constant-color fixture alone does not
+prove them safe for arbitrary colors or state.
+
+GLSL cannot be expected to outperform classic for every workload. Classic
+already specializes common rendering operations in compiled C. Runtime
+specialization can remove more work for some programs, but compilation,
+invocation and data movement still have costs. Per-fragment lighting also
+does more work than the classic benchmark's per-vertex lighting. The new
+controls isolate a measurable implementation gap without treating those
+different lighting workloads as equivalent.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -2819,6 +2881,9 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes and gathered
   span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.
+  Proven primary-color copies still pass through general raster setup and
+  shader color conversion; use the matched unlit controls to improve those
+  paths without attributing gains to reduced lighting work.
 * Extend the span-invariance proof and direct interpolation to more input
   contracts. Reduce per-span machine setup and packet overhead before moving
   ordinary arithmetic shaders to tiles. Extend computed derivatives

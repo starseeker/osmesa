@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: MIT
- * Optional Obol scene-graph benchmark. The fragment sources come from the
- * linked Obol library; the vertex adapter supplies its inputs from Inventor
- * geometry and transforms. This does not select a SoCADAssembly render tier.
+ * Optional Obol scene-graph benchmark. The shaded fragment sources come from
+ * the linked Obol library; the vertex adapter supplies its inputs from
+ * Inventor geometry and transforms. Unlit controls compare the same work in
+ * both pipelines. This does not select a SoCADAssembly render tier.
  */
 #include <Inventor/SoDB.h>
 #include <Inventor/SoOffscreenRenderer.h>
@@ -11,6 +12,7 @@
 #include <Inventor/nodes/SoEnvironment.h>
 #include <Inventor/nodes/SoFragmentShader.h>
 #include <Inventor/nodes/SoIndexedFaceSet.h>
+#include <Inventor/nodes/SoLightModel.h>
 #include <Inventor/nodes/SoMaterial.h>
 #include <Inventor/nodes/SoPerspectiveCamera.h>
 #include <Inventor/nodes/SoSeparator.h>
@@ -41,6 +43,15 @@ struct Options {
     std::string mode = "normal", output;
     int grid = 64, instances = 1, frames = 12, warmup = 3, size = 512;
 };
+
+// Match the classic unlit transform and primary-color interpolation. These
+// controls isolate shader-pipeline cost from the shaded modes' extra lighting.
+static const char *unlitVertex =
+    "#version 110\n"
+    "void main() { gl_Position=ftransform(); gl_FrontColor=gl_Color; }\n";
+static const char *unlitFragment =
+    "#version 110\n"
+    "void main() { gl_FragColor=gl_Color; }\n";
 
 static uint64_t hash_bytes(const void *data, size_t size)
 {
@@ -75,8 +86,9 @@ static Options options(int argc, char **argv)
         }
     }
     if (o.mode != "normal" && o.mode != "face" && o.mode != "generic" &&
-        o.mode != "generic-face" && o.mode != "generic-spot" && o.mode != "classic")
-        throw std::runtime_error("mode must be normal, face, generic, generic-face, generic-spot or classic");
+        o.mode != "generic-face" && o.mode != "generic-spot" && o.mode != "classic" &&
+        o.mode != "unlit" && o.mode != "classic-unlit")
+        throw std::runtime_error("mode must be normal, face, generic, generic-face, generic-spot, classic, unlit or classic-unlit");
     if (o.grid > 512 || o.instances > 32 || o.size < 32)
         throw std::runtime_error("grid <=512, instances <=32, size >=32 required");
     return o;
@@ -192,21 +204,39 @@ static int run(const Options &o, SoDB::ContextManager *manager)
     material->specularColor.setValue(.16f, .05f, .02f);
     material->shininess = 0;
     root->addChild(material);
+    const bool unlit = o.mode == "unlit" || o.mode == "classic-unlit";
+    if (unlit) {
+        auto *model = new SoLightModel;
+        model->model = SoLightModel::BASE_COLOR;
+        root->addChild(model);
+    }
     auto *hints = new SoShapeHints;
     hints->vertexOrdering = SoShapeHints::COUNTERCLOCKWISE;
     hints->shapeType = SoShapeHints::SOLID;
     root->addChild(hints);
 
     Audit audit{};
-    audit.shader = o.mode != "classic";
+    audit.shader = o.mode != "classic" && o.mode != "classic-unlit";
     const bool generic = o.mode == "generic" || o.mode == "generic-face" ||
                          o.mode == "generic-spot";
     SoShaderParameter3f *lightColor = nullptr;
     SoShaderParameterArray3f *lightColors = nullptr;
-    const char *fragment = o.mode == "face" ? Obol::internal::kShadedDirectionalFaceFS1 :
+    const char *fragment = unlit ? unlitFragment :
+                          o.mode == "face" ? Obol::internal::kShadedDirectionalFaceFS1 :
                           generic ? Obol::internal::kShadedFS1 :
                                               Obol::internal::kShadedDirectionalNormFS1;
-    if (audit.shader) {
+    if (o.mode == "unlit") {
+        auto *program = new SoShaderProgram;
+        auto *vs = new SoVertexShader;
+        vs->sourceType = SoShaderObject::GLSL_PROGRAM;
+        vs->sourceProgram = unlitVertex;
+        auto *fs = new SoFragmentShader;
+        fs->sourceType = SoShaderObject::GLSL_PROGRAM;
+        fs->sourceProgram = fragment;
+        program->shaderObject.addNode(vs);
+        program->shaderObject.addNode(fs);
+        root->addChild(program);
+    } else if (audit.shader) {
         auto *program = new SoShaderProgram;
         auto *vs = new SoVertexShader;
         vs->sourceType = SoShaderObject::GLSL_PROGRAM;
@@ -310,8 +340,21 @@ static int run(const Options &o, SoDB::ContextManager *manager)
         throw std::runtime_error("scene is blank or geometry audit did not execute: " +
                                  std::to_string(covered) + " covered pixels, " +
                                  std::to_string(audit.checks) + " program checks");
-    size_t changed = 0;
-    if (audit.shader) {
+    size_t changed = 0, materialChanged = 0;
+    if (unlit) {
+        // Both controls consume the same material through gl_Color. Probe
+        // that input instead of adding a shader-only multiply to the work.
+        const SbColor original = material->diffuseColor[0];
+        material->diffuseColor.setValue(original * .25f);
+        const auto *probe = draw();
+        for (size_t i = 0; i < bytes; i += 3)
+            materialChanged += std::abs(int(probe[i])-int(reference[i])) > 10;
+        if (materialChanged < covered/2)
+            throw std::runtime_error("unlit material did not affect rendered pixels");
+        material->diffuseColor.setValue(original);
+        if (std::memcmp(draw(), reference.data(), bytes))
+            throw std::runtime_error("restored material did not restore the image");
+    } else if (audit.shader) {
         const auto scale_light = [&](float scale) {
             if (lightColor) lightColor->value.setValue(scale, scale, scale);
             if (lightColors) {
@@ -357,12 +400,12 @@ static int run(const Options &o, SoDB::ContextManager *manager)
     std::printf("renderer=%s\nversion=%s\n", audit.renderer.c_str(), audit.version.c_str());
     std::printf("mode=%s grid=%d instances=%d triangles=%llu size=%d frames=%d "
                 "first_ms=%.3f median_ms=%.3f min_ms=%.3f max_ms=%.3f "
-                "covered=%zu uniform_changed=%zu program_checks=%u "
+                "covered=%zu uniform_changed=%zu material_changed=%zu program_checks=%u "
                 "source_hash=%016llx image_hash=%016llx\n",
                 o.mode.c_str(), o.grid, o.instances,
                 2ULL*o.grid*o.grid*o.instances*o.instances, o.size, o.frames,
                 firstMs, median, frameTimes.front(), frameTimes.back(), covered,
-                changed, audit.checks,
+                changed, materialChanged, audit.checks,
                 static_cast<unsigned long long>(audit.shader ? hash_bytes(fragment, std::strlen(fragment)) : 0),
                 static_cast<unsigned long long>(hash_bytes(reference.data(), bytes)));
     return 0;
@@ -374,7 +417,8 @@ int main(int argc, char **argv)
         std::puts("Usage: obol_shader_bench [--mode MODE]\n"
                   "       [--grid 1..512] [--instances 1..32] [--size 32..4096]\n"
                   "       [--frames 1..4096] [--warmup 1..4096] [--output image.ppm]\n"
-                  "Modes: normal, face, generic, generic-face, generic-spot, classic.\n"
+                  "Modes: normal, face, generic, generic-face, generic-spot, classic,\n"
+                  "       unlit, classic-unlit.\n"
                   "Defaults: normal, grid 64, 1 instance per axis, 512 pixels,\n"
                   "          12 timed frames, 3 warmups, no image file.");
         return 0;
