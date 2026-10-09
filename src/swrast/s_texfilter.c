@@ -204,12 +204,10 @@ lerp_channels_sse2(__m128i left, __m128i right, GLint weight)
 
 #if MESA_TEXTURE_SSE2
 static INLINE void
-lerp_rgba_2d_sse2(GLchan result[4], GLfloat a, GLfloat b,
-                  const GLchan t00[4], const GLchan t10[4],
-                  const GLchan t01[4], const GLchan t11[4])
+lerp_rgba_2d_weights_sse2(GLchan result[4], GLint ia, GLint ib,
+                         const GLchan t00[4], const GLchan t10[4],
+                         const GLchan t01[4], const GLchan t11[4])
 {
-    const GLint ia = IROUND_POS(a * ILERP_SCALE);
-    const GLint ib = IROUND_POS(b * ILERP_SCALE);
     GLint p00, p10, p01, p11, packed;
     __m128i left, right, horizontal, vertical;
     /* Each source can be unaligned or the final texel of an image.
@@ -229,6 +227,15 @@ lerp_rgba_2d_sse2(GLchan result[4], GLfloat a, GLfloat b,
     vertical = lerp_channels_sse2(horizontal, _mm_srli_si128(horizontal, 8), ib);
     packed = _mm_cvtsi128_si32(_mm_packus_epi16(vertical, vertical));
     memcpy(result, &packed, sizeof(packed));
+}
+
+static INLINE void
+lerp_rgba_2d_sse2(GLchan result[4], GLfloat a, GLfloat b,
+                  const GLchan t00[4], const GLchan t10[4],
+                  const GLchan t01[4], const GLchan t11[4])
+{
+    lerp_rgba_2d_weights_sse2(result, IROUND_POS(a * ILERP_SCALE),
+        IROUND_POS(b * ILERP_SCALE), t00, t10, t01, t11);
 }
 #endif
 
@@ -1270,6 +1277,34 @@ sample_2d_linear_repeat(GLcontext *ctx, const struct gl_texture_object *tObj,
 }
 
 #if MESA_TEXTURE_SSE2
+/* Coordinate arithmetic needs the scalar sampler's binary32 evaluation.
+ * Keep its original loop for extended precision and FMA-enabled builds:
+ * scalar multiply/subtract contraction can differ from nested intrinsics.
+ * DEBUG also keeps the existing scalar coordinate/weight assertions. */
+#if defined(USE_IEEE) && !defined(DEBUG) && \
+    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && !defined(__FMA__) && \
+    !(defined(_MSC_VER) && !defined(__clang__) && defined(__AVX__))
+#define MESA_REPEAT_PAIR_SSE2 1
+/* Reproduce ifloor's double-precision bias and float conversion, including
+ * its rounding-mode and large-coordinate behavior. A mathematical floor
+ * is not interchangeable with that existing sampler contract. */
+static INLINE __m128i
+repeat_floor_sse2(__m128 value)
+{
+    const __m128d bias = _mm_set1_pd((3 << 22) + 0.5);
+    const __m128d lo = _mm_cvtps_pd(value);
+    const __m128d hi = _mm_cvtps_pd(_mm_movehl_ps(value, value));
+    const __m128 plus = _mm_movelh_ps(_mm_cvtpd_ps(_mm_add_pd(bias, lo)),
+                                    _mm_cvtpd_ps(_mm_add_pd(bias, hi)));
+    const __m128 minus = _mm_movelh_ps(_mm_cvtpd_ps(_mm_sub_pd(bias, lo)),
+                                     _mm_cvtpd_ps(_mm_sub_pd(bias, hi)));
+    return _mm_srai_epi32(_mm_sub_epi32(_mm_castps_si128(plus),
+                                      _mm_castps_si128(minus)), 1);
+}
+#else
+#define MESA_REPEAT_PAIR_SSE2 0
+#endif
+
 /* Canonical RGBA8, power-of-two, borderless GL_REPEAT only. Resolve the
  * layout and SIMD choice before the loop, and snapshot dimensions and
  * stride once for a packet/span. No per-texel callback or context access
@@ -1294,6 +1329,54 @@ sample_repeat_rgba_sse2(const struct gl_texture_image *img, const GLchan *data,
                          row1 + 4*i0, row1 + 4*i1);
     }
 }
+
+#if MESA_REPEAT_PAIR_SSE2
+/* Keep paired-loop setup and register pressure out of single-sample VM
+ * callbacks. The call overhead is shared by at least two samples. */
+static NOINLINE void
+sample_repeat_rgba_pair_sse2(const struct gl_texture_image *img, const GLchan *data,
+                            GLuint count, const GLfloat texcoords[][4], GLchan rgba[][4])
+{
+    const GLint width = img->Width2, height = img->Height2;
+    const ptrdiff_t stride = 4 * (ptrdiff_t) img->RowStride;
+    GLuint k = 0;
+    const __m128 size = _mm_set_ps(height, width, height, width);
+    const __m128i mask = _mm_set_epi32(height-1, width-1, height-1, width-1);
+    for (; k + 1 < count; k += 2) {
+        /* Process S/T for two independent pixels. Each input has four
+         * components; the odd final pixel uses the original coordinate loop.
+         * Texel gathers and the channel filter retain their existing order. */
+        const __m128 coords = _mm_movelh_ps(_mm_loadu_ps(texcoords[k]),
+                                          _mm_loadu_ps(texcoords[k+1]));
+        const __m128 uv = _mm_sub_ps(_mm_mul_ps(coords, size), _mm_set1_ps(0.5f));
+        const __m128i floor = repeat_floor_sse2(uv);
+        const __m128 fraction = _mm_sub_ps(uv, _mm_cvtepi32_ps(floor));
+        const __m128 scaled = _mm_mul_ps(fraction, _mm_set1_ps(ILERP_SCALE));
+        /* Match IROUND, including negative fractions from the scalar floor
+         * trick at large coordinates and weights rounded up to 65536. */
+        const __m128 negative = _mm_cmplt_ps(scaled, _mm_setzero_ps());
+        const __m128 bias = _mm_or_ps(_mm_set1_ps(0.5f),
+            _mm_and_ps(negative, _mm_set1_ps(-0.0f)));
+        const __m128i first = _mm_and_si128(floor, mask);
+        const __m128i second = _mm_and_si128(_mm_add_epi32(first, _mm_set1_epi32(1)), mask);
+        GLint low[4], high[4], weights[4];
+        GLuint lane;
+        _mm_storeu_si128((__m128i *) low, first);
+        _mm_storeu_si128((__m128i *) high, second);
+        _mm_storeu_si128((__m128i *) weights, _mm_cvttps_epi32(_mm_add_ps(scaled, bias)));
+        for (lane = 0; lane < 2; ++lane) {
+            const GLint i0 = low[2*lane], i1 = high[2*lane];
+            const GLchan *row0 = data + stride * low[2*lane+1];
+            const GLchan *row1 = data + stride * high[2*lane+1];
+            lerp_rgba_2d_weights_sse2(rgba[k+lane], weights[2*lane], weights[2*lane+1],
+                row0 + 4*i0, row0 + 4*i1, row1 + 4*i0, row1 + 4*i1);
+        }
+    }
+    if (k < count)
+        sample_repeat_rgba_sse2(img, data, 1, texcoords + k, rgba + k);
+}
+#endif
+
 #endif
 
 
@@ -1440,7 +1523,12 @@ sample_linear_2d(GLcontext *ctx,
 #if MESA_TEXTURE_SSE2
         if (data && !SWRAST_CONTEXT(ctx)->TextureSimdDisabled &&
             !SWRAST_CONTEXT(ctx)->TextureRepeatDisabled) {
-            sample_repeat_rgba_sse2(image, data, n, texcoords, rgba);
+#if MESA_REPEAT_PAIR_SSE2
+            if (n > 1)
+                sample_repeat_rgba_pair_sse2(image, data, n, texcoords, rgba);
+            else
+#endif
+                sample_repeat_rgba_sse2(image, data, n, texcoords, rgba);
             return;
         }
 #endif

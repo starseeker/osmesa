@@ -351,13 +351,14 @@ integer_weights(GLcontext *ctx)
 static int
 repeat_coordinates(GLcontext *ctx)
 {
+    static const GLuint counts[] = {0, 1, 2, 3, 4, 31, 32, SAMPLES};
     struct gl_texture_object obj;
     struct gl_texture_image img;
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     GLfloat coords[SAMPLES][4], lod[SAMPLES] = {0};
-    GLchan data[11*4*4], reference[SAMPLES][4], actual[SAMPLES][4];
+    GLchan data[11*4*4], reference[SAMPLES+2][4], actual[SAMPLES+2][4];
     texture_sample_func sample;
-    unsigned i, axis, batch;
+    unsigned i, axis, batch, n;
     int edge;
     memset(&obj, 0, sizeof(obj));
     memset(&img, 0, sizeof(img));
@@ -400,13 +401,20 @@ repeat_coordinates(GLcontext *ctx)
                     coords[i][2] = 0;
                     coords[i][3] = 1;
                 }
-                swrast->TextureRepeatDisabled = GL_TRUE;
-                sample(ctx, &obj, SAMPLES, coords, lod, reference);
-                swrast->TextureRepeatDisabled = GL_FALSE;
-                sample(ctx, &obj, SAMPLES, coords, lod, actual);
-                if (memcmp(reference, actual, sizeof(actual))) {
-                    fprintf(stderr, "Repeat coordinates: axis=%u edge=%d batch=%u\n", axis, edge, batch);
-                    return 1;
+                /* Exercise complete pixel pairs and scalar tails at each
+                 * rounding edge. Guards also cover writes after short spans. */
+                for (n = 0; n < sizeof(counts)/sizeof(counts[0]); ++n) {
+                    memset(reference, 0x5a, sizeof(reference));
+                    memset(actual, 0x5a, sizeof(actual));
+                    swrast->TextureRepeatDisabled = GL_TRUE;
+                    sample(ctx, &obj, counts[n], coords, lod, reference + 1);
+                    swrast->TextureRepeatDisabled = GL_FALSE;
+                    sample(ctx, &obj, counts[n], coords, lod, actual + 1);
+                    if (memcmp(reference, actual, sizeof(actual))) {
+                        fprintf(stderr, "Repeat coordinates: axis=%u edge=%d batch=%u count=%u\n",
+                                axis, edge, batch, counts[n]);
+                        return 1;
+                    }
                 }
             }
     return 0;

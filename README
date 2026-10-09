@@ -123,6 +123,11 @@ On SSE2 builds, 8-bit bilinear filtering also interpolates RGBA channels
 together with the same integer rounding as the C implementation. Set
 OSMESA_DISABLE_TEXTURE_SIMD=1 to compare filtering arithmetic while keeping
 direct texel reads. Other channel layouts and architectures retain C.
+For canonical RGBA8 repeat sampling, SSE2 also computes S/T coordinates and
+weights for two pixels together, retaining the existing integer filter.
+Odd tails, extended-precision and FMA-enabled builds retain the original
+coordinate loop. OSMESA_DISABLE_REPEAT_SAMPLER=1 restores generic repeat
+sampling for comparisons.
 Computed derivatives of texture results use the spatial quad path.
 Implicit LOD retains the old VM's limitations: direct legacy texture
 inputs can supply plane derivatives; generic or computed coordinates
@@ -1205,6 +1210,98 @@ Clang compiles both invocation-adapter variants as C99. Obol passes 474 tests
 with six existing skips per backend, and four CAD/SG images match both the
 other backends and the preceding stage. All 1,007 exported symbols are unchanged.
 
+Pair repeat-sampler coordinates across pixels, 2026-10-09
+
+The canonical RGBA8, power-of-two, borderless GL_REPEAT sampler now computes
+S/T for two independent pixels in one SSE2 vector. It preserves ifloor's
+double-precision bias and conversion back to float, rather than replacing
+that legacy operation with mathematical floor. Fractional weights follow
+the same signed IROUND rule, including the rounded 65536 endpoint. Texel
+gathers, row strides and the existing integer channel filter are unchanged.
+An odd final pixel uses the original coordinate loop; there is no new
+allocation, ISA requirement or dependency beyond the existing SSE2 path.
+The paired loop is a separate function, called only for two or more samples
+so its setup and register pressure do not burden single-sample VM callbacks.
+Extended-precision, FMA-enabled and DEBUG builds retain the previous loop
+to preserve scalar evaluation and assertions. Other formats and wrap modes
+keep their established samplers. The existing repeat-sampler diagnostic
+switch still restores the generic loop and its original coordinate code.
+
+The coordinate fixture now checks counts 0, 1, 2, 3, 4, 31, 32 and 129 at
+each tested boundary, including output guards, padded rows, adjacent float
+encodings and large coordinates near the floor trick's precision limit.
+It compares against the generic repeat loop under all four available
+rounding modes. Existing scalar-callback comparisons cover borders, mipmap
+levels, alternate layouts and driver fetch overrides. Standalone checks
+pass with GCC and Clang, GCC x87, both compilers with FMA enabled, DEBUG,
+the scalar-only build and optimized ASan/UBSan. Preprocessor checks confirm
+the paired loop is active for the ordinary GCC/Clang builds and the
+intended fallbacks are selected for the other configurations.
+
+A separate experiment raising the shader block adapter's minimum span
+length from five to sixteen pixels did not yield consistent improvements
+across grids 16, 32, 64 and 128. That threshold change was discarded.
+
+On the same i7-8700K/GCC 13.3.0 host, six alternating parent/current
+repetitions pinned to CPU 2 compare the saved f5221b1 library with this
+sampler change. Native kernel requests render 1024x768 for 24 timed frames
+after three warm-ups on grid 1 and
+12 frames after two warm-ups on grids 32 and 128. No builds or correctness
+tests run concurrently with these measurements. Median costs are ns/pixel;
+every per-mode/grid framebuffer hash matches across the two builds:
+
+Workload / grid                           Parent    Paired
+------------------------------------- ---------- ----------
+GLSL linear lookup / 1                      22.53      19.21
+GLSL two lookups plus arithmetic / 1        44.31      37.08
+Classic texture control / 1                 16.95      16.95
+GLSL varying normal lighting / 1            14.55      14.54
+GLSL linear lookup / 32                     30.56      27.28
+GLSL two lookups plus arithmetic / 32       61.20      53.24
+Classic texture control / 32                19.57      19.64
+GLSL varying normal lighting / 32           25.75      25.82
+GLSL linear lookup / 128                    60.97      57.75
+GLSL two lookups plus arithmetic / 128      94.83      86.47
+Classic texture control / 128               30.46      30.20
+GLSL varying normal lighting / 128          48.51      49.01
+
+Texture-heavy draws take 15-16% less time on large triangles, 11-13% less
+on grid 32 and 5-9% less on grid 128. Process instructions fall by 14-15%,
+about 9% and 4-5%, respectively. The two controls remain within about 1% in
+elapsed time. These are local synthetic results; the classic control's
+different image is still only a throughput reference.
+
+An earlier six-run measurement of the same final build fluctuated sharply,
+including 5-6% changes in control medians and a 9% single-lookup regression
+on grid 128. The table reports a fresh six-run repeat, rather than selecting
+individual favorable samples from that run. Instruction reductions agree
+between runs; elapsed-time gains still need validation on other systems.
+
+A separate three-repetition comparison without native code uses twelve
+timed frames on grid 1 and six on grids 32 and 128. C/SSE2 single-lookup
+costs fall from 23.39/31.59/64.31 to 19.96/28.48/60.57 ns/pixel across those
+grids. Two-lookups-plus-arithmetic costs fall from 57.84/76.17/116.75 to
+51.57/68.80/110.75 ns/pixel. All hashes match; the sampler gain does not
+depend on DynASM.
+
+The existing VM, which samples one pixel per callback, has 0.2-0.5% fewer
+process instructions after isolating the paired loop. Its three-run draw
+times are mixed, from 2.6% lower to 1.1% higher across single-lookup and
+texture-arithmetic cases on grids 1 and 32. It does not gain paired sampling.
+
+A separate 72-frame native texture-arithmetic profile spends about 57% of
+sampled cycles in the paired sampler, 10% in the block scheduler, 7% in
+interpolation and 6% in the texture callback. Filtering and sampler setup
+still dominate this workload after the coordinate improvement.
+
+All 61 JIT and 46 non-JIT CTests pass. Sanitizer checks include 31 fixtures
+before loop isolation and seven final sampler/filter fixtures. The final
+standalone optimized sanitizer check also executes the new paired loop,
+which the DEBUG library intentionally disables; leak detection is disabled
+under the sandbox. Obol passes 474 tests with six existing skips per
+backend. Four CAD/SG images match across backends and against f5221b1.
+All 1,007 exported symbols remain unchanged.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
@@ -1215,7 +1312,7 @@ The next stages should address the costs the measurements leave exposed:
   arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
-* Optimize sampler loops across pixels and implicit LOD for computed inputs.
+* Extend sampler specialization and implicit LOD for computed inputs.
   Extend bounded arithmetic/texture batches to further input contracts and
   spatial quads after validating helper-lane and derivative behavior.
   Structured loops still need a bounded packet control-flow model. Keep
