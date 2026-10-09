@@ -100,10 +100,18 @@ _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     GLfloat (*attribs)[MAX_WIDTH][4], const GLubyte *mask,
     GLuint start, GLuint end);
 
-/* Fetch a proven span-invariant input component. derivative is 0 for an
- * input, 1 for DDX, or 2 for DDY. Rejection leaves framebuffer state alone. */
-typedef GLboolean (*FetchConstantFragmentInput)(void *data, GLuint attribute,
-    GLuint component, GLuint derivative, GLfloat *value);
+enum mesa_constant_input {
+    MESA_CONSTANT_REJECT,
+    MESA_CONSTANT_VALUE,
+    MESA_CONSTANT_ZERO_SIGN
+};
+
+/* derivative is 0 for an input, 1 for DDX, or 2 for DDY. VALUE proves a
+ * bitwise invariant input; ZERO_SIGN proves a zero whose sign may vary.
+ * The latter is usable only if every sign assignment gives identical
+ * output. Rejection leaves framebuffer state alone. */
+typedef enum mesa_constant_input (*FetchConstantFragmentInput)(void *data,
+    GLuint attribute, GLuint component, GLuint derivative, GLfloat *value);
 
 extern GLboolean
 _mesa_execute_constant_fragment(const struct gl_program_fast *program,

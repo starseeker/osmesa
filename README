@@ -77,11 +77,13 @@ Bounded, nonrecursive subroutines are inlined, including per-lane early
 returns. Loops and indirect register addressing still use the older VM.
 Complete uniform-color and pass-through fragment programs can copy span
 colors directly, retaining the normal depth, stencil and blend pipeline.
-Long triangle spans can also evaluate a pure color kernel once when every
-live input is proven invariant along the span. This currently covers
+Long triangle spans can also reuse a pure color kernel result when its
+live inputs are proven invariant along the span. This currently covers
 generic varyings, front-facing state and eligible analytic derivatives at
-constant reciprocal W. Signed-zero changes and possible interpolation
-overflow reject the proof. Other spans retain packet execution. Set
+constant reciprocal W. Ambiguous zero derivative signs require identical
+output for every sign assignment; other input changes and possible
+interpolation overflow reject the proof. Other spans retain packet
+execution. Set
 OSMESA_DISABLE_CONSTANT_SPANS=1 for comparisons; OSMESA_FRAGMENT_STATS=1
 also reports constant_spans and constant_fragments.
 Vertex programs with no varying arithmetic copy their resolved input or
@@ -282,10 +284,10 @@ than this difference, so this is not a demonstrated substantial speedup.
 The six quad/tile sanitizer tests and Obol's 474 passing tests remain clean.
 
 Span-invariant shading bypasses full attribute-array interpolation and
-repeated kernel evaluation. It fills float colors and keeps the existing
-alpha, depth, stencil, blending and framebuffer conversion order. The
+repeated kernel evaluation. It retains float precision where subsequent
+operations need it and preserves alpha, depth, stencil and blending. The
 proof runs only for spans of at least sixteen fragments; short spans do
-not pay for input analysis. Sixteen comparisons with the optimization
+not pay for input analysis. Twenty-two comparisons with the optimization
 disabled cover byte/float buffers, varying and perspective inputs, affine
 derivatives, signed zero, large interpolants, alpha boundaries, masks,
 blending, shader depth and discard. Depth, stencil and query counts must
@@ -314,6 +316,26 @@ runs pinned to one CPU (`--frames 40 --warmup 4`) reduce native normal
 shading from 4.38 to 0.77 ns/pixel, and SSE2 from 4.67 to 0.93. Pass-through
 shading falls from 4.28 to 0.66 in native code and 4.33 to 0.67 in SSE2.
 Classic lighting stays near 2.5 ns/pixel; framebuffer hashes match.
+
+Zero derivative planes can now participate even when the sign of zero
+varies within a span. Up to four ambiguous inputs are enumerated in the
+normal four-lane executor, requiring at most four packets. Reuse is
+allowed only when all output bits agree for every sign assignment. More
+inputs or observable differences retain ordinary shading. Tests expose
+signs through reciprocals and float outputs, including a joint four-zero
+condition that changes only for the last assignment, and the five-input
+fallback. Deliberately omitting later assignments makes the regression
+fail; restoring exhaustive evaluation passes on all three executors.
+
+Five alternating runs against the byte-conversion stage, pinned to one
+CPU with forty frames and four warm-up draws, reduce face-normal shading
+from 114.56 to 1.46 ns/pixel in portable C, 51.34 to 0.99 in SSE2, and
+37.13 to 0.89 in native code. All framebuffer hashes match. Normal-shading
+medians before/after are 1.34/1.30, 1.04/0.89 and 0.79/0.86 respectively,
+so the native case pays a small additional proof cost. The classic
+controls range from 2.5 to 3.1 ns/pixel. This closes the large, invariant
+triangle benchmark gap; varying inputs and small primitives remain work
+for subsequent stages.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.

@@ -15,14 +15,17 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 16
+#define CASES 22
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
     "perspective X", "perspective Y", "alpha boundary",
     "blending and order", "stencil/scissor/stipple", "shader depth",
     "discard", "signed zero", "large interpolants", "built-in color",
-    "color mask", "byte rounding boundaries", "out-of-range color"
+    "color mask", "byte rounding boundaries", "out-of-range color",
+    "observable zero sign", "face normal", "four ambiguous zeros",
+    "five ambiguous zeros", "zero sign in float output",
+    "observable four-zero combination"
 };
 
 struct snapshot {
@@ -74,6 +77,32 @@ program(int test)
         expression = "vec4 c = v;";
     else if (test == 15)
         expression = "vec4 c = vec4(-0.2, 1.2, 0.3, 1.1);";
+    else if (test == 16)
+        expression = "vec4 c = vec4(1.0/dFdy(uv.x) < 0.0 ? 0.25 : 0.75, v.yzw);";
+    else if (test == 17)
+        expression =
+            "vec3 p = vec3(uv, 0.0);"
+            "vec3 n = normalize(cross(dFdx(p), dFdy(p)));"
+            "vec4 c = vec4(abs(n)*0.75, v.a);";
+    else if (test == 18)
+        expression =
+            "vec4 c = abs(dFdy(vec4(v.xyz, uv.x))) + vec4(0.2, 0.3, 0.4, 0.5);";
+    else if (test == 19)
+        expression =
+            "vec4 d = dFdy(vec4(v.xyz, uv.x));"
+            "vec4 b = min(max(-vec4(1.0)/d, vec4(0.0)), vec4(1.0));"
+            "float r = b.x*b.y*b.z*b.w * min(max(-1.0/dFdy(uv.y), 0.0), 1.0);"
+            "vec4 c = vec4(0.75-0.5*r, 0.5, 0.75, 0.5);";
+    else if (test == 20)
+        expression = "vec4 c = vec4(dFdy(uv.x), v.yzw);";
+    else if (test == 21) {
+        /* Only four negative zeros make this product one. The final sign
+         * assignment must be checked before a constant span is accepted. */
+        expression =
+            "vec4 d = dFdy(vec4(v.xyz, uv.x));"
+            "vec4 b = min(max(-vec4(1.0)/d, vec4(0.0)), vec4(1.0));"
+            "vec4 c = vec4(0.75-0.5*b.x*b.y*b.z*b.w, 0.5, 0.75, 0.5);";
+    }
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
         "void main() { %s %s gl_FragColor = vec4(c.rgb*gain, c.a); %s }",
@@ -118,6 +147,12 @@ vertex(int test, GLfloat x, GLfloat y, int seed)
         glMultiTexCoord4f(GL_TEXTURE0, (seed+.5f)/255, (seed+60.5f)/255,
                           (seed+170.5f)/255, (seed+220.5f)/255);
     glMultiTexCoord2f(GL_TEXTURE1, u, v);
+    if (test == 16 || test == 20)
+        glMultiTexCoord2f(GL_TEXTURE1, u - .5f, v);
+    if (test == 18 || test == 19 || test == 21) {
+        glMultiTexCoord4f(GL_TEXTURE0, u-.5f, 2*u-.5f, 3*u-.5f, .5f);
+        glMultiTexCoord2f(GL_TEXTURE1, 4*u-.5f, test == 19 ? 5*u-.5f : v);
+    }
     glColor4f(.2f + .6f*u, .3f + .4f*v, .5f, .7f);
     glVertex4f((2*u-1)/q, (2*v-1)/q, (-.8f + .06f*(seed % 23))/q, 1/q);
 }
@@ -199,6 +234,19 @@ render(GLuint p, int test, struct snapshot *result)
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_FLOAT, result->rgba);
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, result->depth);
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, result->stencil);
+    if (test == 16 || test == 19 || test == 21) {
+        unsigned signs = 0;
+        for (i = 0; i < PIXELS; ++i)
+            if (result->rgba[i][3] > .4f)
+                signs |= result->rgba[i][0] < result->rgba[i][1] ? 1 : 2;
+        /* Check that the scene actually exposes both signs through RCP.
+         * Uniform gain scales red and green together, so R/G distinguishes
+         * the two branches in byte as well as float framebuffers. */
+        if (signs != 3) {
+            fprintf(stderr, "zero-sign scene did not expose both branches\n");
+            return 1;
+        }
+    }
     return !result->samples || glGetError() != GL_NO_ERROR;
 }
 
@@ -240,6 +288,9 @@ int main(void)
                         /* Native scalar tails may use different RSQ rounding;
                          * bytes remain exact, floats allow a few ulps. */
                         if (!(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
+                        if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
+                            memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))
+                            ++colors;
                         if (delta > maxDelta) maxDelta = delta;
                     }
                     depths += actual->depth[i] != r->depth[i];

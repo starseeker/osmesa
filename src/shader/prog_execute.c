@@ -916,15 +916,18 @@ _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     return GL_FALSE;
 }
 
-/* Evaluate a pure color kernel once after its adapter proves every live
- * leaf invariant. Keep the normal four-lane executor, including its native
- * arithmetic, to preserve the selected backend's operations. */
+/* Evaluate pure color kernels with invariant inputs. Ambiguous zero signs
+ * are independent binary inputs: enumerate all assignments in SIMD lanes
+ * and require bitwise identical RGBA. A bound of four ambiguous inputs
+ * limits this proof to at most four packets, independently of span length.
+ * Arithmetic remains with the selected C/SIMD/native kernel executor. */
 GLboolean
 _mesa_execute_constant_fragment(const struct gl_program_fast *program,
     FetchConstantFragmentInput fetch, void *data, GLfloat color[4])
 {
     const struct mesa_kernel *k = program ? program->kernel : NULL;
-    GLuint group, c, lane;
+    GLuint group, c, lane, base;
+    GLuint zeroInputs[4], zeroCount = 0;
     if (!k || k->quad || k->output_count != 1 ||
         k->output_attributes[0] != FRAG_RESULT_COLR)
         return GL_FALSE;
@@ -937,16 +940,36 @@ _mesa_execute_constant_fragment(const struct gl_program_fast *program,
                                   input->op == MESA_K_DDX ? 1 : 2;
         for (c = 0; c < 4; ++c) {
             GLfloat value;
+            enum mesa_constant_input kind;
             if (input->value[c] == MESA_KERNEL_NONE) continue;
-            if (!fetch(data, input->attribute, c, derivative, &value))
+            kind = fetch(data, input->attribute, c, derivative, &value);
+            if (kind == MESA_CONSTANT_REJECT)
                 return GL_FALSE;
+            if (kind == MESA_CONSTANT_ZERO_SIGN) {
+                if (zeroCount == 4 || value != 0.0f) return GL_FALSE;
+                zeroInputs[zeroCount++] = input->value[c];
+            }
             for (lane = 0; lane < 4; ++lane)
                 program->kernelValues[input->value[c]][lane] = value;
         }
     }
-    _mesa_kernel_execute(k, program->kernelValues);
-    for (c = 0; c < 4; ++c)
-        color[c] = program->kernelValues[k->output[FRAG_RESULT_COLR][c]][0];
+    for (base = 0; base < (1u << zeroCount); base += 4) {
+        GLuint input;
+        for (input = 0; input < zeroCount; ++input)
+            for (lane = 0; lane < 4; ++lane)
+                program->kernelValues[zeroInputs[input]][lane] =
+                    ((base + lane) & (1u << input)) ? -0.0f : 0.0f;
+        _mesa_kernel_execute(k, program->kernelValues);
+        for (c = 0; c < 4; ++c) {
+            const GLfloat *result =
+                program->kernelValues[k->output[FRAG_RESULT_COLR][c]];
+            if (!base) color[c] = result[0];
+            if (zeroCount)
+                for (lane = 0; lane < 4; ++lane)
+                    if (memcmp(color + c, result + lane, sizeof(GLfloat)))
+                        return GL_FALSE;
+        }
+    }
     return GL_TRUE;
 }
 

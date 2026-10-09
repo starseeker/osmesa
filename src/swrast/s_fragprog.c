@@ -370,7 +370,7 @@ constant_interpolant(GLfloat start, GLfloat step)
            memcmp(&start, &next, sizeof(start)) == 0;
 }
 
-static GLboolean
+static enum mesa_constant_input
 constant_fragment_input(void *data, GLuint attr, GLuint c,
                         GLuint derivative, GLfloat *result)
 {
@@ -378,21 +378,21 @@ constant_fragment_input(void *data, GLuint attr, GLuint c,
         (const struct constant_span_inputs *) data;
     const SWspan *span = inputs->span;
     GLfloat start, step, value;
-    GLboolean constant;
+    GLboolean constant, zeroSigns = GL_FALSE;
     if (attr == FRAG_ATTRIB_FOGC && c == 1 && !derivative) {
         *result = 1.0f - span->facing;
-        return GL_TRUE;
+        return MESA_CONSTANT_VALUE;
     }
     /* Start with generic GLSL varyings. Built-in colors, fog and window
      * coordinates have distinct interpolation/quantization contracts. */
     if (attr < FRAG_ATTRIB_VAR0 || !(span->interpMask & SPAN_VARYING))
-        return GL_FALSE;
+        return MESA_CONSTANT_REJECT;
     start = span->attrStart[attr][c];
     step = span->attrStepX[attr][c];
     constant = constant_interpolant(start, step);
     value = start * inputs->inverseQ;
     if (!derivative) {
-        if (!constant || IS_INF_OR_NAN(value)) return GL_FALSE;
+        if (!constant || IS_INF_OR_NAN(value)) return MESA_CONSTANT_REJECT;
         *result = value;
     } else {
         const GLfloat (*plane)[4] = derivative == 1 ?
@@ -400,22 +400,22 @@ constant_fragment_input(void *data, GLuint attr, GLuint c,
         const GLfloat dq = plane[FRAG_ATTRIB_WPOS][3];
         const GLfloat d = plane[attr][c];
         if (!constant) {
-            const GLfloat zero = 0.0f;
             double bound;
             /* With constant Q and a zero Q derivative, this leaf reduces
-             * to d/Q. Reject -0 planes: subtracting signed zero from -0
-             * can otherwise change the sign as the varying crosses zero. */
+             * to d/Q. Zero planes may change sign as the varying crosses
+             * zero. The executor must prove all sign assignments give
+             * identical output before accepting the span. */
             if (dq != 0.0f || IS_INF_OR_NAN(start) ||
-                IS_INF_OR_NAN(step) || IS_INF_OR_NAN(d) ||
-                (d == 0.0f && memcmp(&d, &zero, sizeof(d))))
-                return GL_FALSE;
+                IS_INF_OR_NAN(step) || IS_INF_OR_NAN(d))
+                return MESA_CONSTANT_REJECT;
             /* A loose bound prevents intermediate overflow in the normal
              * repeated-addition interpolator. At MAX_WIDTH=4096, rounding
              * error is far below the factor-of-four margin retained here. */
             bound = fabs((double) start) + span->end * fabs((double) step);
             if (bound > FLT_MAX / 4.0 ||
                 bound * fabs((double) inputs->inverseQ) > FLT_MAX / 4.0)
-                return GL_FALSE;
+                return MESA_CONSTANT_REJECT;
+            zeroSigns = d == 0.0f;
         }
         {
             /* Match the packed input adapter's separate mul/sub/mul even
@@ -424,9 +424,9 @@ constant_fragment_input(void *data, GLuint attr, GLuint c,
             volatile GLfloat difference = d - product;
             *result = difference * inputs->inverseQ;
         }
-        if (IS_INF_OR_NAN(*result)) return GL_FALSE;
+        if (IS_INF_OR_NAN(*result)) return MESA_CONSTANT_REJECT;
     }
-    return GL_TRUE;
+    return zeroSigns ? MESA_CONSTANT_ZERO_SIGN : MESA_CONSTANT_VALUE;
 }
 
 static void
