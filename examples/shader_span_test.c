@@ -263,7 +263,12 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
         {24, 5, 8, 40.125f, 60, 40.25f},
         {8, 10.125f, 40, 10.25f, 20, 10.375f},
         {7, 9, 15, 25, 23, 41},
-        {35.125f, 3, 35.375f, 59, 35.625f, 20}
+        {35.125f, 3, 35.375f, 59, 35.625f, 20},
+        /* Single-row triangles with and without an interior sample. */
+        {10.9f, 10.3f, 11.2f, 10.3f, 10.9f, 10.8f},
+        {10.2f, 10.2f, 10.9f, 10.2f, 10.2f, 10.9f},
+        {10, 10, 11, 10.125f, 10.125f, 11},
+        {10, 10, 11, 10.875f, 10, 11}
     };
     static const unsigned order[6][3] = {
         {0, 1, 2}, {1, 2, 0}, {2, 0, 1},

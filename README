@@ -64,6 +64,11 @@ four-float vectors and scalar fields use a portable C emitter without
 per-attribute indirect calls. Other layouts retain their existing emitters.
 OSMESA_DISABLE_FLOAT_VERTEX_EMIT=1 restores the previous selection.
 
+The shared triangle edge walker rejects empty single-row triangles before
+interpolation setup, using its existing rounded endpoints to preserve
+coverage. OSMESA_DISABLE_EMPTY_TRIANGLE_CULL=1 restores full setup for
+comparison. This also applies to classic rendering through that walker.
+
 Useful diagnostic controls are:
 
 * `OSMESA_DISABLE_FAST_PROGRAM_VM=1`
@@ -2714,6 +2719,88 @@ libraries restore small SSE2 face-normal times from 20.02 to 17.08 ms,
 near the original 17.00 ms. Authored-normal times return from 15.53 to
 14.53 ms, near the original 14.62 ms. The separate change adds no runtime
 branch or dependency.
+
+Early rejection of empty single-row triangles
+
+Dense geometry includes triangles with nonzero area and a raster row but
+no covered pixel. The shared triangle template now tests the rounded
+endpoints of that row before preparing interpolation planes or starting
+per-primitive tile buffers. Exactly one short edge has rows; the major
+edge has not stepped yet. The check uses the same endpoint conversion,
+fixed-point bias and direction selection as the existing span loop.
+Triangles covering multiple rows retain the full setup. The common
+template applies this reduction to classic, textured and GLSL rendering.
+OSMESA_DISABLE_EMPTY_TRIANGLE_CULL=1 retains the previous setup path.
+
+The direct coverage fixture instantiates the production edge walker in
+both fixed-point and double formats. Each makes 296,608 comparisons of
+complete span streams with rejection enabled and disabled, including
+subpixel translations, every vertex permutation, thin and degenerate
+triangles, negative coordinates and culling in both directions. Four
+additional analytically unambiguous cases check covered/empty samples
+and actual avoidance of setup. The fixed/double runs skip 61,191/69,854
+empty setups without changing coverage. The public span trace also adds
+single-row triangles with and without an interior sample.
+
+All 112 JIT tests and 85 non-JIT tests pass, together with 19 targeted
+ASan/UBSan checks. Clang compiles the affected raster/context units and
+passes the direct fixed/double coverage and native/SSE2 backend fixtures.
+Valgrind reports no errors or leaks in the coverage/backend fixtures or
+the public GLSL suite; a separate full span-fixture run terminated before
+completion. All 1,007 dynamic
+exports remain unchanged. Obol passes 474 rendering tests with six skips
+under reference, decoded and native requests. All six benchmark modes,
+including classic, match parent images at two geometry sizes under all
+five executor settings. Nine pairs of per-draw traces match the parent
+with ordinary, uncached-span and scalar invocation in C, SSE2 and native
+modes.
+
+Six alternating repetitions compare 0c7d7ba with the final raster change
+and the separate alignment correction. They run on CPU 2 of the i7-8700K,
+GCC 13.3 at -O3, 512x512, two warmups and seven measured frames, reversing
+workload order each repetition. Builds and correctness checks finish
+before timing. Dense warm-frame milliseconds for 524,288 triangles:
+
+Workload / backend                                Before        After
+------------------------------------------- ------------ ------------
+Authored normal / portable C                      148.09       137.59
+Authored normal / SSE2                            131.92       123.02
+Authored normal / native                           81.33        72.15
+Face normal / portable C                          151.25       143.05
+Face normal / SSE2                                129.28       119.60
+Face normal / native                              87.47        77.01
+Generic authored normal / native                  149.51       140.55
+Generic face normal / native                      164.34       153.38
+Generic spotlight / native                        148.86       139.38
+Classic                                           64.85        52.94
+
+Dense authored/face-normal frames improve 7.1%/5.4% in portable C,
+6.7%/7.5% in SSE2 and 11.3%/12.0% natively. Their native process
+instructions fall 13.8%/14.8%, with cycle reductions of about 11.3%.
+Native generic modes improve 6.0-6.7%, with 9.7-10.8% fewer instructions.
+Classic improves 18.4% with 12.8% fewer instructions; the shared raster
+work benefits both pipelines. Counters include setup, probes and warmups.
+
+Small-scene controls still vary. Native authored/face-normal times change
+from 6.04/8.54 to 6.00/8.48 ms; their SSE2 counterparts change from
+14.40/17.02 to 14.32/17.00 ms. Small portable face-normal instead changes
+from 24.68 to 25.87 ms, 4.8% slower, despite effectively unchanged
+instructions. Small native generic-face and classic times rise 2.2% and
+1.8%. A dense spotlight repeat also reaches 172.5 ms versus its 139.4 ms
+median. These results are workload and build dependent.
+
+Three alternating repetitions also check the default decoded executor.
+Dense authored-normal, face-normal and generic frames change from
+136.79/141.26/189.22 to 124.89/130.59/179.93 ms, improvements of
+8.7%/7.6%/4.9%. All 240 final kernel/classic and 36 decoded runs retain
+their image hashes, and all 26 saved before/after image pairs match.
+
+Three additional disabled/enabled comparisons in the same final binary
+put dense portable face-normal at 151.94/141.47 ms, 6.9% faster, with
+8.3% fewer instructions and 6.7% fewer cycles. Small frames are mixed at
+25.89/26.99 ms despite 1.4% fewer process cycles and unchanged
+instructions. This does not establish a small-scene improvement. All
+12 runs retain hashes and both saved image pairs match.
 
 The next stages should address the costs the measurements leave exposed:
 

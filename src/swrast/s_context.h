@@ -152,6 +152,7 @@ typedef struct {
     GLbitfield _FragmentInputsRead;
     GLboolean _FragmentInputsPruned;
     GLboolean FragProgVaryingPlanDisabled;
+    GLboolean EmptyTriangleCullDisabled;
 
 
     /* Accum buffer temporaries.

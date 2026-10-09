@@ -406,6 +406,24 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	}
     }
 
+    /* A single-row triangle can have nonzero area but no covered sample.
+     * Test the exact edge-walker endpoints before computing interpolants.
+     * Its other half has zero rows, so neither edge has been stepped yet.
+     * Reuse the same fixed-point bias (or double conversion) as the span
+     * loop below; a geometric bounding-box test would change edge rules. */
+    if (eMaj.lines == 1 && !swrast->EmptyTriangleCullDisabled) {
+        const EdgeT *other = eBot.lines ? &eBot : &eTop;
+        const GLboolean majorLeft = oneOverArea < 0.0F;
+        GLinterp left = majorLeft ? eMaj.fsx : other->fsx;
+        GLinterp right = majorLeft ? other->fsx : eMaj.fsx;
+#if !TRIANGLE_WALK_DOUBLE
+        left -= FIXED_EPSILON;
+        right -= FIXED_EPSILON;
+#endif
+        if (InterpToInt(right) <= InterpToInt(left))
+            return;
+    }
+
     /*
      * Conceptually, we view a triangle as two subtriangles
      * separated by a perfectly horizontal line.  The edge that is
