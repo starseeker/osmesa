@@ -2270,6 +2270,50 @@ test_glsl_shader(int W, int H)
     }
 }
 
+/* Secondary-color slopes can be negative and smaller than one channel
+ * unit per pixel. Neither is a valid index into the byte conversion table. */
+static void
+test_glsl_secondary_color(int W, int H)
+{
+    const char *vert =
+        "#version 110\n"
+        "void main() { gl_Position = gl_Vertex;"
+        "gl_FrontSecondaryColor = gl_SecondaryColor; }";
+    const char *frag =
+        "#version 110\n"
+        "void main() { gl_FragColor = vec4(gl_SecondaryColor.rgb, 1.0); }";
+    GLuint p = make_program(vert, frag);
+    GLubyte pixel[4];
+    int x, failed = 0;
+    printf("Test: GLSL signed secondary-color interpolation\n");
+    if (!p) { ++g_failed; return; }
+    glViewport(0, 0, W, H);
+    glDisable(GL_BLEND);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glShadeModel(GL_SMOOTH);
+    glUseProgram(p);
+    glBegin(GL_QUADS);
+    glSecondaryColor3f(1, 0, .25f); glVertex2f(-1, -1);
+    glSecondaryColor3f(0, 1, .25f); glVertex2f( 1, -1);
+    glSecondaryColor3f(0, 1, .25f); glVertex2f( 1,  1);
+    glSecondaryColor3f(1, 0, .25f); glVertex2f(-1,  1);
+    glEnd();
+    for (x = 0; x < W; ++x) {
+        const int green = (int) (255.0 * (x + .5) / W + .5);
+        glReadPixels(x, H/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+        if (abs(pixel[0] - (255 - green)) > 1 ||
+            abs(pixel[1] - green) > 1 || abs(pixel[2] - 64) > 1 ||
+            pixel[3] != 255) failed = 1;
+    }
+    failed |= check_gl_error("secondary-color interpolation");
+    if (failed) { fprintf(stderr, "  FAIL: secondary-color gradient\n"); ++g_failed; }
+    else printf("  PASS: positive and negative secondary-color gradients\n");
+    glUseProgram(0);
+    glDeleteProgram(p);
+    glSecondaryColor3f(0, 0, 0);
+}
+
 /* ------------------------------------------------------------------ */
 /* Trivial fragment programs still participate in depth and blending. */
 static void
@@ -4462,6 +4506,7 @@ main(void)
     test_fragment_program(W, H);
     test_glsl_shader(W, H);
     test_glsl_fragment_color_spans(W, H);
+    test_glsl_secondary_color(W, H);
     test_glsl_uniform_array_index(W, H);
     test_glsl_uniform_matrix_vector(W, H);
     test_glsl_shared_uniform_stages(W, H);

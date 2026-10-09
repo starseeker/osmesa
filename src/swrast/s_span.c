@@ -422,9 +422,11 @@ interpolate_specular(SWspan *span)
 	case GL_FLOAT: {
 	    GLfloat(*spec)[4] = span->array->attribs[FRAG_ATTRIB_COL1];
 #if CHAN_BITS <= 16
-	    GLfloat r = CHAN_TO_FLOAT(FixedToChan(span->specRed));
-	    GLfloat g = CHAN_TO_FLOAT(FixedToChan(span->specGreen));
-	    GLfloat b = CHAN_TO_FLOAT(FixedToChan(span->specBlue));
+	    /* Slopes may be negative or fractional channel values. Convert
+	     * fixed point directly; CHAN_TO_FLOAT can index a byte table. */
+	    GLfloat r = FixedToFloat(span->specRed) * (1.0f / CHAN_MAXF);
+	    GLfloat g = FixedToFloat(span->specGreen) * (1.0f / CHAN_MAXF);
+	    GLfloat b = FixedToFloat(span->specBlue) * (1.0f / CHAN_MAXF);
 #else
 	    GLfloat r = span->specRed;
 	    GLfloat g = span->specGreen;
@@ -435,9 +437,9 @@ interpolate_specular(SWspan *span)
 		dr = dg = db = 0.0;
 	    } else {
 #if CHAN_BITS <= 16
-		dr = CHAN_TO_FLOAT(FixedToChan(span->specRedStep));
-		dg = CHAN_TO_FLOAT(FixedToChan(span->specGreenStep));
-		db = CHAN_TO_FLOAT(FixedToChan(span->specBlueStep));
+		dr = FixedToFloat(span->specRedStep) * (1.0f / CHAN_MAXF);
+		dg = FixedToFloat(span->specGreenStep) * (1.0f / CHAN_MAXF);
+		db = FixedToFloat(span->specBlueStep) * (1.0f / CHAN_MAXF);
 #else
 		dr = span->specRedStep;
 		dg = span->specGreenStep;
