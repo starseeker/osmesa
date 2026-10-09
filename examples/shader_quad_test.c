@@ -16,7 +16,7 @@
 
 struct scene {
     const char *name;
-    int reverse, tiny, perspective, scissor, stencil, occluded, depth, mrt, builtins;
+    int reverse, tiny, perspective, scissor, stencil, occluded, depth, mrt, builtins, mixed;
 };
 
 static GLuint
@@ -60,6 +60,11 @@ program(const struct scene *scene, int reference)
             "float x = gl_Color.r * gl_TexCoord[0].x;"
             "float y = gl_SecondaryColor.g * gl_FogFragCoord;"
             "vec4 c = vec4(dFdx(x)*32.0, dFdy(y)*32.0, 0.75, 1.0);";
+    if (!reference && scene->mixed)
+        expression =
+            "float f = uv.x*uv.x + 3.0*uv.x*uv.y + 2.0*uv.y*uv.y;"
+            "vec4 c = vec4((dFdx(f) + dFdx(uv.x))*8.0,"
+            "              (dFdy(f) + dFdy(uv.y))*8.0, 0.75, 1.0);";
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec2 uv;\nvoid main() { %s %s %s }\n",
         expression, scene->mrt ?
@@ -236,6 +241,15 @@ check(const struct scene *scene)
                     expected[1] = 32 * (coordinate(scene, x, (y & ~1) + 1, 1) -
                                        coordinate(scene, x, y & ~1, 1));
                 }
+                if (scene->mixed) {
+                    /* Direct input derivatives use analytic planes while
+                     * computed expressions use spatial finite differences. */
+                    const double q = 1 + .5*(x + .5)/WIDTH + .25*(y + .5)/HEIGHT;
+                    const double u = coordinate(scene, x, y, 0);
+                    const double v = coordinate(scene, x, y, 1);
+                    expected[0] += 8 * (1 - .5*u) / (WIDTH*q);
+                    expected[1] += 8 * (1 - .25*v) / (HEIGHT*q);
+                }
                 if (target) { double tmp = expected[0]; expected[0] = expected[2]; expected[2] = tmp; }
                 for (c = 0; c < 4; ++c)
                     if (abs(pixels[i][c] - (int) (255*expected[c] + .5)) > 2) {
@@ -305,7 +319,8 @@ int main(int argc, char **argv)
         {"single even-row pixel", 0, 2},
         {"perspective", 0, 0, 1}, {"depth output", 0, 0, 1, 0, 0, 0, 1},
         {"multiple outputs", 0, 0, 1, 0, 0, 0, 0, 1},
-        {"built-in inputs", 0, 0, 1, 0, 0, 0, 0, 0, 1}
+        {"built-in inputs", 0, 0, 1, 0, 0, 0, 0, 0, 1},
+        {"mixed derivatives", 0, 0, 1, 0, 0, 0, 0, 0, 0, 1}
     };
     GLubyte framebuffer[WIDTH * HEIGHT * 4];
     OSMesaContext ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);

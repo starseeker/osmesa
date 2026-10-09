@@ -257,6 +257,23 @@ fully occluded CPU ns/pixel from 51.40 to 5.28 in portable C, 33.88 to
 57.19/57.69, 39.87/39.70 and 31.91/33.07 respectively (before/after), so
 the native visible case pays a small overhead for the additional routing.
 
+An experiment routing ordinary arithmetic shaders through these tiles
+preserved framebuffer hashes but increased native normal/face shading
+from 24.11/27.27 to 39.26/41.99 ns/pixel on large triangles. The one-pixel
+grid also regressed from 607.11/601.22 to 647.49/649.90 ns/pixel. That
+routing was not retained. Ordinary shaders have no duplicate helper-row
+work to remove, and the current tile adapter adds per-pixel interpolation
+and staging overhead. They retain the horizontal packet path while a more
+direct interpolation-to-kernel interface is developed.
+
+Spatial quads now load live components through the same attribute groups
+as horizontal packets, transposing each group once in SSE2. Mixed analytic
+and computed derivatives have a separate perspective regression. Five
+alternating runs pinned to one CPU give 52.51/50.47 ns/pixel for SSE2 and
+39.41/39.05 for native execution (before/after); unpinned runs varied more
+than this difference, so this is not a demonstrated substantial speedup.
+The six quad/tile sanitizer tests and Obol's 474 passing tests remain clean.
+
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
 That small wire workload showed no material end-to-end speedup. The PoP
@@ -268,9 +285,11 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching and render-batch uniform preludes are now
   implemented; one-pixel spans still execute arithmetic for four lanes.
-* Extend the paired-row tile path to ordinary arithmetic kernels, and
-  extend computed derivatives to the other primitive adapters. The
-  triangle edge walker still supplies coverage;
+* Prove span-invariant shader inputs and evaluate those spans once. Fuse
+  remaining live-component interpolation with packet loading before
+  moving ordinary arithmetic shaders to tiles. Extend computed derivatives
+  to the other primitive adapters. The triangle edge walker still supplies
+  coverage;
   evaluate direct tile edge tests separately against its coverage rules.
 * Extend packet execution to texture sampling and structured loops before
   treating the native path as a general GLSL backend. Keep unsupported

@@ -1089,6 +1089,50 @@ _mesa_fast_fragment_quad_inputs(const struct gl_program_fast *program)
     return k->inputs | FRAG_BIT_WPOS;
 }
 
+#if MESA_FAST_PROGRAM_SIMD
+/* Compact quad inputs can use the same attribute grouping as horizontal
+ * packets. Transpose each group once instead of gathering each component
+ * separately, including the analytic derivative leaves of mixed kernels. */
+static void
+fast_kernel_quad_inputs(const struct gl_program_fast *program,
+                        const GLfloat inputs[FRAG_ATTRIB_MAX][4][4])
+{
+    const struct mesa_kernel *k = program->kernel;
+    const struct gl_program_machine *machine = program->machine;
+    __m128 inverseQ = _mm_setzero_ps();
+    GLuint group, c;
+    if (k->derivatives)
+        inverseQ = _mm_div_ps(_mm_set1_ps(1.0f),
+            _mm_set_ps(inputs[FRAG_ATTRIB_WPOS][3][3],
+                       inputs[FRAG_ATTRIB_WPOS][2][3],
+                       inputs[FRAG_ATTRIB_WPOS][1][3],
+                       inputs[FRAG_ATTRIB_WPOS][0][3]));
+    for (group = 0; group < k->input_group_count; ++group) {
+        const struct mesa_kernel_input *input = k->input_groups + group;
+        const GLfloat (*src)[4] = inputs[input->attribute];
+        __m128 v[4];
+        v[0] = _mm_loadu_ps(src[0]);
+        v[1] = _mm_loadu_ps(src[1]);
+        v[2] = _mm_loadu_ps(src[2]);
+        v[3] = _mm_loadu_ps(src[3]);
+        _MM_TRANSPOSE4_PS(v[0], v[1], v[2], v[3]);
+        for (c = 0; c < 4; ++c) {
+            if (input->value[c] == MESA_KERNEL_NONE) continue;
+            if (input->op != MESA_K_INPUT) {
+                const GLfloat (*derivative)[4] = input->op == MESA_K_DDX ?
+                    (const GLfloat (*)[4]) machine->DerivX :
+                    (const GLfloat (*)[4]) machine->DerivY;
+                v[c] = _mm_mul_ps(_mm_sub_ps(
+                    _mm_set1_ps(derivative[input->attribute][c]),
+                    _mm_mul_ps(v[c], _mm_set1_ps(derivative[FRAG_ATTRIB_WPOS][3]))),
+                    inverseQ);
+            }
+            _mm_storeu_ps(program->kernelValues[input->value[c]], v[c]);
+        }
+    }
+}
+#endif
+
 GLboolean
 _mesa_execute_fast_fragment_quad(const struct gl_program_fast *program,
     const GLfloat inputs[FRAG_ATTRIB_MAX][4][4],
@@ -1097,20 +1141,27 @@ _mesa_execute_fast_fragment_quad(const struct gl_program_fast *program,
     const struct mesa_kernel *k = program ? program->kernel : NULL;
     GLuint step, lane;
     if (!_mesa_fast_fragment_quad_inputs(program)) return GL_FALSE;
-    for (step = 0; step < k->input_count; ++step) {
-        GLuint i = k->schedule[k->uniform_count + step];
-        const struct mesa_kernel_node *n = k->nodes + i;
-        for (lane = 0; lane < 4; ++lane) {
-            GLfloat value = inputs[n->index][lane][n->component];
-            if (n->op == MESA_K_DDX || n->op == MESA_K_DDY) {
-                const GLfloat (*derivative)[4] = n->op == MESA_K_DDX ?
-                    (const GLfloat (*)[4]) program->machine->DerivX :
-                    (const GLfloat (*)[4]) program->machine->DerivY;
-                value = (derivative[n->index][n->component] - value *
-                    derivative[FRAG_ATTRIB_WPOS][3]) *
-                    (1.0f / inputs[FRAG_ATTRIB_WPOS][lane][3]);
+#if MESA_FAST_PROGRAM_SIMD
+    if (k->simd) {
+        fast_kernel_quad_inputs(program, inputs);
+    } else
+#endif
+    {
+        for (step = 0; step < k->input_count; ++step) {
+            GLuint i = k->schedule[k->uniform_count + step];
+            const struct mesa_kernel_node *n = k->nodes + i;
+            for (lane = 0; lane < 4; ++lane) {
+                GLfloat value = inputs[n->index][lane][n->component];
+                if (n->op == MESA_K_DDX || n->op == MESA_K_DDY) {
+                    const GLfloat (*derivative)[4] = n->op == MESA_K_DDX ?
+                        (const GLfloat (*)[4]) program->machine->DerivX :
+                        (const GLfloat (*)[4]) program->machine->DerivY;
+                    value = (derivative[n->index][n->component] - value *
+                        derivative[FRAG_ATTRIB_WPOS][3]) *
+                        (1.0f / inputs[FRAG_ATTRIB_WPOS][lane][3]);
+                }
+                program->kernelValues[i][lane] = value;
             }
-            program->kernelValues[i][lane] = value;
         }
     }
     _mesa_kernel_execute(k, program->kernelValues);
