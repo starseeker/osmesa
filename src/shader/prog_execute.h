@@ -154,6 +154,13 @@ _mesa_execute_texture_fragment_span(const struct gl_program_fast *program,
     const struct gl_fragment_span_inputs *span, const GLubyte *mask,
     GLuint count, GLfloat (*colors)[4]);
 
+/* Stage several independent arithmetic/texture packets together, using
+ * adapter-owned bounded scratch and the same span interpolation contract. */
+extern GLboolean
+_mesa_execute_texture_fragment_blocks(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4]);
+
 /* Spatial quads include uncovered helper invocations. Lane coordinates
  * are (0,0), (1,0), (0,1), (1,1); the caller alone applies coverage when
  * storing outputs. A zero input mask means no quad adapter is needed. */

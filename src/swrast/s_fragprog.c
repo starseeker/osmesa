@@ -544,6 +544,8 @@ _swrast_shade_kernel_span(GLcontext *ctx, SWspan *span)
                      ctx->FragmentProgram._Current, span, 0);
         if (!_mesa_execute_texture_fragment_span(program, &planes,
                 span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]) &&
+            !_mesa_execute_texture_fragment_blocks(program, &planes,
+                span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]) &&
             !_mesa_execute_interpolated_fragment_span(program, &planes,
                 span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]))
             return GL_FALSE;

@@ -101,6 +101,13 @@ scratch and storing sampled float colors directly. Coordinate inputs and
 uniform expressions are supported; varying coordinate arithmetic retains
 the packet schedule. OSMESA_DISABLE_TEXTURE_SPAN=1 restores that schedule
 for comparison. OSMESA_DISABLE_TEXTURE_BATCH=1 disables both batch sizes.
+Color-only shaders with arithmetic and texture stages can queue up to eight
+four-lane packets, sampling each texture stage across the queued packets.
+The C/SSE2 or DynASM arithmetic executors still process four lanes at once.
+Additional block scratch is capped at 64 KiB per adapter, with smaller
+blocks for larger kernels. OSMESA_DISABLE_TEXTURE_BLOCKS=1 restores
+packet-by-packet execution; spatial-quad derivatives and unsupported span
+inputs retain their established paths.
 When minification and magnification use the same filter, the chosen sampler
 ignores LOD. Shader callbacks omit derivative-based LOD, clamping and run
 partitioning in that case. OSMESA_FORCE_TEXTURE_LOD=1 restores that work
@@ -1109,6 +1116,95 @@ as C99. Obol passes 474 tests with six existing skips per backend. Four
 CAD/SG images match across backends and the preceding stage, and all 1,007
 exported library symbols remain unchanged.
 
+Batch arithmetic and texture stages across packets, 2026-10-09
+
+The texture scheduler can now execute each arithmetic range for several
+independent packets, gather active samples for the next texture stage,
+sample them together, and resume arithmetic. Existing C, SSE2 and DynASM
+entries retain their four-lane layout and register/spill rules. Uniform
+expressions execute once per draw; their results are copied to private
+packet slots. Fixed interpolants and facing are refreshed for every span.
+
+The adapter queues at most eight packets, with a 64 KiB scratch cap that
+reduces the block size for larger kernels. Allocation failure, insufficient
+capacity and spans of four pixels or fewer retain the previous path.
+Complete color outputs with the existing direct-input contracts are
+eligible; depth/MRT outputs and spatial derivatives keep their adapters.
+Pure texture-result shaders retain the preceding direct sampler path.
+OSMESA_DISABLE_TEXTURE_BLOCKS=1 restores packet scheduling. Disabling
+texture batching or direct spans also prevents block execution.
+
+Coverage and shader predicates jointly select samples. Partially active
+blocks compact coordinates and expand results backwards in place, leaving
+inactive results zero and storing only live channels. Fully covered blocks
+skip compaction. Projection, bias and current sampler uniforms remain in
+the invocation adapter; no cached kernel captures texture state. Sampling
+callbacks may modify their temporary coordinates without overwriting shader
+inputs. Framebuffer order, float colors and subsequent tests are unchanged.
+
+The single-packet and block adapters instantiate one interpolation body,
+preserving repeated additions, signed-zero invariance and analytic
+derivative operation order. Each compiled adapter has only its own queue
+and storage logic. Shared texture transposes preserve the existing scalar
+and SSE2 paths around the new stage schedule.
+
+Direct scheduler tests compare every scratch vector and callback coordinate
+against packet execution, including guards and unused packet slots. Seven
+program/backend variants, eight packet counts and eighteen coverage
+patterns give 1,008 comparisons, covering branches, dependent lookups,
+partial outputs, empty/full masks and native spills. Existing packet-layout
+tests remain. The public fixture now has 37 GLSL cases, adding uniform-only
+texture arithmetic, fixed interpolants and front/back facing. Three
+--blocks CTests compare float and byte readbacks bitwise, together with
+depth, stencil and occlusion results, against the disabled block path.
+
+Six balanced repetitions pinned to CPU 2 compare the saved 2fec95f library
+with the final build's blocks disabled and enabled, covering all six
+backend orders. Native requests render 1024x768 for 36 timed frames after
+three warm-ups on grid 1 and 18 frames after two warm-ups on grid 32.
+Median costs are ns/pixel; per-mode hashes match across every setting:
+
+Workload / grid                          Parent   Disabled    Enabled
+------------------------------------- -------- ---------- ----------
+GLSL linear lookup / 1                   22.56      22.51      22.52
+GLSL two lookups plus arithmetic / 1     50.52      50.99      44.28
+Classic texture control / 1              17.02      16.96      16.93
+GLSL varying normal lighting / 1         14.54      14.46      14.71
+GLSL linear lookup / 32                  30.81      30.70      30.87
+GLSL two lookups plus arithmetic / 32    61.24      61.66      61.20
+Classic texture control / 32             19.91      19.75      19.77
+GLSL varying normal lighting / 32        26.01      26.08      25.77
+
+Large-triangle texture arithmetic takes 12% less time than the parent and
+13% less than the disabled path, with 19% fewer process instructions. On
+grid 32, instructions fall by 4%, but elapsed time is essentially unchanged.
+The single-lookup and classic controls change little. Varying-normal
+lighting has 0.4-0.5% more instructions and mixed timing changes of about 1%.
+Keeping the single-packet adapter's original scratch-access expressions
+reduced the instruction overhead seen with an extra local pointer.
+
+A separate three-repetition C/SSE2 comparison, using twelve timed frames
+on grid 1 and six on grid 32, lowers texture-arithmetic time from 61.55 to
+56.69 ns/pixel on large triangles. Grid 32 rises from 73.46 to 74.74 despite
+fewer instructions. Block scheduling therefore helps long spans locally;
+short-span occupancy and working-set costs still need tuning. The classic
+mode has a different framebuffer from GLSL and is only a throughput
+control. Neither these synthetic results nor Obol's compatibility checks
+establish a general application speedup or parity with classic.
+
+A separate 72-frame profile of the native large-triangle arithmetic case
+spends about 62% of sampled cycles in the sampler, 9% in the block scheduler,
+6% in interpolation and 5% in the sampler callback. Sampling across pixels
+and reducing short-block overhead remain concrete optimization targets.
+
+All 61 JIT and 46 non-JIT CTests pass. Sanitizer coverage includes 27 focused
+ASan/UBSan fixtures, including lifecycle checks; the final interpolation
+pointer refinement is rechecked in nine affected fixtures. Standalone
+kernel tests pass with Clang and with GCC's intrinsic path compiled out.
+Clang compiles both invocation-adapter variants as C99. Obol passes 474 tests
+with six existing skips per backend, and four CAD/SG images match both the
+other backends and the preceding stage. All 1,007 exported symbols are unchanged.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
@@ -1119,9 +1215,9 @@ The next stages should address the costs the measurements leave exposed:
   arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
-* Extend bounded sampler batches beyond the implemented pure texture-result
-  path to arithmetic/texture stages. Optimize sampler loops across pixels
-  and implicit LOD for computed inputs.
+* Optimize sampler loops across pixels and implicit LOD for computed inputs.
+  Extend bounded arithmetic/texture batches to further input contracts and
+  spatial quads after validating helper-lane and derivative behavior.
   Structured loops still need a bounded packet control-flow model. Keep
   unsupported programs on the existing VM and validate each extension.
 * Add wider ISA variants and tile workers after the packet/raster contract

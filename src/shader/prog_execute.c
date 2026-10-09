@@ -516,6 +516,8 @@ struct gl_program_fast {
     GLfloat (*kernelValues)[4];
     GLboolean kernelFragmentBatch;
     GLboolean kernelTextureSpan;
+    GLfloat (*kernelBlockValues)[4];
+    GLuint kernelBlockPackets;
     GLcontext *ctx;
 };
 
@@ -865,6 +867,24 @@ compile_kernel:
                 disable = getenv("OSMESA_DISABLE_TEXTURE_SPAN");
                 fast->kernelTextureSpan =
                     !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_TEXTURE_BLOCKS");
+                if (fast->kernelFragmentBatch && fast->kernel->texture_count &&
+                    !fast->kernel->texture_color && !fast->kernel->quad &&
+                    fast->kernel->output_count == 1 &&
+                    fast->kernel->output_attributes[0] == FRAG_RESULT_COLR &&
+                    !(disable && disable[0] && disable[0] != '0')) {
+                    const size_t bytes = fast->kernel->count * sizeof(*fast->kernelValues);
+                    GLuint c, packets = MIN2(MESA_KERNEL_BATCH_PACKETS, 65536 / bytes);
+                    /* Cap each adapter at 64 KiB, reducing packet count for
+                     * large programs. Allocation failure keeps the old path. */
+                    for (c = 0; c < 4; ++c)
+                        if (fast->kernel->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
+                            packets = 0;
+                    if (packets > 1) {
+                        fast->kernelBlockValues = (GLfloat (*)[4]) calloc(packets, bytes);
+                        if (fast->kernelBlockValues) fast->kernelBlockPackets = packets;
+                    }
+                }
             }
         }
     }
@@ -890,16 +910,28 @@ _mesa_destroy_fast_program(struct gl_program_fast *program)
     free(program->instructions);
     _mesa_kernel_cache_release(program->kernelCache);
     free(program->kernelValues);
+    free(program->kernelBlockValues);
     free(program);
 }
 
 void
 _mesa_prepare_fast_program(const struct gl_program_fast *program)
 {
-    if (program && program->kernel)
+    if (program && program->kernel) {
+        const struct mesa_kernel *k = program->kernel;
+        GLuint packet, step;
         _mesa_kernel_prepare(program->kernel, program->machine->CurProgram,
             (const GLfloat (*)[4]) program->machine->EnvParams,
             program->kernelValues);
+        /* Uniform expressions execute once per draw, not once per packet.
+         * Copy only those leaves; varying scratch is filled by the adapter. */
+        for (packet = 0; packet < program->kernelBlockPackets; ++packet)
+            for (step = 0; step < k->uniform_count; ++step) {
+                const GLuint value = k->schedule[step];
+                memcpy(program->kernelBlockValues[packet * k->count + value],
+                       program->kernelValues[value], sizeof(program->kernelValues[0]));
+            }
+    }
 }
 
 GLboolean
@@ -1140,6 +1172,78 @@ fast_span_four(GLfloat *current, GLfloat step, GLuint lanes, GLfloat value[4])
 static INLINE void
 fast_kernel_execute_fragment(const struct gl_program_fast *program, GLuint mask);
 
+static void
+fast_kernel_sample(void *data, GLuint pc, GLuint mask,
+                   const GLfloat coords[4][4], GLfloat colors[4][4]);
+
+static void
+fast_kernel_sample_block(void *data, GLuint pc, GLuint count,
+                        GLfloat coords[][4], GLfloat colors[][4])
+{
+    const struct gl_program_fast *program = (const struct gl_program_fast *) data;
+    const struct gl_program_machine *machine = program->machine;
+    const struct prog_instruction *inst = machine->CurProgram->Instructions + pc;
+    const GLfloat *dx = NULL, *dy = NULL;
+    GLfloat bias[MAX_PROGRAM_TEXTURE_BATCH] = {0};
+    GLuint i;
+    ASSERT(count > 0 && count <= MAX_PROGRAM_TEXTURE_BATCH);
+    if (inst->Opcode == OPCODE_TXP) {
+        for (i = 0; i < count; ++i)
+            if (coords[i][3] != 0.0f) {
+                coords[i][0] /= coords[i][3];
+                coords[i][1] /= coords[i][3];
+                coords[i][2] /= coords[i][3];
+            }
+    } else if (inst->Opcode == OPCODE_TXB) {
+        const struct gl_texture_unit *unit = program->ctx->Texture.Unit + inst->TexSrcUnit;
+        for (i = 0; i < count; ++i) {
+            bias[i] = unit->LodBias + coords[i][3];
+            if (unit->_Current) bias[i] += unit->_Current->LodBias;
+        }
+    }
+    if (machine->NumDeriv > 0 && inst->SrcReg[0].File == PROGRAM_INPUT &&
+        inst->SrcReg[0].Index == FRAG_ATTRIB_TEX0 + (GLint) inst->TexSrcUnit) {
+        dx = machine->DerivX[inst->SrcReg[0].Index];
+        dy = machine->DerivY[inst->SrcReg[0].Index];
+    }
+    if (count > 1 && count <= 4 && machine->FetchTexels)
+        machine->FetchTexels(program->ctx, inst->TexSrcUnit, count,
+            (const GLfloat (*)[4]) coords, bias, dx, dy, colors);
+    else
+        machine->FetchTextureSpan(program->ctx, inst->TexSrcUnit, count,
+            (const GLfloat (*)[4]) coords, bias, dx, dy, colors);
+}
+
+static void
+fast_kernel_flush_blocks(const struct gl_program_fast *program, GLuint packets,
+    const GLuint masks[], const GLuint columns[], GLfloat (*colors)[4])
+{
+    const struct mesa_kernel *k = program->kernel;
+    struct gl_program_fast packetProgram = *program;
+    GLuint packet, lane;
+    if (!packets) return;
+    if (packets == 1)
+        _mesa_kernel_execute_textured(k, program->kernelBlockValues, masks[0],
+                                     fast_kernel_sample, (void *) program);
+    else
+        _mesa_kernel_execute_texture_batch(k, program->kernelBlockValues,
+            packets, masks, fast_kernel_sample_block, (void *) program);
+    for (packet = 0; packet < packets; ++packet) {
+        packetProgram.kernelValues = program->kernelBlockValues + packet * k->count;
+        if (masks[packet] == 15)
+            fast_kernel_store_packet(&packetProgram, k->output[FRAG_RESULT_COLR],
+                (GLubyte *) (colors + columns[packet]), sizeof(colors[0]));
+        else {
+            GLfloat result[4][4];
+            fast_kernel_store_packet(&packetProgram, k->output[FRAG_RESULT_COLR],
+                                    (GLubyte *) result, sizeof(result[0]));
+            for (lane = 0; lane < 4; ++lane)
+                if (masks[packet] & (1u << lane))
+                    COPY_4V(colors[columns[packet] + lane], result[lane]);
+        }
+    }
+}
+
 /* A proven texture-result kernel can feed the sampler directly, without
  * round trips through component scratch and the four-lane scheduler. Keep
  * temporary storage bounded independently of the framebuffer width. */
@@ -1280,162 +1384,14 @@ _mesa_execute_texture_fragment_span(const struct gl_program_fast *program,
     return GL_TRUE;
 }
 
-GLboolean
-_mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
-    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
-    GLuint count, GLfloat (*colors)[4])
-{
-    const struct mesa_kernel *k = program ? program->kernel : NULL;
-    struct fast_span_interpolant inputs[FRAG_ATTRIB_MAX * 4];
-    GLuint binding[FRAG_ATTRIB_MAX][4];
-    GLuint inputCount = 0, group, c, base, lane;
-    GLfloat q, dq, reciprocal[4] = {0.0f};
-    GLboolean fixedQ, firstPacket = GL_TRUE;
-    if (!k || !program->kernelFragmentBatch || k->quad || k->output_count != 1 ||
-        k->output_attributes[0] != FRAG_RESULT_COLR ||
-        (k->inputs & ~span->available))
-        return GL_FALSE;
-    for (c = 0; c < 4; ++c)
-        if (k->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
-            return GL_FALSE;
+#define SPAN_EXECUTE_FUNCTION _mesa_execute_interpolated_fragment_span
+#define SPAN_EXECUTE_BLOCKS 0
+#include "prog_execute_span.h"
 
-    q = span->start[FRAG_ATTRIB_WPOS][3];
-    dq = span->stepX[FRAG_ATTRIB_WPOS][3];
-    fixedQ = q != 0.0f && fast_span_fixed(q, dq);
-    if (fixedQ) {
-        const GLfloat inverse = 1.0f / q;
-        fixedQ = !IS_INF_OR_NAN(inverse);
-        for (lane = 0; lane < 4; ++lane) reciprocal[lane] = inverse;
-    }
-    /* Validate and bind every leaf before writing colors. The small plan
-     * is bounded by the attribute/component count, not framebuffer width.
-     * One numerator can feed its value and both analytic derivatives. */
-    memset(binding, 0xff, sizeof(binding));
-    for (group = 0; group < k->input_group_count; ++group) {
-        const struct mesa_kernel_input *input = k->input_groups + group;
-        const GLuint attr = input->attribute;
-        const GLuint kind = input->op - MESA_K_INPUT;
-        if (attr >= FRAG_ATTRIB_MAX || kind > 2) return GL_FALSE;
-        for (c = 0; c < 4; ++c) {
-            GLuint slot;
-            if (input->value[c] == MESA_KERNEL_NONE) continue;
-            if (attr == FRAG_ATTRIB_FOGC && c == 1 && !kind) {
-                for (lane = 0; lane < 4; ++lane)
-                    program->kernelValues[input->value[c]][lane] = span->facing;
-                continue;
-            }
-            if (attr < FRAG_ATTRIB_TEX0) return GL_FALSE;
-            slot = binding[attr][c];
-            if (slot == MESA_KERNEL_NONE) {
-                slot = inputCount++;
-                binding[attr][c] = slot;
-                inputs[slot].current = span->start[attr][c];
-                inputs[slot].step = span->stepX[attr][c];
-                inputs[slot].dy = span->stepY[attr][c];
-                inputs[slot].fixed = fixedQ &&
-                    fast_span_fixed(inputs[slot].current, inputs[slot].step);
-                memset(inputs[slot].value, 0xff, sizeof(inputs[slot].value));
-            }
-            inputs[slot].value[kind] = input->value[c];
-        }
-    }
-    for (base = 0; base < count; base += 4) {
-        const GLuint lanes = MIN2(4, count - base);
-        GLuint bits = 0, input;
-        GLfloat w[4];
-#if MESA_FAST_PROGRAM_SIMD
-        __m128 inverseQ = _mm_setzero_ps();
-#endif
-        for (lane = 0; lane < lanes; ++lane)
-            if (mask[base + lane]) bits |= 1u << lane;
-        if (!bits) {
-            /* Rejected fragments still advance the exact interpolation
-             * sequence, but require no divides or shader invocations. */
-            if (!fixedQ)
-                for (lane = 0; lane < lanes; ++lane) q += dq;
-            for (input = 0; input < inputCount; ++input)
-                if (!inputs[input].fixed)
-                    for (lane = 0; lane < lanes; ++lane)
-                        inputs[input].current += inputs[input].step;
-            continue;
-        }
-        if (inputCount) {
-            if (!fixedQ) fast_span_four(&q, dq, lanes, w);
-#if MESA_FAST_PROGRAM_SIMD
-            if (k->simd)
-                inverseQ = fixedQ ? _mm_set1_ps(reciprocal[0]) :
-                    _mm_div_ps(_mm_set1_ps(1.0f), _mm_loadu_ps(w));
-            else
-#endif
-            if (!fixedQ)
-                for (lane = 0; lane < 4; ++lane) reciprocal[lane] = 1.0f / w[lane];
-        }
-        for (input = 0; input < inputCount; ++input) {
-            struct fast_span_interpolant *src = inputs + input;
-            GLfloat raw[4];
-            fast_span_four(&src->current, src->step, lanes, raw);
-#if MESA_FAST_PROGRAM_SIMD
-            if (k->simd) {
-                const __m128 value = _mm_mul_ps(_mm_loadu_ps(raw), inverseQ);
-                if (src->value[0] != MESA_KERNEL_NONE)
-                    _mm_storeu_ps(program->kernelValues[src->value[0]], value);
-                if (src->value[1] != MESA_KERNEL_NONE)
-                    _mm_storeu_ps(program->kernelValues[src->value[1]],
-                        _mm_mul_ps(_mm_sub_ps(_mm_set1_ps(src->step),
-                            _mm_mul_ps(value, _mm_set1_ps(dq))), inverseQ));
-                if (src->value[2] != MESA_KERNEL_NONE)
-                    _mm_storeu_ps(program->kernelValues[src->value[2]],
-                        _mm_mul_ps(_mm_sub_ps(_mm_set1_ps(src->dy),
-                            _mm_mul_ps(value, _mm_set1_ps(
-                                span->stepY[FRAG_ATTRIB_WPOS][3]))), inverseQ));
-            } else
-#endif
-            {
-                for (lane = 0; lane < 4; ++lane) {
-                    const GLfloat value = raw[lane] * reciprocal[lane];
-                    if (src->value[0] != MESA_KERNEL_NONE)
-                        program->kernelValues[src->value[0]][lane] = value;
-                    if (src->value[1] != MESA_KERNEL_NONE) {
-                        volatile GLfloat product = value * dq;
-                        volatile GLfloat difference = src->step - product;
-                        program->kernelValues[src->value[1]][lane] =
-                            difference * reciprocal[lane];
-                    }
-                    if (src->value[2] != MESA_KERNEL_NONE) {
-                        volatile GLfloat product =
-                            value * span->stepY[FRAG_ATTRIB_WPOS][3];
-                        volatile GLfloat difference = src->dy - product;
-                        program->kernelValues[src->value[2]][lane] =
-                            difference * reciprocal[lane];
-                    }
-                }
-            }
-        }
-        if (firstPacket) {
-            GLuint varying = 0;
-            /* Keep exact invariant leaves in scratch after their first
-             * evaluation. The kernel never overwrites its input nodes. */
-            for (input = 0; input < inputCount; ++input)
-                if (!inputs[input].fixed) inputs[varying++] = inputs[input];
-            inputCount = varying;
-            firstPacket = GL_FALSE;
-        }
-        /* Texture stages share the same interpolated leaves. Pass actual
-         * coverage so rejected fragments and padded tails never sample. */
-        fast_kernel_execute_fragment(program, bits);
-        if (bits == 15) {
-            fast_kernel_store_packet(program, k->output[FRAG_RESULT_COLR],
-                (GLubyte *) (colors + base), sizeof(colors[0]));
-        } else {
-            GLfloat result[4][4];
-            fast_kernel_store_packet(program, k->output[FRAG_RESULT_COLR],
-                (GLubyte *) result, sizeof(result[0]));
-            for (lane = 0; lane < lanes; ++lane)
-                if (bits & (1u << lane)) COPY_4V(colors[base + lane], result[lane]);
-        }
-    }
-    return GL_TRUE;
-}
+#define SPAN_EXECUTE_FUNCTION _mesa_execute_texture_fragment_blocks
+#define SPAN_EXECUTE_BLOCKS 1
+#include "prog_execute_span.h"
+
 
 static void
 fast_kernel_sample_packet(const struct gl_program_fast *program,

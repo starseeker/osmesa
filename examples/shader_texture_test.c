@@ -15,7 +15,7 @@
 #define WIDTH 67
 #define HEIGHT 43
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 34
+#define CASES 37
 #define ARB_CASES 3
 #define DRAWS 7
 
@@ -124,7 +124,12 @@ program(int test)
         "vec4 c = texture2D(tex0, v.xx);",
         "vec4 c = texture2D(tex0, uv.xy*0.75+vec2(0.1));",
         "vec4 c = texture2D(tex0, v.xy, v.w);",
-        "vec4 c = texture2DProj(tex0, vec4(v.xy, v.z, uv.w));"
+        "vec4 c = texture2DProj(tex0, vec4(v.xy, v.z, uv.w));",
+        /* Block slots share uniforms, fixed interpolants and facing only
+         * within the current draw/span; later invocations refresh them. */
+        "vec4 c = texture2D(tex0, uv.xy)*0.75 + uv.zzzz;",
+        "vec4 c = texture2DProj(tex0, v)*vec4(v.zzz, 0.75);",
+        "vec4 c = texture2D(tex0, v.xy)*(gl_FrontFacing ? 0.75 : 0.5);"
     };
     char fragment[2000];
     GLuint vs, fs, p;
@@ -287,7 +292,7 @@ render(GLuint p, const GLuint objects[2], GLenum target, int shadow,
         glUniform1f(glGetUniformLocation(p, "bias"), draw == 3 ? -1.0f : 1.25f);
         glUniform1f(glGetUniformLocation(p, "zero"), 0);
         glUniform4f(glGetUniformLocation(p, "uv"), .13f+.11f*draw, .83f-.07f*draw,
-                    0, (GLfloat) (draw % 3 - 1));
+                    .05f*(draw % 3), (GLfloat) (draw % 3 - 1));
         glUniform1i(glGetUniformLocation(p, "loops"), 3);
     }
     for (i = 0; i < 2; ++i) {
@@ -436,12 +441,13 @@ int main(int argc, char **argv)
     int scalar = argc == 2 && !strcmp(argv[1], "--scalar");
     int direct = argc == 2 && !strcmp(argv[1], "--direct");
     int span = argc == 2 && !strcmp(argv[1], "--span");
+    int blocks = argc == 2 && !strcmp(argv[1], "--blocks");
     int sampler = argc == 2 && !strcmp(argv[1], "--sampler");
     int filter = argc == 2 && !strcmp(argv[1], "--filter");
     int repeat = argc == 2 && !strcmp(argv[1], "--repeat");
     int lod = argc == 2 && !strcmp(argv[1], "--lod");
-    if (argc != 1 && !scalar && !direct && !span && !sampler && !filter && !lod && !repeat) {
-        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--sampler|--filter|--lod|--repeat]\n", argv[0]);
+    if (argc != 1 && !scalar && !direct && !span && !blocks && !sampler && !filter && !lod && !repeat) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--blocks|--sampler|--filter|--lod|--repeat]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -458,17 +464,19 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            if (!sampler && !filter && !lod && !repeat) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct || span ? "1" : "0");
+            if (!sampler && !filter && !lod && !repeat) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks ? "1" : "0");
             if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
             if (span) _putenv_s("OSMESA_DISABLE_TEXTURE_SPAN", enabled ? "0" : "1");
+            if (blocks) _putenv_s("OSMESA_DISABLE_TEXTURE_BLOCKS", enabled ? "0" : "1");
             if (sampler) _putenv_s("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1");
             if (filter) _putenv_s("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1");
             if (repeat) _putenv_s("OSMESA_DISABLE_REPEAT_SAMPLER", enabled ? "0" : "1");
             if (lod) _putenv_s("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1");
 #else
-            if (!sampler && !filter && !lod && !repeat) setenv("OSMESA_SHADER_KERNEL", enabled || direct || span ? "1" : "0", 1);
+            if (!sampler && !filter && !lod && !repeat) setenv("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks ? "1" : "0", 1);
             if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
             if (span) setenv("OSMESA_DISABLE_TEXTURE_SPAN", enabled ? "0" : "1", 1);
+            if (blocks) setenv("OSMESA_DISABLE_TEXTURE_BLOCKS", enabled ? "0" : "1", 1);
             if (sampler) setenv("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1", 1);
             if (filter) setenv("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1", 1);
             if (repeat) setenv("OSMESA_DISABLE_REPEAT_SAMPLER", enabled ? "0" : "1", 1);
@@ -493,7 +501,7 @@ int main(int argc, char **argv)
                     if (!enabled) continue;
                     for (i = 0; i < PIXELS; ++i) {
                         for (c = 0; c < 4; ++c)
-                            if (span ? memcmp(&r->rgba[i][c], &actual->rgba[i][c], sizeof(GLfloat)) != 0 :
+                            if (span || blocks ? memcmp(&r->rgba[i][c], &actual->rgba[i][c], sizeof(GLfloat)) != 0 :
                                 !(fabsf(r->rgba[i][c]-actual->rgba[i][c]) <= (floating ? 2e-6f : 0.0f))) {
                                 if (colors < 4)
                                     fprintf(stderr, "pixel (%u,%u) channel %u: %g/%g\n",
