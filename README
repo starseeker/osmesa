@@ -1891,6 +1891,91 @@ edited: the generated interpreter changes size again. Those build effects
 remain a separate investigation, not a claimed VM optimization here.
 All compared image hashes match.
 
+Legacy VM instruction cursor
+
+The scalar decoded VM now walks its immutable instruction array with a
+local cursor and cached end pointer. This removes repeated program-count
+loads and indexed instruction addressing from dispatch. The cursor moves
+before each operation; branches assign a validated instruction address,
+and CAL/RET keep return indices in the existing guarded call stack. A
+branch to instruction zero never forms a pointer before the array.
+Kernel and complete-VM fallback selection remain unchanged.
+
+A public GLSL fixture compares 150 combinations of seeds, loop counts
+and break positions against independent C expressions. Nested calls,
+early returns, empty loops and repeated uniform changes exercise both
+vertex and fragment stages. Runtime inspection confirms that both stages
+reach the decoded VM with CAL, RET and loop instructions. All five
+executor configurations pass, along with all 99 JIT and 75 non-JIT CTests.
+Seven GLSL/lifecycle ASan/UBSan checks and Clang C99 syntax checks pass.
+Obol passes 474 tests with six skips
+on each of the fast VM, SSE2, native and portable-C backends. Four CAD/SG
+images match across backends and against 8a1cc35. All 1,007 dynamic
+exports are unchanged.
+
+A six-repetition alternating comparison uses the saved 8a1cc35 library
+and the fast VM on CPU 2 of the i7-8700K, GCC 13.3.0 at -O3. Grid 1
+uses three warmups and 24 measured frames, grids 32/128 two/twelve, and
+grid 512 two/four. Builds, correctness checks and debugger inspection
+run separately. Median varying-normal lighting times, in ns/pixel:
+
+Grid                                    Parent     Cursor
+------------------------------------- ---------- ----------
+   1                                        64.30      73.80
+  32                                        75.71      75.84
+ 128                                       114.58     112.61
+ 512                                       301.12     294.58
+
+Grid-512 lighting is 2.2% faster with 2.9% fewer process instructions;
+grid 128 is 1.7% faster with 1.0% fewer instructions. Grid-32 time is
+essentially unchanged, with 0.4% fewer instructions. Texture and classic
+controls vary by about 1% or less. All per-mode/grid hashes match.
+
+Grid-1 lighting regresses 14.8% in this sample, with substantial timing
+variation: parent runs span 60.72-112.78 ns/pixel and cursor runs span
+60.74-119.84. Its instruction count changes by less than 0.02%. These
+measurements alone do not establish a large-triangle improvement.
+A separate six-repetition grid-1 repeat, alternating both library and
+workload order, gives 61.43/61.46 ns/pixel for parent/cursor lighting and
+16.91/16.91 for classic texture. The earlier regression does not reproduce;
+the repeat supports essentially unchanged large-triangle performance.
+
+Three-run controls with portable C, SSE2 and native-requested kernels
+use grids 32/512. Native shader times change by less than 0.4%. SSE2
+changes range from 1.1% slower to 1.3% faster; portable C ranges from
+0.6% faster to 2.0% slower. Instruction changes stay below 0.1%, and
+classic controls vary by up to 1.5%. All compared hashes match. These
+small, mixed changes do not establish improvements to those executors.
+
+Classic comparison with identical color output
+
+A separate three-repetition comparison uses fragment_bench --mode unlit
+and --mode pass, with OSMESA_SHADER_KERNEL=1 and OSMESA_KERNEL_JIT=1.
+Both draw the same constant color, and all framebuffer hashes match.
+The same CPU, resolution and per-grid warmup/frame counts apply. Shader
+compilation is outside the measured draw time. Median ns/pixel:
+
+Grid / triangle count                  Classic       GLSL
+------------------------------------- ---------- ----------
+   1 / 2                                    2.36       0.91
+  32 / 2,048                                4.11       6.33
+ 512 / 524,288                             86.46     127.81
+
+GLSL wins on large constant-input spans that avoid repeated shading,
+but its advantage reverses with smaller triangles. The fixture includes
+vertex processing, triangle setup and span handling; this result points
+to overhead beyond shader arithmetic. It is not a general GLSL rate.
+Varying-normal GLSL lighting does per-fragment normalization and lighting,
+whereas classic lighting evaluates vertices and interpolates colors.
+Their throughput is not an equivalent-work comparison. The separate
+texture control also produces a different image.
+
+GLSL can specialize away unused work, but classic already uses compiled
+C fast paths for common operations. Universal outperformance is not a
+realistic requirement, especially for tiny draws or bandwidth-limited
+operations. Equivalent-work parity and measured wins from specialization
+are useful goals; setup, copying and short-span costs remain improvable.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce vertex copying and triangle setup further. Linked pairs now omit

@@ -2030,7 +2030,7 @@ GLboolean
 _mesa_execute_fast_program(const struct gl_program_fast *program)
 {
     struct gl_program_machine *machine = program->machine;
-    GLuint pc;
+    const struct gl_fast_instruction *instructions, *next, *end;
 
     if (program->kernel && !program->kernel->quad) {
         fast_kernel_single(program);
@@ -2041,9 +2041,16 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
     if (!program->instructions)
         return _mesa_execute_program(program->ctx, machine->CurProgram, machine);
 
-    for (pc = 0; pc < program->count; ++pc) {
-	const struct gl_fast_instruction *instruction =
-	    program->instructions + pc;
+    /* The decoded array is immutable during an invocation. Keep its bounds
+     * and a moving cursor locally, avoiding metadata loads and an indexed
+     * address calculation after every instruction. Advance before dispatch
+     * so a branch to instruction zero never forms a pointer before the array.
+     * The call stack retains indices, independent of this cursor. */
+    instructions = program->instructions;
+    next = instructions;
+    end = instructions + program->count;
+    while (next < end) {
+	const struct gl_fast_instruction *instruction = next++;
 	GLfloat a[4], b[4], c[4], result[4];
 
 	switch (instruction->opcode) {
@@ -2073,14 +2080,14 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 		continue;
 	    case OPCODE_BRK:
 		if (fast_eval_condition(machine, instruction))
-		    pc = instruction->branchTarget - 1;
+		    next = instructions + instruction->branchTarget;
 		continue;
 	    case OPCODE_CAL:
 		if (fast_eval_condition(machine, instruction)) {
 		    if (machine->StackDepth >= MAX_PROGRAM_CALL_DEPTH)
 			return GL_TRUE;
-		    machine->CallStack[machine->StackDepth++] = pc + 1;
-		    pc = instruction->branchTarget - 1;
+		    machine->CallStack[machine->StackDepth++] = (GLuint) (next - instructions);
+		    next = instructions + instruction->branchTarget;
 		}
 		continue;
 	    case OPCODE_DP3:
@@ -2104,10 +2111,10 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 	    case OPCODE_END:
 		return GL_TRUE;
 	    case OPCODE_ELSE:
-		pc = instruction->branchTarget - 1;
+		next = instructions + instruction->branchTarget;
 		continue;
 	    case OPCODE_ENDLOOP:
-		pc = instruction->branchTarget - 1;
+		next = instructions + instruction->branchTarget;
 		continue;
 	    case OPCODE_FLR:
 		fast_fetch_vector4(instruction->source, machine, a);
@@ -2125,7 +2132,7 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 		break;
 	    case OPCODE_IF:
 		if (!fast_eval_condition(machine, instruction))
-		    pc = instruction->branchTarget - 1;
+		    next = instructions + instruction->branchTarget;
 		continue;
 	    case OPCODE_INT:
 		fast_fetch_vector4(instruction->source, machine, a);
@@ -2182,7 +2189,7 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 		if (fast_eval_condition(machine, instruction)) {
 		    if (machine->StackDepth == 0)
 			return GL_TRUE;
-		    pc = machine->CallStack[--machine->StackDepth] - 1;
+		    next = instructions + machine->CallStack[--machine->StackDepth];
 		}
 		continue;
 	    case OPCODE_RSQ: {

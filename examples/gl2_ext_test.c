@@ -3947,6 +3947,116 @@ test_glsl_obol_pop_specialized(int W, int H)
     }
 }
 
+/* Returns make slang emit CAL/RET; dynamic loops retain the VM fallback.
+ * Exercise nested calls and early loop exits in both shader stages while
+ * repeatedly changing uniforms without rebuilding the decoded program. */
+static GLfloat
+control_leaf(GLfloat x)
+{
+    if (x < 0.0f) return -x * 0.5f;
+    if (x > 0.75f) return 0.25f;
+    return x + 0.125f;
+}
+
+static GLfloat
+control_outer(GLfloat x, GLint iterations, GLint stop)
+{
+    GLint i;
+    for (i = 0; i < iterations; ++i) {
+        if (i == stop) break;
+        x = control_leaf(x);
+        if (x >= 0.75f) return x;
+    }
+    return x;
+}
+
+static void
+test_glsl_vm_control_flow(int W, int H)
+{
+    const char *common =
+        "#version 110\n"
+        "uniform int iterations, stop; varying float v;\n"
+        "float leaf(float x) { if (x < 0.0) return -x*0.5;"
+        "if (x > 0.75) return 0.25; return x+0.125; }\n"
+        "float outer(float x) { for (int i=0; i<iterations; ++i) {"
+        "if (i == stop) break; x=leaf(x); if (x >= 0.75) return x; }"
+        "return x; }\n";
+    const GLfloat seeds[] = {-1.0f, -0.5f, 0.0f, 0.375f, 0.625f, 0.875f};
+    const GLint counts[] = {-1, 0, 1, 2, 5}, stops[] = {-1, 0, 1, 3, 8};
+    char vertex[2048], fragment[2048];
+    GLuint p;
+    GLint iterations, stop, seed;
+    unsigned i, j, k, c, cases = 0, failures = 0;
+
+    printf("Test: nested GLSL calls, returns and dynamic loops\n");
+    snprintf(vertex, sizeof(vertex), "%s%s", common,
+        "void main() { gl_Position=gl_Vertex; v=outer(gl_MultiTexCoord0.x); }\n");
+    snprintf(fragment, sizeof(fragment), "%s%s", common,
+        "uniform float seed; void main() {"
+        "gl_FragColor=vec4(v, outer(seed), leaf(seed), 1.0); }\n");
+    p = make_program(vertex, fragment);
+    if (!p) {
+        fprintf(stderr, "  FAIL: control-flow program compilation/link\n");
+        ++g_failed;
+        return;
+    }
+    iterations = glGetUniformLocation(p, "iterations");
+    stop = glGetUniformLocation(p, "stop");
+    seed = glGetUniformLocation(p, "seed");
+    if (iterations < 0 || stop < 0 || seed < 0) {
+        fprintf(stderr, "  FAIL: control-flow uniform locations\n");
+        glDeleteProgram(p);
+        ++g_failed;
+        return;
+    }
+    glViewport(0, 0, 8, 8);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DITHER);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    glUseProgram(p);
+    for (i = 0; i < sizeof(seeds) / sizeof(seeds[0]); ++i)
+        for (j = 0; j < sizeof(counts) / sizeof(counts[0]); ++j)
+            for (k = 0; k < sizeof(stops) / sizeof(stops[0]); ++k) {
+                GLfloat expected[4];
+                GLubyte pixel[4];
+                glMultiTexCoord4f(GL_TEXTURE0, seeds[i], 0.0f, 0.0f, 1.0f);
+                glUniform1i(iterations, counts[j]);
+                glUniform1i(stop, stops[k]);
+                glUniform1f(seed, seeds[i]);
+                glClear(GL_COLOR_BUFFER_BIT);
+                glBegin(GL_QUADS);
+                glVertex2f(-1, -1); glVertex2f(1, -1);
+                glVertex2f(1, 1); glVertex2f(-1, 1);
+                glEnd();
+                glReadPixels(3, 3, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+                expected[0] = expected[1] = control_outer(seeds[i], counts[j], stops[k]);
+                expected[2] = control_leaf(seeds[i]);
+                expected[3] = 1.0f;
+                for (c = 0; c < 4; ++c) {
+                    const GLfloat clamped = expected[c] < 0 ? 0 : expected[c] > 1 ? 1 : expected[c];
+                    if (abs((int) pixel[c] - (int) (clamped * 255.0f + 0.5f)) > 1) {
+                        if (failures < 4)
+                            fprintf(stderr, "  control seed=%g count=%d stop=%d channel=%u: %u/%g\n",
+                                seeds[i], counts[j], stops[k], c, pixel[c], expected[c]);
+                        ++failures;
+                    }
+                }
+                ++cases;
+            }
+    glUseProgram(0);
+    glDeleteProgram(p);
+    glViewport(0, 0, W, H);
+    if (failures || check_gl_error("glsl_vm_control_flow")) {
+        fprintf(stderr, "  FAIL: nested control-flow results\n");
+        ++g_failed;
+    } else {
+        printf("  PASS: %u nested-call and loop cases matched\n", cases);
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Test 18g: batched GLSL vertex execution plus scalar tail            */
 /* ------------------------------------------------------------------ */
@@ -4584,6 +4694,7 @@ main(void)
     test_glsl_obol_cad_shading(W, H);
     test_glsl_obol_pop_specialized(W, H);
     test_glsl_vertex_batch_tail(W, H);
+    test_glsl_vm_control_flow(W, H);
     test_glsl_vertex_copy(W, H);
     test_glsl_vertex_packet_inputs(W, H);
     test_occlusion_query(W, H);
