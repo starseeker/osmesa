@@ -2,6 +2,7 @@
  * Compare primary-color passthrough with the established float adapter,
  * or compare color-only triangle setup with the general setup (--setup),
  * or batch validation with per-span validation (--batch).
+ * --automatic compares automatic kernel selection with the decoded VM.
  * Snapshot every draw so later overdraw cannot hide a mismatch. Reuse and
  * relink the same program across accepted and rejected output contracts.
  */
@@ -295,6 +296,7 @@ int main(int argc, char **argv)
     for (arg = 1; arg < argc; ++arg) {
         if (!strcmp(argv[arg], "--setup")) toggle = "OSMESA_DISABLE_SHADER_SETUP";
         else if (!strcmp(argv[arg], "--batch")) toggle = "OSMESA_DISABLE_COLOR_BATCH";
+        else if (!strcmp(argv[arg], "--automatic")) toggle = "OSMESA_SHADER_KERNEL";
         else if (!strcmp(argv[arg], "--rounding-only")) {
             firstCase = ROUND_BATCH;
             lastCase = ROUND_BATCH + 1;
@@ -311,10 +313,12 @@ int main(int argc, char **argv)
             GLuint p, vs, fs, arb;
             const char *fog = "!!ARBfp1.0\nOPTION ARB_fog_linear;\n"
                               "MOV result.color, fragment.color;\nEND\n";
+            const char *value = !strcmp(toggle, "OSMESA_SHADER_KERNEL") ?
+                (enabled ? "auto" : "0") : (enabled ? "0" : "1");
 #ifdef _WIN32
-            _putenv_s(toggle, enabled ? "0" : "1");
+            _putenv_s(toggle, value);
 #else
-            setenv(toggle, enabled ? "0" : "1", 1);
+            setenv(toggle, value, 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, buffer, types[type], WIDTH, HEIGHT)) return 1;

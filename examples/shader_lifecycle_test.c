@@ -37,7 +37,7 @@ make_program(int alternate)
         "varying vec4 v, w, unused; void main() { gl_Position = gl_Vertex;"
         "gl_FrontColor = gl_Color; v = gl_MultiTexCoord0; w = gl_MultiTexCoord1;"
         "unused = normalize(gl_MultiTexCoord0 + vec4(.125)); }\n";
-    const char *fragment[3] = {
+    const char *fragment[4] = {
         "#version 110\n"
         "uniform vec4 tint;\n"
         "void main() { gl_FragColor = gl_Color * tint * gl_LightModel.ambient; }\n",
@@ -46,9 +46,13 @@ make_program(int alternate)
         "void main() { gl_FragColor = gl_Color * tint.bgra * gl_LightModel.ambient; }\n",
         "#version 110\nuniform vec4 tint; uniform sampler2D tex; varying vec4 v;\n"
         "void main() { vec4 c = texture2D(tex, v.xy*0.25+0.1);"
-        "gl_FragColor = c*tint*gl_LightModel.ambient; }\n"
+        "gl_FragColor = c*tint*gl_LightModel.ambient; }\n",
+        "#version 110\nuniform vec4 tint;"
+        "void main() { gl_FragColor = tint.bgra; }\n"
     };
-    GLuint vs = compile(GL_VERTEX_SHADER, vertex);
+    const char *copyVertex =
+        "#version 110\nvoid main() { gl_Position = gl_Vertex; }\n";
+    GLuint vs = compile(GL_VERTEX_SHADER, alternate == 3 ? copyVertex : vertex);
     GLuint fs = compile(GL_FRAGMENT_SHADER, fragment[alternate]);
     GLuint program = glCreateProgram();
     GLint ok;
@@ -115,7 +119,7 @@ main(void)
 {
     OSMesaContext contexts[2] = {NULL, NULL};
     GLubyte buffers[2][WIDTH * HEIGHT * 4];
-    GLuint programs[3] = {0, 0, 0}, textures[2] = {0, 0};
+    GLuint programs[4] = {0, 0, 0, 0}, textures[2] = {0, 0};
     const GLfloat ambient[2][4] = {{1, .5f, .25f, 1}, {.25f, 1, .5f, 1}};
     GLfloat tint[4] = {.8f, .4f, .2f, 1};
     int ctx, pass, failed = 1;
@@ -185,6 +189,31 @@ main(void)
             if (ctx == 1)
                 glUniform4fv(glGetUniformLocation(programs[1], "tint"), 1, tint);
             if (!draw_and_check(tint, ambient[ctx], 1, 0)) goto cleanup;
+        }
+    }
+    /* Automatic uniform-color kernels must refresh live GLSL uniforms in
+     * both contexts, including pixel rectangles and a relink while bound.
+     * The pure-copy vertex program also qualifies for automatic selection. */
+    programs[3] = make_program(3);
+    if (!programs[3]) goto cleanup;
+    for (pass = 0; pass < 6; ++pass) {
+        const GLfloat white[4] = {1, 1, 1, 1};
+        if (pass == 3) {
+            GLint linked;
+            const GLfloat zero[4] = {0, 0, 0, 0};
+            glLinkProgram(programs[3]);
+            glGetProgramiv(programs[3], GL_LINK_STATUS, &linked);
+            if (!linked || !draw_and_check(zero, white, 1, 0)) goto cleanup;
+        }
+        tint[0] = .15f + .1f * pass;
+        tint[1] = .7f - .05f * pass;
+        for (ctx = 1; ctx >= 0; --ctx) {
+            if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
+                                   GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
+            if (pass == 0 || pass == 3) glUseProgram(programs[3]);
+            if (ctx == 1)
+                glUniform4fv(glGetUniformLocation(programs[3], "tint"), 1, tint);
+            if (!draw_and_check(tint, white, 1, pass & 1)) goto cleanup;
         }
     }
     /* One cached textured kernel serves both contexts, but their texture
@@ -296,6 +325,7 @@ cleanup:
         glDeleteProgram(programs[0]);
         glDeleteProgram(programs[1]);
         glDeleteProgram(programs[2]);
+        glDeleteProgram(programs[3]);
         glDeleteTextures(2, textures);
     }
     OSMesaMakeCurrent(NULL, NULL, 0, 0, 0);

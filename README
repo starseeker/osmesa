@@ -92,7 +92,19 @@ Useful diagnostic controls are:
 * `OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1`
 * `OSMESA_FRAGMENT_STATS=1`
 
-An experimental component-SSA backend can be selected with
+Simple MOV-only programs now use component kernels automatically when
+the compiler proves that vertices only copy input/uniform components, or
+that fragments return one complete input vector or a uniform color.
+These paths use C copies and fills, without native code generation.
+Arithmetic, relative addressing, predicated writes and source modifiers
+retain the decoded VM by default. A cheap instruction filter avoids
+compiling those programs just to reject them; the component compiler
+then checks each candidate's final output contract. In particular,
+swizzled or mixed-input fragment colors keep the VM unless uniform.
+`OSMESA_SHADER_KERNEL=0` (or an empty value) disables this automatic
+selection; `OSMESA_SHADER_KERNEL=auto` explicitly requests the default.
+
+The broader experimental component-SSA backend can be selected with
 `OSMESA_SHADER_KERNEL=1`. It eliminates unused components and register
 copies, evaluates uniform-only arithmetic once per vertex or raster batch,
 and executes supported arithmetic through a portable C or SSE2 packet
@@ -215,8 +227,9 @@ resolution. Partial outputs keep the general stores, preserving unwritten
 components; scalar tails and copy-only programs retain their existing paths.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance, live value counts
 and the number of surviving texture samples.
-The backend is opt-in while its execution and compilation costs are being
-evaluated. Unsupported programs keep the established interpreter paths.
+General arithmetic kernels remain opt-in while their execution and
+compilation costs are being evaluated. Unsupported programs keep the
+established interpreter paths.
 Immutable kernels are cached by program version and backend options and
 shared across contexts. Adapters retain old code until they release it;
 uniform snapshots and invocation scratch remain context-owned. Replacing
@@ -3888,6 +3901,111 @@ Those loaded runs confirm the instruction reductions but cannot establish
 small frame-time changes or a general speedup for the other executors.
 Short-span batching, vertex data movement and triangle setup remain work
 to do; this stage does not change raster ordering or derivative contracts.
+
+Automatic selection of copy kernels
+
+The default now selects the existing component copy paths for MOV-only
+programs whose final outputs meet their contracts. A cheap instruction
+scan excludes arithmetic, control flow, relative addressing and source
+modifiers before compilation. The component compiler then proves either
+vertex input/uniform copies, or a complete fragment input/uniform color.
+Swizzled vertex outputs and uniform colors remain supported; mixed or
+swizzled varying fragment colors retain the decoded VM. Compilation and
+rejection use the existing immutable program cache. No new executor or
+native-code requirement is introduced.
+
+OSMESA_SHADER_KERNEL=auto explicitly requests this policy; an absent
+variable does the same. Zero or an empty value retains the decoded VM.
+OSMESA_SHADER_KERNEL=1 still requests general component kernels, with
+OSMESA_KERNEL_JIT=1 and the optional build flag needed for native code.
+The earlier measurement sections describe their defaults at that revision;
+explicit decoded comparisons continue to set OSMESA_SHADER_KERNEL=0.
+
+The color fixture's new --automatic mode compares this selection directly
+with decoded execution, across byte/ushort/float buffers, rounding modes,
+blending, alpha/depth/stencil tests, fog, coverage, points, lines, pixel
+operations and replacement shaders. Shared-context lifecycle checks add
+live uniform colors and relinking while bound. The recompilation fixture
+now cycles through six executables, including pure copies, a uniform color,
+arithmetic, textures, depth output and discard, without changing shader
+object identities. Independent coverage and depth expectations remain.
+
+All 171 JIT and 126 non-JIT tests pass, along with fifteen targeted
+ASan/UBSan checks. Clang compiles the executor and three changed fixtures;
+GCC without SSE2 retains its sixteen existing warnings. All 1,007 exports
+remain unchanged. Valgrind reports no errors or leaks in the GLSL
+recompilation fixture. The lifecycle fixture also exposes an existing
+356-byte source-string leak during repeated ARB program replacement,
+reproduced with both 9dd3c1f and this change; kernel ownership is not its
+allocation site.
+
+Debugger checks of the recompilation fixture verify ten selected vertex
+plans, six fragment-input copies and four uniform colors. Twenty-four
+other plans retain decoded execution: twenty fail the cheap filter and
+four fail the final copy contract. Both absent and explicit auto settings
+reach vertex copies and fragment span execution, including with a JIT
+request present. Explicit zero retains all 44 decoded plans. Obol's unlit
+consumer reports actual primary-color span copies with no native code;
+its normal-lighting shader remains on the decoded executor.
+
+All 47,500 per-draw trace hashes match among the parent, automatic,
+automatic portable and explicit decoded configurations. They cover color,
+span and vertex fixtures, including partial vertex outputs. All 96 Obol
+consumer images match the saved parent images across eight modes, two
+geometry sizes and six executor settings. Obol passes 474 rendering tests
+with six skips under both automatic and automatic-portable settings.
+
+Six alternating repetitions compare 9dd3c1f with this change on CPU 6 of
+the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed frames.
+All builds, tests and debugger processes finish before timing. All 120
+render hashes and ten saved image pairs match. Small/dense scenes have
+2,048/524,288 triangles. Process counters include setup, input probes,
+warmups and timed frames:
+
+Default unlit workload       Fewer instructions       Fewer branches
+------------------------- ----------------------- --------------------
+Small                               49.93%                  48.79%
+Dense                               10.78%                  10.69%
+
+Explicit decoded unlit, native unlit and classic control instruction
+counts stay within 0.005%. Normal retains the VM and executes 0.32%/0.85%
+fewer instructions for small/dense scenes in this rebuild; GCC also
+changes the scalar executor from 13,710 to 13,328 code bytes despite its
+unchanged source. That is not evidence of automatic arithmetic selection.
+
+Host contention continues to limit wall-time conclusions. Default unlit
+frame medians fall from 5.85 to 3.58 ms for small geometry and 132.90 to
+98.44 ms for dense geometry, but unchanged classic dense run medians range
+from 39.16 to 82.03 ms. Explicit decoded dense unlit even varies from
+76.25 to 130.41 ms between builds with nearly identical instruction counts.
+These runs establish less execution work, not stable frame-time ratios.
+
+The focused off-screen vertex benchmark is steadier: shader_bench --mode
+pass --vertices 262144 --frames 20 --warmup 2 gives median 6.93/3.52 ns per
+vertex across six alternating repetitions, with ranges 6.82-7.07 and
+3.47-3.66. Process instructions fall 35.61%. This isolates pure vertex
+copies; Obol's ftransform() vertices still use the decoded VM by default.
+
+Automatic compilation has a measurable first-use cost. A separate 8x8
+public-API probe links 256 fresh programs from already compiled shader
+objects per run after sixteen warmups, then measures each program's first
+and second three-vertex draws. Six
+alternating repetitions give these medians in microseconds:
+
+Program                  First draw before/after    Second draw before/after
+----------------------- -------------------------- --------------------------
+Vertex and color copies           3.20 / 10.51                1.93 / 1.10
+Vertex and uniform color          3.01 / 10.77                1.62 / 1.22
+Rejected fragment swizzle         3.84 /  7.70                2.11 / 2.18
+Arithmetic control                3.98 /  3.93                2.14 / 2.17
+
+All probe hashes match. The copy kernels add roughly 7-8 microseconds to
+first use in this small test, and a rejected MOV candidate adds about four
+microseconds without a warm-draw benefit. General arithmetic fails the
+prefilter and avoids that cost. This policy improves repeated rendering;
+it does not promise a win for every tiny, one-use program. Cheaper copy
+compilation and earlier rejection remain opportunities, and explicit zero
+retains the previous startup/execution tradeoff.
 
 The next stages should address the costs the measurements leave exposed:
 

@@ -910,6 +910,31 @@ fast_destination_pointer(const struct prog_dst_register *destination,
     }
 }
 
+static GLboolean
+fast_copy_kernel_candidate(const struct gl_program *program)
+{
+    GLuint pc;
+    if (program->Target != GL_VERTEX_PROGRAM_ARB &&
+        program->Target != GL_FRAGMENT_PROGRAM_ARB)
+        return GL_FALSE;
+    /* Avoid compiling general shaders merely to decide whether to use the
+     * kernel. This cheap filter admits only direct moves; the component
+     * compiler still has to prove the final output contract below. Swizzles
+     * and partial writes can resolve to copies without any arithmetic. */
+    for (pc = 0; pc < program->NumInstructions; ++pc) {
+        const struct prog_instruction *inst = program->Instructions + pc;
+        if (inst->Opcode == OPCODE_NOP || inst->Opcode == OPCODE_END)
+            continue;
+        if (inst->Opcode != OPCODE_MOV || inst->CondUpdate ||
+            inst->DstReg.CondMask != COND_TR ||
+            inst->SaturateMode != SATURATE_OFF || inst->SrcReg[0].RelAddr ||
+            inst->SrcReg[0].NegateBase || inst->SrcReg[0].Abs ||
+            inst->SrcReg[0].NegateAbs)
+            return GL_FALSE;
+    }
+    return GL_TRUE;
+}
+
 struct gl_program_fast *
 _mesa_create_fast_program(GLcontext *ctx,
 			  const struct gl_program *program,
@@ -1074,12 +1099,25 @@ _mesa_create_fast_program(GLcontext *ctx,
 compile_kernel:
     {
         const char *enable = getenv("OSMESA_SHADER_KERNEL");
+        const GLboolean automatic = !enable || !strcmp(enable, "auto");
+        const GLboolean requested = automatic ? fast_copy_kernel_candidate(program) :
+            enable[0] && enable[0] != '0';
         const char *disable;
-        if (enable && enable[0] && enable[0] != '0')
+        if (requested)
             fast->kernelCache = _mesa_kernel_cache_acquire(program,
                                                            &fast->kernel);
-        if (enable && enable[0] && enable[0] != '0' &&
-            getenv("OSMESA_KERNEL_DUMP")) _mesa_print_program(program);
+        if (requested && getenv("OSMESA_KERNEL_DUMP")) _mesa_print_program(program);
+        if (automatic && fast->kernel) {
+            const struct mesa_kernel *k = fast->kernel;
+            /* Vertex copies support component mappings; the fragment span
+             * shortcut requires one complete, unswizzled input or a uniform
+             * color. Other MOV-only fragments keep the decoded VM. Retain
+             * the cache reference even after rejection, just as for loops. */
+            const GLboolean copy = program->Target == GL_VERTEX_PROGRAM_ARB ?
+                k->count == k->uniform_count + k->input_count :
+                k->color_input >= 0 || k->uniform_color;
+            if (!copy) fast->kernel = NULL;
+        }
         if (fast->kernel && !fast->kernel->native_code &&
             fast->kernel->count > fast->kernel->uniform_count + fast->kernel->input_count) {
             const char *interpret = getenv("OSMESA_KERNEL_INTERPRET_LOOPS");

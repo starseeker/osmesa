@@ -26,7 +26,8 @@ static const char *vertices[] = {
     "gl_Position.xy*=gain; gl_FrontColor=gl_Color; }",
     "attribute vec2 offset; varying vec2 tint;"
     "void main() { gl_Position=gl_Vertex; gl_Position.xy+=offset;"
-    "tint=vec2(0.5); }"
+    "tint=vec2(0.5); }",
+    "void main() { gl_Position=gl_Vertex; }"
 };
 static const char *fragments[] = {
     "void main() { gl_FragColor=gl_Color; }",
@@ -34,7 +35,8 @@ static const char *fragments[] = {
     "void main() { gl_FragColor=tint*shade; gl_FragDepth=0.25; }",
     "void main() { if (gl_FragCoord.x>=16.0) discard; gl_FragColor=gl_Color; }",
     "uniform sampler2D tex; void main() { gl_FragColor=texture2D(tex,vec2(0.5)); }",
-    "varying vec2 tint; void main() { gl_FragColor=vec4(tint,0.25,1.0); }"
+    "varying vec2 tint; void main() { gl_FragColor=vec4(tint,0.25,1.0); }",
+    "uniform vec4 shade; void main() { gl_FragColor=shade; }"
 };
 
 static int
@@ -76,7 +78,7 @@ check_uniforms(GLuint program, unsigned version, int newlyLinked)
 {
     GLint count, i;
     glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &count);
-    if (count != (version == 1 || version == 3 ? 2 : 0)) {
+    if (count != (version == 1 || version == 3 ? 2 : version == 5 ? 1 : 0)) {
         fprintf(stderr, "version %u: unexpected uniform count %d\n", version, count);
         return 0;
     }
@@ -87,7 +89,7 @@ check_uniforms(GLuint program, unsigned version, int newlyLinked)
         GLfloat values[4] = {0, 0, 0, 0};
         glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
         if (!strcmp(name, "gain")) want = version == 1 ? GL_FLOAT : GL_FLOAT_VEC2;
-        else if (!strcmp(name, "shade") && version == 1) want = GL_FLOAT_VEC4;
+        else if (!strcmp(name, "shade") && (version == 1 || version == 5)) want = GL_FLOAT_VEC4;
         else if (!strcmp(name, "tex") && version == 3) want = GL_SAMPLER_2D;
         else return 0;
         location = glGetUniformLocation(program, name);
@@ -107,7 +109,7 @@ draw(GLuint program, unsigned version)
 {
     static const GLubyte colors[][4] = {
         {191, 128, 64, 255}, {48, 64, 16, 128}, {64, 128, 191, 255},
-        {32, 96, 160, 255}, {128, 128, 64, 255}
+        {32, 96, 160, 255}, {128, 128, 64, 255}, {64, 128, 191, 255}
     };
     GLubyte image[PIXELS][4];
     GLfloat depth[PIXELS];
@@ -122,6 +124,8 @@ draw(GLuint program, unsigned version)
         glUniform2f(glGetUniformLocation(program, "gain"), .5f, 1);
         glUniform1i(glGetUniformLocation(program, "tex"), 0);
     } else if (version == 4) glVertexAttrib4f(3, 0, .5f, 0, 0);
+    else if (version == 5)
+        glUniform4f(glGetUniformLocation(program, "shade"), .25f, .5f, .75f, 1);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     glGenQueries(1, &query);
     glBeginQuery(GL_SAMPLES_PASSED, query);
@@ -213,8 +217,8 @@ int main(void)
         glUseProgram(programs[i]);
     }
     if (!check_both(contexts, buffers, programs, versions)) goto cleanup;
-    for (step = 1; step <= 10; ++step) {
-        const unsigned version = step % 5;
+    for (step = 1; step <= 12; ++step) {
+        const unsigned version = step % 6;
         if (step == 3) {
             /* Failure changes shader status/logs, not an already linked
              * program. Recovery must also drop any partial compiler state. */
