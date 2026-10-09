@@ -2232,10 +2232,69 @@ Separate cycle profiles of native-requested runs show different limits:
   register fetches and stores. Extending decoded opcode coverage is a
   smaller next step than supporting the entire light loop in native code.
 
+Decoded comparison and power coverage
+
+The decoded scalar VM now accepts SLE and POW. SLE uses the same ordered
+comparison as the reference VM, including false results for NaN operands.
+POW fetches both scalar operands with their modifiers, calls the same
+double-precision pow() and replicates the float result before masked
+stores and condition-code updates. SIMD and component-kernel eligibility
+are unchanged. No dependency, allocation or public API is added.
+
+This admits Obol's generic light shader to the decoded VM instead of
+rejecting its entire program because of instructions in optional branches.
+Debugger checks confirm execution of its 175 decoded instructions with no
+component kernel, and confirm both new opcode cases execute in the math
+fixture. Generic lighting runs on the decoded C VM; native execution still
+needs loop and indexed-uniform support.
+
+The GLSL regression adds 432 draws into RGBA32F targets, covering both
+shader stages, changing uniforms, dynamic loops, positive bases with
+negative/fractional/zero exponents, ordered/equality/unordered comparisons,
+partial writes and HDR results. Their complete float readbacks have the
+same host-format fingerprint under all five executor settings and all
+five ASan/UBSan runs. Full suites pass 99 JIT and 75 non-JIT tests.
+Obol passes 474 rendering tests with six skips under decoded, native and
+reference requests. Valgrind reports the same 17 errors in 11 contexts
+with this change and the parent library: uninitialized point sizes and
+constant padding. These require separate corrections; this stage does
+not establish a clean Valgrind run.
+
+The Obol consumer adds generic-face and generic-spot modes using its
+unchanged generic fragment source. They execute the derivative-normal
+SLE and spotlight POW paths, respectively. Both modes produce identical
+PPMs with the parent and current libraries under all five settings on
+small and dense geometry, including the shader-uniform change checks.
+
+Six alternating parent/current repetitions compare e5c5af4 on CPU 2 of
+the i7-8700K, GCC 13.3 at -O3, at 512x512. Each run has two warmups and
+seven measured frames after the uniform probes. Workload order reverses
+on alternating repetitions. Timings are medians of within-run medians;
+process instruction/cycle counts include setup, probes and warmups too.
+Builds, correctness checks and debugger runs are outside measurements.
+Milliseconds per warm frame:
+
+Workload / requested backend       Triangles       Parent      Current
+--------------------------------- ---------- ------------ ------------
+Generic / decoded VM                   2,048       163.81        90.08
+Generic / native vertex                2,048       163.18        89.33
+Generic / decoded VM                 524,288       250.93       189.47
+Generic / native vertex              524,288       223.18       161.26
+Face normal / decoded VM               2,048        76.04        40.66
+Face normal / decoded VM             524,288       165.48       133.99
+
+Generic lighting improves 45% on the smaller scene and 24.5-27.7% on
+dense geometry, with 50.4% and 30.0-32.9% fewer process instructions.
+Default face-normal lighting improves 46.5%/19.0%, with 51.0%/21.3%
+fewer instructions. Native face lighting is effectively unchanged at
+9.03/89.09 ms. Authored-normal controls vary by less than 0.8%. Classic's
+small-scene median rises 3.0% (2.24 to 2.31 ms) with effectively unchanged
+process instructions/cycles; dense classic stays at 64.10 ms. All 168 runs
+retain their per-workload image hashes and all 14 parent/current PPM
+pairs match. These are local workload gains, not a universal speedup.
+
 The next stages should address the costs the measurements leave exposed:
 
-* Extend decoded VM coverage to SLE and POW, then measure the real Obol
-  generic shader again. Preserve operand modifiers and scalar replication.
 * Preserve uniform-controlled branches or specialize their inactive work
   at safe draw boundaries. Validate uniform changes and program caching;
   inactive derivative work and unused inputs are both potential savings.

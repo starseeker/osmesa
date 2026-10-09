@@ -48,6 +48,12 @@ Modes:
   face     Derivative face normals, one directional light.
   generic  Obol's general loop with one directional and one attenuated
            positional light; dynamically indexed scalar/vector uniforms.
+  generic-face
+           The general loop with derivative normals instead of authored
+           normals, including its degenerate-normal SLE condition.
+  generic-spot
+           The general loop with authored normals and a positional spot
+           light, a 0.5 cone cosine and exponent 4 to exercise POW.
   classic  Fixed-function vertex lighting with one directional light.
 
 Classic provides context for rendering cost. Its per-vertex lighting

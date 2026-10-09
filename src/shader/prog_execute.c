@@ -616,12 +616,14 @@ fast_opcode_supported(gl_inst_opcode opcode)
 	case OPCODE_MOV:
 	case OPCODE_MUL:
 	case OPCODE_NOP:
+	case OPCODE_POW:
 	case OPCODE_RCP:
 	case OPCODE_RET:
 	case OPCODE_RSQ:
 	case OPCODE_SEQ:
 	case OPCODE_SGE:
 	case OPCODE_SGT:
+	case OPCODE_SLE:
 	case OPCODE_SLT:
 	case OPCODE_SNE:
 	case OPCODE_SUB:
@@ -2179,6 +2181,14 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 		break;
 	    case OPCODE_NOP:
 		continue;
+	    case OPCODE_POW: {
+		/* Match the complete VM's scalar fetch and libm precision. */
+		const GLfloat base = fast_fetch_vector1(instruction->source, machine);
+		const GLfloat exponent = fast_fetch_vector1(instruction->source + 1, machine);
+		const GLfloat power = (GLfloat) pow(base, exponent);
+		result[0] = result[1] = result[2] = result[3] = power;
+		break;
+	    }
 	    case OPCODE_RCP: {
 		const GLfloat reciprocal =
 		    1.0F / fast_fetch_vector1(instruction->source, machine);
@@ -2202,6 +2212,7 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 	    case OPCODE_SEQ:
 	    case OPCODE_SGE:
 	    case OPCODE_SGT:
+	    case OPCODE_SLE:
 	    case OPCODE_SLT:
 	    case OPCODE_SNE: {
 		GLuint component;
@@ -2220,6 +2231,11 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 			case OPCODE_SGT:
 			    result[component] =
 				(a[component] > b[component]) ? 1.0F : 0.0F;
+			    break;
+			case OPCODE_SLE:
+			    /* Keep the ordered comparison for NaN operands. */
+			    result[component] =
+				(a[component] <= b[component]) ? 1.0F : 0.0F;
 			    break;
 			case OPCODE_SLT:
 			    result[component] =

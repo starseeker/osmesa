@@ -4095,6 +4095,139 @@ test_glsl_obol_pop_specialized(int W, int H)
     }
 }
 
+/* Keep these programs on the scalar VM with a dynamic loop. Float targets
+ * retain POW precision and HDR results; byte conversion would hide errors.
+ * SLE must handle equality and unordered operands while updating the branch
+ * condition codes, and masked POW writes must preserve other components. */
+static void
+test_glsl_vm_math(int W, int H)
+{
+    const char *common =
+        "#version 110\nuniform vec4 a,b; uniform int loops;\n"
+        "vec4 evaluate() {"
+        "vec4 c=vec4(lessThanEqual(-abs(a.wzyx),b));"
+        "float p=pow(abs(a.y),b.z);"
+        "if(a.x<=b.w) c.xz=vec2(p); else c.yw=vec2(p);"
+        "for(int i=0;i<loops;++i) { float q=pow(abs(a.w),-b.x);"
+        "if(q<=b.y) c*=0.5; else c+=vec4(0.125); }"
+        "return c; }\n";
+    const GLfloat inputs[][4] = {
+        {-.5f, -2, .25f, -.5f}, {0, -.5f, -.25f, -1},
+        {-0.0f, .25f, 0, -2}, {.5f, 1, -.5f, -.25f},
+        {1, 2, 1, 1}, {2, .75f, 2, 2},
+        {NAN, .125f, -1, -.75f}, {INFINITY, .625f, .5f, -.625f},
+        {-INFINITY, -1.25f, -2, -.125f}
+    };
+    const GLfloat operands[][4] = {
+        {0, 1, -2, 0}, {1, 2, -1, .5f}, {2, 4, -.5f, 1},
+        {-.5f, .5f, 0, 2}, {-1, 1, .5f, -1}, {-2, .25f, 2, -.5f}
+    };
+    const GLint counts[] = {0, 1, 2, 4};
+    GLuint texture, fbo;
+    GLint savedFbo, savedDraw, savedRead, savedTexture;
+    unsigned stage, i, j, k, c, cases = 0, failures = 0;
+    unsigned long fingerprint = 2166136261UL;
+
+    printf("Test: decoded VM powers and less-or-equal comparisons\n");
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &savedFbo);
+    glGetIntegerv(GL_DRAW_BUFFER, &savedDraw);
+    glGetIntegerv(GL_READ_BUFFER, &savedRead);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F_ARB, 8, 8, 0,
+                 GL_RGBA, GL_FLOAT, NULL);
+    glGenFramebuffersEXT(1, &fbo);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                              GL_TEXTURE_2D, texture, 0);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    if (glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) != GL_FRAMEBUFFER_COMPLETE_EXT) {
+        fprintf(stderr, "  FAIL: VM math float framebuffer\n");
+        ++g_failed;
+        goto cleanup;
+    }
+    glViewport(0, 0, 8, 8);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DITHER);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    for (stage = 0; stage < 2; ++stage) {
+        char vertex[2048], fragment[2048];
+        GLuint p;
+        GLint aLoc, bLoc, loopsLoc;
+        snprintf(vertex, sizeof(vertex), "%s%s",
+            stage == 0 ? common : "#version 110\n",
+            stage == 0 ? "varying vec4 v; void main() { gl_Position=gl_Vertex; v=evaluate(); }" :
+                         "void main() { gl_Position=gl_Vertex; }");
+        snprintf(fragment, sizeof(fragment), "%s%s",
+            stage == 1 ? common : "#version 110\n",
+            stage == 1 ? "void main() { gl_FragColor=evaluate(); }" :
+                         "varying vec4 v; void main() { gl_FragColor=v; }");
+        p = make_program(vertex, fragment);
+        if (!p) { ++failures; continue; }
+        glUseProgram(p);
+        aLoc = glGetUniformLocation(p, "a");
+        bLoc = glGetUniformLocation(p, "b");
+        loopsLoc = glGetUniformLocation(p, "loops");
+        if (aLoc < 0 || bLoc < 0 || loopsLoc < 0) ++failures;
+        for (i = 0; i < sizeof(inputs)/sizeof(inputs[0]); ++i)
+            for (j = 0; j < sizeof(operands)/sizeof(operands[0]); ++j)
+                for (k = 0; k < sizeof(counts)/sizeof(counts[0]); ++k) {
+                    const GLfloat *a = inputs[i], *b = operands[j];
+                    const GLfloat power = (GLfloat)pow(fabsf(a[1]), b[2]);
+                    const GLfloat loopPower = (GLfloat)pow(fabsf(a[3]), -b[0]);
+                    GLfloat expected[4], pixel[4];
+                    GLint step;
+                    const unsigned char *bytes = (const unsigned char *)pixel;
+                    for (c = 0; c < 4; ++c)
+                        expected[c] = -fabsf(a[3-c]) <= b[c] ? 1 : 0;
+                    if (a[0] <= b[3]) expected[0] = expected[2] = power;
+                    else expected[1] = expected[3] = power;
+                    for (step = 0; step < counts[k]; ++step)
+                        for (c = 0; c < 4; ++c)
+                            expected[c] = loopPower <= b[1] ? expected[c]*.5f : expected[c]+.125f;
+                    glUniform4fv(aLoc, 1, a);
+                    glUniform4fv(bLoc, 1, b);
+                    glUniform1i(loopsLoc, counts[k]);
+                    glClear(GL_COLOR_BUFFER_BIT);
+                    draw_quad();
+                    glReadPixels(3, 3, 1, 1, GL_RGBA, GL_FLOAT, pixel);
+                    for (c = 0; c < 4; ++c) {
+                        const GLfloat tolerance = 2.0e-6f * (1.0f + fabsf(expected[c]));
+                        if (!(fabsf(pixel[c]-expected[c]) <= tolerance)) {
+                            if (failures < 4)
+                                fprintf(stderr, "  math stage=%u a=%u b=%u loops=%d channel=%u: %g/%g\n",
+                                    stage, i, j, counts[k], c, pixel[c], expected[c]);
+                            ++failures;
+                        }
+                    }
+                    for (c = 0; c < sizeof(pixel); ++c)
+                        fingerprint = ((fingerprint ^ bytes[c]) * 16777619UL) & 0xffffffffUL;
+                    ++cases;
+                }
+        glUseProgram(0);
+        glDeleteProgram(p);
+    }
+    if (failures || check_gl_error("glsl_vm_math")) {
+        fprintf(stderr, "  FAIL: decoded VM math results\n");
+        ++g_failed;
+    } else {
+        printf("  PASS: %u float-target VM math cases, fingerprint=%08lx\n", cases, fingerprint);
+    }
+cleanup:
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, savedFbo);
+    glDrawBuffer(savedDraw);
+    glReadBuffer(savedRead);
+    glDeleteFramebuffersEXT(1, &fbo);
+    glBindTexture(GL_TEXTURE_2D, savedTexture);
+    glDeleteTextures(1, &texture);
+    glViewport(0, 0, W, H);
+}
+
 /* Returns make slang emit CAL/RET; dynamic loops retain the VM fallback.
  * Exercise nested calls and early loop exits in both shader stages while
  * repeatedly changing uniforms without rebuilding the decoded program. */
@@ -4844,6 +4977,7 @@ main(void)
     test_glsl_obol_pop_specialized(W, H);
     test_glsl_vertex_batch_tail(W, H);
     test_glsl_vm_control_flow(W, H);
+    test_glsl_vm_math(W, H);
     test_glsl_vertex_copy(W, H);
     test_glsl_vertex_packet_inputs(W, H);
     test_occlusion_query(W, H);

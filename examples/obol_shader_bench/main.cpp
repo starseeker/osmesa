@@ -75,8 +75,8 @@ static Options options(int argc, char **argv)
         }
     }
     if (o.mode != "normal" && o.mode != "face" && o.mode != "generic" &&
-        o.mode != "classic")
-        throw std::runtime_error("mode must be normal, face, generic or classic");
+        o.mode != "generic-face" && o.mode != "generic-spot" && o.mode != "classic")
+        throw std::runtime_error("mode must be normal, face, generic, generic-face, generic-spot or classic");
     if (o.grid > 512 || o.instances > 32 || o.size < 32)
         throw std::runtime_error("grid <=512, instances <=32, size >=32 required");
     return o;
@@ -199,10 +199,12 @@ static int run(const Options &o, SoDB::ContextManager *manager)
 
     Audit audit{};
     audit.shader = o.mode != "classic";
+    const bool generic = o.mode == "generic" || o.mode == "generic-face" ||
+                         o.mode == "generic-spot";
     SoShaderParameter3f *lightColor = nullptr;
     SoShaderParameterArray3f *lightColors = nullptr;
     const char *fragment = o.mode == "face" ? Obol::internal::kShadedDirectionalFaceFS1 :
-                          o.mode == "generic" ? Obol::internal::kShadedFS1 :
+                          generic ? Obol::internal::kShadedFS1 :
                                               Obol::internal::kShadedDirectionalNormFS1;
     if (audit.shader) {
         auto *program = new SoShaderProgram;
@@ -223,15 +225,15 @@ static int run(const Options &o, SoDB::ContextManager *manager)
         fs->sourceType = SoShaderObject::GLSL_PROGRAM;
         fs->sourceProgram = fragment;
         SbVec3f direction(.2f, .3f, 1); direction.normalize();
-        if (o.mode == "generic") {
+        if (generic) {
             // Exercise Obol's dynamically indexed light loop with one
             // directional light and one attenuated positional light.
             parameter1(fs, "u_numLights", 2);
-            parameter1(fs, "u_hasNorm", 1);
+            parameter1(fs, "u_hasNorm", o.mode != "generic-face");
             parameter1(fs, "u_sourceFacingNormal", 0);
             auto *types = new SoShaderParameterArray1i;
             types->name = "u_ltype";
-            const int32_t values[8] = {0, 1, 0, 0, 0, 0, 0, 0};
+            const int32_t values[8] = {0, o.mode == "generic-spot" ? 2 : 1, 0, 0, 0, 0, 0, 0};
             types->value.setValues(0, 8, values);
             fs->parameter.addNode(types);
             std::array<SbVec3f, 8> vectors;
@@ -249,8 +251,12 @@ static int run(const Options &o, SoDB::ContextManager *manager)
             for (const char *name : {"u_lcos", "u_lexponent"}) {
                 auto *p = new SoShaderParameterArray1f;
                 p->name = name;
-                const float values[8] = {1, 1, 1, 1, 1, 1, 1, 1};
-                p->value.setValues(0, 8, values);
+                std::array<float, 8> values;
+                // Exercise the actual spotlight power law instead of
+                // rejecting every sample at the cone boundary.
+                values.fill(o.mode != "generic-spot" ? 1.0f :
+                            std::strcmp(name, "u_lcos") == 0 ? .5f : 4.0f);
+                p->value.setValues(0, 8, values.data());
                 fs->parameter.addNode(p);
             }
         } else {
@@ -365,9 +371,10 @@ static int run(const Options &o, SoDB::ContextManager *manager)
 int main(int argc, char **argv)
 {
     if (argc == 2 && std::strcmp(argv[1], "--help") == 0) {
-        std::puts("Usage: obol_shader_bench [--mode normal|face|generic|classic]\n"
+        std::puts("Usage: obol_shader_bench [--mode MODE]\n"
                   "       [--grid 1..512] [--instances 1..32] [--size 32..4096]\n"
                   "       [--frames 1..4096] [--warmup 1..4096] [--output image.ppm]\n"
+                  "Modes: normal, face, generic, generic-face, generic-spot, classic.\n"
                   "Defaults: normal, grid 64, 1 instance per axis, 512 pixels,\n"
                   "          12 timed frames, 3 warmups, no image file.");
         return 0;
