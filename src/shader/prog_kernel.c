@@ -852,6 +852,68 @@ _mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
     kernel_run_range(k, values, k->uniform_count + k->input_count, k->count);
 }
 
+/* Dispatch once per component packet, rather than once per lane. Keep
+ * the scalar evaluator above as an independent reference and preserve
+ * its expressions, including double-precision sqrt followed by a float
+ * reciprocal. A temporary packet lets ordinary C compilers combine the
+ * lane operations without needing to prove that SSA sources and the
+ * destination occupy different parts of the scratch array. */
+static void
+kernel_run_packet_range(const struct mesa_kernel *k, GLfloat (*values)[4],
+                        GLuint first, GLuint end)
+{
+    GLuint step, lane;
+    for (step = first; step < end; ++step) {
+        GLuint i = k->schedule[step];
+        const struct mesa_kernel_node *n = k->nodes + i;
+        const GLfloat *a = values[n->src[0]];
+        GLfloat result[MESA_KERNEL_WIDTH];
+
+#define PACKET_UNARY(op, expr) \
+        case op: \
+            for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane) \
+                result[lane] = (expr); \
+            break
+#define PACKET_BINARY(op, expr) \
+        case op: { \
+            const GLfloat *b = values[n->src[1]]; \
+            for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane) \
+                result[lane] = (expr); \
+            break; \
+        }
+        switch (n->op) {
+        PACKET_UNARY(MESA_K_QDX, a[(lane & 2u) + 1] - a[lane & 2u]);
+        PACKET_UNARY(MESA_K_QDY, a[(lane & 1u) + 2] - a[lane & 1u]);
+        PACKET_UNARY(MESA_K_NEG, -a[lane]);
+        PACKET_UNARY(MESA_K_ABS, (GLfloat) fabs(a[lane]));
+        PACKET_UNARY(MESA_K_FLOOR, (GLfloat) floor(a[lane]));
+        PACKET_UNARY(MESA_K_RCP, 1.0f / a[lane]);
+        PACKET_UNARY(MESA_K_RSQ, 1.0f / (GLfloat) sqrt(fabs(a[lane])));
+        PACKET_BINARY(MESA_K_ADD, a[lane] + b[lane]);
+        PACKET_BINARY(MESA_K_SUB, a[lane] - b[lane]);
+        PACKET_BINARY(MESA_K_MUL, a[lane] * b[lane]);
+        PACKET_BINARY(MESA_K_MIN, a[lane] < b[lane] ? a[lane] : b[lane]);
+        PACKET_BINARY(MESA_K_MAX, a[lane] > b[lane] ? a[lane] : b[lane]);
+        PACKET_BINARY(MESA_K_EQ, a[lane] == b[lane] ? 1.0f : 0.0f);
+        PACKET_BINARY(MESA_K_NE, a[lane] != b[lane] ? 1.0f : 0.0f);
+        PACKET_BINARY(MESA_K_LT, a[lane] < b[lane] ? 1.0f : 0.0f);
+        PACKET_BINARY(MESA_K_LE, a[lane] <= b[lane] ? 1.0f : 0.0f);
+        PACKET_BINARY(MESA_K_GT, a[lane] > b[lane] ? 1.0f : 0.0f);
+        PACKET_BINARY(MESA_K_GE, a[lane] >= b[lane] ? 1.0f : 0.0f);
+        case MESA_K_SELECT: {
+            const GLfloat *b = values[n->src[1]], *c = values[n->src[2]];
+            for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane)
+                result[lane] = a[lane] != 0.0f ? b[lane] : c[lane];
+            break;
+        }
+        default: continue;
+        }
+#undef PACKET_UNARY
+#undef PACKET_BINARY
+        memcpy(values[i], result, sizeof(result));
+    }
+}
+
 static void
 kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
                      GLuint first, GLuint end)
@@ -861,7 +923,7 @@ kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
     const __m128 zero = _mm_setzero_ps();
     const __m128 one = _mm_set1_ps(1.0f);
     const __m128 sign = _mm_set1_ps(-0.0f);
-    if (!k->simd) { kernel_run_range(k, values, first, end); return; }
+    if (!k->simd) { kernel_run_packet_range(k, values, first, end); return; }
     for (step = first; step < end; ++step) {
         GLuint i = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + i;
@@ -923,7 +985,7 @@ kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
         _mm_storeu_ps(values[i], result);
     }
 #else
-    kernel_run_range(k, values, first, end);
+    kernel_run_packet_range(k, values, first, end);
 #endif
 }
 

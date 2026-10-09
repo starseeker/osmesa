@@ -1822,14 +1822,84 @@ from 5.9% to 5.3% and batch execution from 3.8% to 3.2% with pruning.
 These profiles identify further targets; they do not explain all of the
 elapsed variation or establish that the portable regression is resolved.
 
+Portable packet dispatch
+
+The portable component executor now selects each operation once for all
+four lanes. The lane loop sits inside the operation case, and a local
+result packet separates input loads from output stores. This reduces
+repeated interpreter dispatch and lets ordinary C compilers combine lane
+operations. There are no new intrinsics, generated code or dependencies.
+Explicit SSE2 and native kernels retain their arithmetic paths.
+
+The scalar evaluator and _mesa_kernel_run remain an independent
+reference. Uniform preparation still uses the scalar evaluator. Packet
+operations retain its expressions, including rounding the double sqrt
+result to float before reciprocal, second-operand selection for equal or
+unordered min/max inputs, and nonzero predicates for selection. Quad
+finite differences retain their lane pairing and subtraction order.
+
+A differential fixture checks 7,600 mixed-lane graphs with a dependent,
+nonidentity schedule, scratch guards and invalid unused source indices.
+It includes signed zeros, subnormals, large values, infinities and NaNs.
+All non-NaN results compare bit for bit; negation, min/max and selection
+also compare NaN bits. GCC and Clang C99 tests pass with explicit SSE2
+removed, including builds with compiler vectorization disabled. The
+existing texture packet fixture also passes its 30,720 layout cases.
+
+All 99 JIT and 75 non-JIT CTests pass. The broader 23-case sanitizer
+selection found the previously documented signed left shift in byte
+blending; d693544 replaces it with bounded multiplication. The other
+22 checks pass, and all five full GLSL extension variants subsequently
+pass ASan/UBSan. Optimized GLSL/span/point tests pass again after that fix.
+Obol passes 474 tests with six skips on each of the fast VM, SSE2, native
+and portable-C backends. All four CAD/SG images match across backends and
+against bb25554, including a direct portable-C parent comparison. All
+1,007 dynamic exports are unchanged.
+
+Six alternating parent/current repetitions compare portable C with
+bb25554 on CPU 2 of the i7-8700K, GCC 13.3.0 at -O3. Library SIMD and JIT
+are disabled; normal compiler vectorization remains available. Grid 1
+uses three warmups and 24 measured frames, grid 32 two/twelve, and grid
+512 two/four. Runs are isolated from builds, tests and profiles. Median
+ns/pixel:
+
+Grid  Workload                       Previous    Packet
+----  ----------------------------- --------- ---------
+   1  Two lookups plus arithmetic       63.44     59.59
+   1  Varying normal lighting           77.41     50.86
+  32  Two lookups plus arithmetic       87.66     81.57
+  32  Varying normal lighting          104.85     71.53
+ 512  Two lookups plus arithmetic      350.58    326.59
+ 512  Varying normal lighting          434.24    337.50
+
+Normal lighting improves 22.3-34.3%, with 21.9-35.7% fewer instructions.
+Texture arithmetic improves 6.1-7.0%, with 13.2-20.7% fewer instructions.
+Lookup changes range from 1.0% slower to 1.7% faster and its instruction
+counts barely change; its direct sampler path bypasses this executor.
+Classic texture controls are unchanged on grid 1 and 1.4-1.6% slower on
+the other grids, limiting precision claims for small differences. Every
+per-mode/grid hash matches. These local results exceed the preceding
+portable lighting regression but do not establish cross-platform gains.
+
+Three-run control comparisons use grids 32/512 with the fast VM, SSE2
+and native backends. Native shader times change by less than 1%. SSE2
+lookup is 0.4-1.7% slower; lighting is 1.3% slower at grid 32 and 2.9%
+faster at grid 512, with almost unchanged instructions. Classic controls
+range from unchanged to 2.0% slower. VM lighting improves 1.7-2.4%, and
+its grid-512 instruction count falls 2.1%, although its source was not
+edited: the generated interpreter changes size again. Those build effects
+remain a separate investigation, not a claimed VM optimization here.
+All compared image hashes match.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
   unused generic exports; component-level liveness and more compact
   vertex layouts remain opportunities. Preserve built-in outputs and
   potentially read inputs when relative register addressing is present.
-* Profile the dense-normal regressions in the fast VM and portable C,
-  separating compiler/build effects from the changed vertex workload.
+* Reduce legacy-VM branch and fetch overhead. Its generated code remains
+  sensitive to unrelated rebuilds; use fixed workloads and counter
+  comparisons to distinguish source improvements from build effects.
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes and gathered
   span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.

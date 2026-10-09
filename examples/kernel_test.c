@@ -771,6 +771,74 @@ varying_exports(void)
     return 0;
 }
 
+/* Compare the portable packet executor with the scalar reference on a
+ * dependency chain whose schedule differs from storage order. Poison
+ * unused source indices to catch eager binary/ternary operand loads. */
+static int
+portable_packets(void)
+{
+    static const GLuint bits[] = {
+        0x00000000, 0x80000000, 0x3f800000, 0xbf800000,
+        0x3e000000, 0xbfa00000, 0x4b000001, 0xcb000001,
+        0x7f7fffff, 0xff7fffff, 0x00800000, 0x80800000,
+        0x00000001, 0x80000001, 0x7f800000, 0xff800000,
+        0x7fc01234, 0xffc05678, 0x3f800001, 0xbf7fffff
+    };
+    GLfloat samples[sizeof(bits) / sizeof(bits[0])];
+    struct mesa_kernel k;
+    struct mesa_kernel_node nodes[6];
+    GLuint schedule[6] = {0, 1, 2, 4, 3, 5};
+    struct scratch {
+        GLfloat before[4], values[6][4], after[4];
+    } reference, packet;
+    GLuint op, shift, offset, i, lane;
+    memset(&k, 0, sizeof(k));
+    memset(nodes, 0, sizeof(nodes));
+    memcpy(samples, bits, sizeof(samples));
+    k.nodes = nodes;
+    k.schedule = schedule;
+    k.count = 6;
+    k.input_count = 3;
+    nodes[3].op = MESA_K_SELECT;
+    nodes[3].src[0] = 2;
+    nodes[3].src[1] = 4;
+    nodes[3].src[2] = 1;
+    nodes[5].op = MESA_K_SUB;
+    nodes[5].src[0] = 3;
+    nodes[5].src[1] = 0;
+    for (op = MESA_K_QDX; op <= MESA_K_SELECT; ++op) {
+        nodes[4].op = (enum mesa_kernel_op) op;
+        nodes[4].src[0] = 0;
+        nodes[4].src[1] = op <= MESA_K_RSQ ? MESA_KERNEL_NONE : 1;
+        nodes[4].src[2] = op == MESA_K_SELECT ? 2 : MESA_KERNEL_NONE;
+        for (shift = 0; shift < sizeof(samples) / sizeof(samples[0]); ++shift)
+            for (offset = 0; offset < sizeof(samples) / sizeof(samples[0]); ++offset) {
+                memset(&reference, 0xa5, sizeof(reference));
+                for (i = 0; i < 3; ++i)
+                    for (lane = 0; lane < 4; ++lane)
+                        reference.values[i][lane] = samples[(shift + lane + i * offset) %
+                            (sizeof(samples) / sizeof(samples[0]))];
+                memcpy(&packet, &reference, sizeof(packet));
+                _mesa_kernel_run(&k, reference.values);
+                _mesa_kernel_execute(&k, packet.values);
+                CHECK(memcmp(reference.before, packet.before, sizeof(packet.before)) == 0);
+                CHECK(memcmp(reference.after, packet.after, sizeof(packet.after)) == 0);
+                CHECK(memcmp(reference.values, packet.values, 3 * sizeof(*packet.values)) == 0);
+                for (i = 3; i < 6; ++i)
+                    for (lane = 0; lane < 4; ++lane) {
+                        GLfloat want = reference.values[i][lane], actual = packet.values[i][lane];
+                        /* Arithmetic NaN payloads need not match, but
+                         * copying/sign selection must preserve their bits. */
+                        GLboolean copy = i == 4 && (op == MESA_K_NEG ||
+                            op == MESA_K_MIN || op == MESA_K_MAX || op == MESA_K_SELECT);
+                        CHECK((!copy && actual != actual && want != want) ||
+                            memcmp(&actual, &want, sizeof(actual)) == 0);
+                    }
+            }
+    }
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -778,6 +846,7 @@ int main(void)
     struct mesa_kernel *k;
     GLfloat (*values)[4];
     GLuint i, lane;
+    CHECK(portable_packets() == 0);
     CHECK(floor_vectors() == 0);
     CHECK(quad_derivatives() == 0);
     memset(&p, 0, sizeof(p));
