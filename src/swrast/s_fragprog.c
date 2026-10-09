@@ -242,9 +242,13 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
 	swrast->FragProgFastInstructions = program->Base.Instructions;
 	swrast->FragProgFastInstructionCount =
 	    program->Base.NumInstructions;
+        swrast->FragProgUniformsDirty = GL_TRUE;
     }
     fast = swrast->FragProgFast;
-    _mesa_prepare_fast_program(fast);
+    if (swrast->FragProgUniformsDirty) {
+        _mesa_prepare_fast_program(fast);
+        swrast->FragProgUniformsDirty = GL_FALSE;
+    }
     if (_mesa_execute_fast_fragment_span(fast, span->array->attribs,
                                          span->array->mask, start, end)) {
         if (swrast->FragProgStatsEnabled)

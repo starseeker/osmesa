@@ -235,6 +235,7 @@ typedef struct {
     const struct gl_program *FragProgFastSource;
     const struct prog_instruction *FragProgFastInstructions;
     GLuint FragProgFastInstructionCount;
+    GLboolean FragProgUniformsDirty;
     GLboolean FragProgStatsEnabled;
     unsigned long long FragProgSimdGroups;
     unsigned long long FragProgSimdFragments;
@@ -260,6 +261,7 @@ _swrast_update_texture_samplers(GLcontext *ctx);
 
 #define RENDER_START(SWctx, GLctx)			\
    do {							\
+      (SWctx)->FragProgUniformsDirty = GL_TRUE;		\
       if ((SWctx)->Driver.SpanRenderStart) {		\
          (*(SWctx)->Driver.SpanRenderStart)(GLctx);	\
       }							\

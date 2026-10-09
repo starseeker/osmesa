@@ -704,6 +704,7 @@ _swrast_Point(GLcontext *ctx, const SWvertex *v0)
 void
 _swrast_InvalidateState(GLcontext *ctx, GLbitfield new_state)
 {
+    SWRAST_CONTEXT(ctx)->FragProgUniformsDirty = GL_TRUE;
     if (SWRAST_DEBUG) {
 	_mesa_debug(ctx, "_swrast_InvalidateState\n");
     }
@@ -902,6 +903,10 @@ void
 _swrast_render_start(GLcontext *ctx)
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    /* A shared program's uniforms may change in another context between
+     * draws without setting this context's NewState flags. Refresh once
+     * per render batch, after any state parameters have been validated. */
+    swrast->FragProgUniformsDirty = GL_TRUE;
     if (swrast->Driver.SpanRenderStart)
 	swrast->Driver.SpanRenderStart(ctx);
     swrast->PointSpan.end = 0;
