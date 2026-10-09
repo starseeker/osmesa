@@ -59,6 +59,11 @@ no fog plane; uncertain component reads retain full setup. This applies
 to the existing VM as well as shader kernels; set
 OSMESA_DISABLE_SHADER_SETUP=1 to compare with full setup.
 
+Vertex layouts containing a four-float viewport position followed by
+four-float vectors and scalar fields use a portable C emitter without
+per-attribute indirect calls. Other layouts retain their existing emitters.
+OSMESA_DISABLE_FLOAT_VERTEX_EMIT=1 restores the previous selection.
+
 Useful diagnostic controls are:
 
 * `OSMESA_DISABLE_FAST_PROGRAM_VM=1`
@@ -1602,8 +1607,73 @@ viewport helpers.
 Further tiny-triangle work should include geometry processing and setup,
 as well as packet utilization and remaining sampler overhead.
 
+Float vertex emission
+
+The portable C vertex emitter now selects a direct adapter for a
+four-component viewport position followed by four-float vectors and
+scalar fields. It uses the existing inserts without an indirect call for
+every attribute. Vertex/attribute order, source strides, pointer updates
+and viewport arithmetic stay unchanged. Short vectors, converted colors
+and other layouts retain their previous emitters, including the existing
+classic fast paths. OSMESA_DISABLE_FLOAT_VERTEX_EMIT=1 disables this
+selection. No generated code, allocation or new ISA is needed.
+
+A private fixture compares 2,328 layouts with the generic emitter for
+each of 8-, 16- and 32-bit channels. It checks complete records, padding,
+source cursors, short-vector defaults, constant and padded input strides,
+special float values, viewport changes and overlapping input/output in
+both directions. A cross-record dependency also checks vertex ordering.
+Public comparisons toggle only emission and require bit-identical float
+and byte colors, depth, stencil and coverage across 28 arithmetic cases
+and 37 GLSL texture cases plus three ARB texture instructions.
+
+All 84 JIT and 63 non-JIT CTests and 13 targeted ASan/UBSan tests pass;
+the internal fixture also passes Clang C99 at -O3. Obol passes 474 tests
+with six existing skips on each backend. Its four CAD/SG images match
+each other and 1648fde. All 1,007 dynamic exports are unchanged.
+
+Six alternating parent/current repetitions compare 1648fde with this
+change, pinned to CPU 2 on the same i7-8700K/GCC 13.3.0 setup. Native
+requests render 1024x768 for 24 timed frames after three warm-ups on grid
+1, twelve after two warm-ups on grids 32 and 128, and four after two
+warm-ups on grid 512. Builds and correctness tests run separately. Median
+ns/pixel, with matching per-mode/grid framebuffer hashes throughout:
+
+Workload / grid                           Parent    Inlined
+------------------------------------- ---------- ----------
+GLSL linear lookup / 1                      16.59      16.57
+GLSL two lookups plus arithmetic / 1        32.06      32.08
+Classic texture control / 1                 16.97      16.95
+GLSL varying normal lighting / 1            14.68      14.60
+GLSL linear lookup / 128                    52.22      51.74
+GLSL two lookups plus arithmetic / 128      80.47      79.29
+Classic texture control / 128               30.34      30.32
+GLSL varying normal lighting / 128          47.31      46.31
+GLSL linear lookup / 512                   197.34     195.60
+GLSL two lookups plus arithmetic / 512     245.06     243.09
+Classic texture control / 512              134.06     134.63
+GLSL varying normal lighting / 512         209.24     205.19
+
+Varying lighting improves by about 2% on grids 128 and 512; texture gains
+are 0.8-1.5%. Grid-512 shader instruction counts fall by 1.5-2.0%.
+Grid-1/grid-32 elapsed changes are below 1%, as are the classic controls.
+An earlier three-run pilot had mixed sub-2% changes, including slower
+grid-128 texture arithmetic, so these small timing differences need
+caution. Classic still has a different image and remains a throughput
+control rather than an equivalent-work test. These local results do not
+establish a general application speedup or gains on other CPUs.
+
+A separate three-run comparison toggles emission within the same build
+on grid 512. Lookup changes from 198.09 to 193.50 ns/pixel and varying
+lighting from 205.81 to 204.59, with instruction counts down 1.8-2.0%.
+Hashes match; the differing elapsed gains again limit precision claims.
+
 The next stages should address the costs the measurements leave exposed:
 
+* Remove unused vertex outputs and reduce vertex copying and triangle
+  setup. The render input mask still includes every written generic
+  varying. Point-size metadata aliases generic varying zero, so separating
+  those contracts is necessary before safely pruning the vertex layout.
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes and gathered
   span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.

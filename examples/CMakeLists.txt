@@ -60,6 +60,18 @@ foreach (variant scalar debug)
   add_test(NAME osmesa_color_convert_${variant} COMMAND color_convert_test_${variant})
 endforeach ()
 
+# Compare private vertex emitters directly, including float defaults,
+# overlapping records and the color conversions retained by the fallback.
+foreach (bits 8 16 32)
+  add_executable(vertex_emit_test_${bits}
+    vertex_emit_test.c ../src/tnl/t_vertex_generic.c)
+  target_include_directories(vertex_emit_test_${bits} PRIVATE
+    ../src/main ../src/glapi ../src/tnl)
+  target_compile_definitions(vertex_emit_test_${bits} PRIVATE CHAN_BITS=${bits})
+  target_link_libraries(vertex_emit_test_${bits} ${M_LIBRARY})
+  add_test(NAME osmesa_vertex_emit_${bits} COMMAND vertex_emit_test_${bits})
+endforeach ()
+
 # Exercise the real C sampler with padded rows and driver fetch overrides
 # without exposing private library symbols. Cover all GLchan layouts and
 # compile the 8-bit fallback without any SIMD intrinsics.
@@ -155,10 +167,23 @@ if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_span_gather_native COMMAND shader_span_test --gather)
   set_tests_properties(osmesa_shader_span_gather_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_shader_emit_native COMMAND shader_span_test --emit)
+  set_tests_properties(osmesa_shader_emit_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_setup_native COMMAND shader_span_test --setup)
   set_tests_properties(osmesa_shader_setup_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
+
+add_test(NAME osmesa_shader_emit COMMAND shader_span_test --emit)
+set_tests_properties(osmesa_shader_emit PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+add_test(NAME osmesa_shader_emit_kernel COMMAND shader_span_test --emit)
+set_tests_properties(osmesa_shader_emit_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_emit_portable COMMAND shader_span_test --emit)
+set_tests_properties(osmesa_shader_emit_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 
 add_executable(shader_texture_test shader_texture_test.c)
 target_link_libraries(shader_texture_test osmesa ${M_LIBRARY})
@@ -180,6 +205,15 @@ set_tests_properties(osmesa_shader_texture_plan PROPERTIES
 add_test(NAME osmesa_shader_texture_gather COMMAND shader_texture_test --gather)
 set_tests_properties(osmesa_shader_texture_gather PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_texture_emit COMMAND shader_texture_test --emit)
+set_tests_properties(osmesa_shader_texture_emit PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+add_test(NAME osmesa_shader_texture_emit_kernel COMMAND shader_texture_test --emit)
+set_tests_properties(osmesa_shader_texture_emit_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_texture_emit_portable COMMAND shader_texture_test --emit)
+set_tests_properties(osmesa_shader_texture_emit_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_texture_blocks_portable COMMAND shader_texture_test --blocks)
 set_tests_properties(osmesa_shader_texture_blocks_portable PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -228,6 +262,9 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_texture_gather_native COMMAND shader_texture_test --gather)
   set_tests_properties(osmesa_shader_texture_gather_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_shader_texture_emit_native COMMAND shader_texture_test --emit)
+  set_tests_properties(osmesa_shader_texture_emit_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   set_tests_properties(osmesa_shader_texture_span_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")

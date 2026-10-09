@@ -948,6 +948,35 @@ EMIT4(insert_4f_viewport_4, insert_4ub_4f_rgba_4, insert_2f_2, insert_2f_2, emit
 EMIT4(insert_4f_viewport_4, insert_4ub_4f_bgra_4, insert_2f_2, insert_2f_2,  emit_viewport4_bgra4_st2_st2)
 EMIT4(insert_4f_4, insert_4ub_4f_rgba_4, insert_2f_2, insert_2f_2, emit_xyzw4_rgba4_st2_st2)
 
+/* Shader outputs commonly consist of a viewport position, float vectors
+ * and scalar fields such as point size. Inline their established inserts
+ * instead of dispatching a callback for every attribute of every vertex.
+ * Preserve vertex/attribute order, source strides and pointer advancement;
+ * short vectors and converted colors retain the generic emitter. */
+static void
+emit_float_attributes(GLcontext *ctx, GLuint count, GLubyte *v)
+{
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
+    struct tnl_clipspace_attr *a = vtx->attr;
+    const GLuint attr_count = vtx->attr_count;
+    const GLuint stride = vtx->vertex_size;
+    GLuint i, j;
+
+    for (i = 0; i < count; ++i, v += stride) {
+        const GLfloat *in = (const GLfloat *) a[0].inputptr;
+        a[0].inputptr += a[0].inputstride;
+        insert_4f_viewport_4(a, v + a[0].vertoffset, in);
+        for (j = 1; j < attr_count; ++j) {
+            in = (const GLfloat *) a[j].inputptr;
+            a[j].inputptr += a[j].inputstride;
+            if (a[j].emit == insert_4f_4)
+                insert_4f_4(a + j, v + a[j].vertoffset, in);
+            else
+                insert_1f_1(a + j, v + a[j].vertoffset, in);
+        }
+    }
+}
+
 
 /* Use the codegen paths to select one of a number of hardwired
  * fastpaths.
@@ -999,6 +1028,18 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
 	    break;
     }
 
+    if (!func && vtx->attr_count &&
+        vtx->attr[0].emit == insert_4f_viewport_4) {
+        const char *disable = getenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT");
+        GLuint j;
+        for (j = 1; j < vtx->attr_count; ++j)
+            if (vtx->attr[j].emit != insert_4f_4 &&
+                vtx->attr[j].emit != insert_1f_1)
+                break;
+        if (j == vtx->attr_count &&
+            !(disable && disable[0] && disable[0] != '0'))
+            func = emit_float_attributes;
+    }
     vtx->emit = func;
 }
 
