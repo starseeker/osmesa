@@ -21,13 +21,8 @@ static GLboolean
 kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                       GLuint first, GLuint end, GLuint label)
 {
-    GLuint step, i;
-    /* Registers do not survive a return to the C scheduler. Reset only
-     * resident mappings, keeping compilation linear for many short ranges. */
-    for (i = 0; i < 10; ++i)
-        if (Dst->resident[i] != MESA_KERNEL_NONE)
-            Dst->registers[Dst->resident[i]] = -1;
-    memset(Dst->resident, 0xff, sizeof(Dst->resident));
+    GLuint step, i, block_end = first, guard = MESA_KERNEL_NONE, skip = 0;
+    const GLuint label_base = k->texture_count ? k->stage_count : 1;
     |.code
     |=>label:
     /* ENDBR64 is a nop on CPUs without CET. It permits indirect entry
@@ -47,11 +42,36 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
     for (step = first; step < end; ++step) {
         GLuint id = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + id;
+        const GLboolean uniform_select = n->op == MESA_K_SELECT &&
+            k->nodes[n->src[0]].uniform;
 #ifndef _WIN32
         GLuint slot = 10;
 #endif
-        kernel_x64_load(Dst, n->src[0], 0);
-        if (n->op > MESA_K_RSQ) kernel_x64_load(Dst, n->src[1], 1);
+        if (step == block_end) {
+            if (guard != MESA_KERNEL_NONE) {
+                |=>skip:
+            }
+            block_end = k->guards && k->guard_end[step] < end ?
+                k->guard_end[step] : end;
+            guard = k->guards ? k->guards[id] : MESA_KERNEL_NONE;
+            skip = label_base + 3 * step;
+            /* Registers do not survive skipped blocks or C scheduler
+             * returns. Producers spill values live beyond their block.
+             * Reset only resident mappings to keep compilation linear. */
+            for (i = 0; i < 10; ++i)
+                if (Dst->resident[i] != MESA_KERNEL_NONE)
+                    Dst->registers[Dst->resident[i]] = -1;
+            memset(Dst->resident, 0xff, sizeof(Dst->resident));
+            if (guard != MESA_KERNEL_NONE) {
+                /* Generated liveness predicates are canonical +0 or +1. */
+                | cmp dword [rax + guard * 16], 0
+                | je =>skip
+            }
+        }
+        if (!uniform_select) {
+            kernel_x64_load(Dst, n->src[0], 0);
+            if (n->op > MESA_K_RSQ) kernel_x64_load(Dst, n->src[1], 1);
+        }
         switch (n->op) {
         case MESA_K_QDX:
             | movaps xmm1, xmm0
@@ -153,6 +173,21 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
             | andps xmm0, xmm4
             break;
         case MESA_K_SELECT:
+            if (uniform_select) {
+                const GLuint otherwise = label_base + 3 * step + 1;
+                const GLuint selected = otherwise + 1;
+                /* Do not load an inactive arm: its scratch can be undefined.
+                 * Both signs of zero are false, and NaNs remain true. */
+                | mov edx, [rax + n->src[0] * 16]
+                | and edx, 0x7fffffff
+                | je =>otherwise
+                kernel_x64_load(Dst, n->src[1], 0);
+                | jmp =>selected
+                |=>otherwise:
+                kernel_x64_load(Dst, n->src[2], 0);
+                |=>selected:
+                break;
+            }
             kernel_x64_load(Dst, n->src[2], 2);
             | xorps xmm3, xmm3
             | cmpps xmm0, xmm3, 4
@@ -192,10 +227,13 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         Dst->resident[slot] = id;
         Dst->registers[id] = slot + 6;
         | movaps xmm(slot + 6), xmm0
-        if (Dst->outputs[id] || Dst->last_use[id] >= end) {
+        if (Dst->outputs[id] || Dst->last_use[id] >= block_end) {
             | movups [rax + id * 16], xmm0
         }
 #endif
+    }
+    if (guard != MESA_KERNEL_NONE) {
+        |=>skip:
     }
     | ret
     return GL_TRUE;
@@ -224,7 +262,7 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     dasm_init(Dst, 1);
     dasm_setupglobal(Dst, NULL, 0);
     dasm_setup(Dst, kernel_actions);
-    dasm_growpc(Dst, k->texture_count ? k->stage_count : 1);
+    dasm_growpc(Dst, (k->texture_count ? k->stage_count : 1) + 3 * k->count);
     if (!k->texture_count)
         return kernel_x64_emit_range(Dst, k, first, k->count, 0);
     for (i = 0; i < k->stage_count; ++i) {

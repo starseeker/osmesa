@@ -2340,11 +2340,91 @@ The e5c5af4/current medians are 161.39/89.92 ms for 2,048 triangles and
 All 12 images match the saved performance-stage images. These timing runs
 follow all builds and correctness checks.
 
+Uniform guards for compiled arithmetic
+
+The component compiler now propagates demand backward from observable
+outputs. A select with a uniform condition demands only its selected arm;
+shared values join the predicates from every user. The resulting guards
+are uniform expressions evaluated in the existing draw prelude. Cached
+code captures no uniform values and needs no recompilation when they
+change. Canonical +0/+1 metadata permits Boolean identities without
+applying unsafe floating-point x*0 or x+0 transformations.
+
+Portable C and SSE2 skip consecutive arithmetic ranges with the same
+false guard. DynASM emits the equivalent jumps, preserving live values
+across range boundaries. Uniform selects load only the selected source,
+whose alternative may have no initialized scratch value. The scalar
+reference evaluator still computes the full graph. Input adapters still
+load all statically live inputs, and sampler coordinates/predicates remain
+defined for the existing eager gather contract. Compilation retains the
+existing node bound and atomic VM fallback on rejection or allocation
+failure. No public API or external dependency is added.
+SSE2 loads binary operands in their opcode cases, avoiding an additional
+uniform-select check for every ordinary arithmetic operation.
+
+The direct regression changes two uniform conditions across 147 packets
+in native, SSE2 and portable execution. It checks nested branches, shared
+values used by both arms, signed zeros, NaNs, infinities and twenty live
+vectors that force spills. Independent expected outputs and 11,802
+untouched scratch checks verify results and skipped work. Texture tests
+also cover uniform true/false branches around sampler stages.
+
+Full suites pass 100 tests with JIT and 76 without it; 15 targeted
+ASan/UBSan tests pass. The final direct fixture passes portable and native
+sanitizer runs. Valgrind reports no errors or leaks in the native compiler
+fixture or GLSL suite. Obol passes 474 rendering tests with six skips
+under reference, decoded and native requests. Its five shaded workloads
+on small and dense geometry match parent images under all five executor
+settings. All 1,007 dynamic exports remain unchanged.
+Clang at -O3 also passes the direct backend fixture. A debugger confirms
+entry into Obol's native authored-normal fragment kernel: 265 total
+values, 105 uniform values, 17 inputs and 143 arithmetic nodes. For the
+tested uniform state, 117 arithmetic nodes have guards and 86 are skipped.
+
+Six alternating parent/current repetitions compare 71242d1 on CPU 2 of
+the i7-8700K with GCC 13.3 at -O3, 512x512, two warmups and seven measured
+frames after shader-uniform probes. Workload order reverses on alternate
+repetitions. Values below are medians of within-run medians; counters
+cover setup, probes and warmups too. Builds, tests and debugger checks
+run separately. Warm-frame milliseconds:
+
+Workload / backend                Triangles       Parent      Current
+-------------------------------- ---------- ------------ ------------
+Authored normal / portable C          2,048        34.57        20.58
+Authored normal / SSE2                2,048        25.05        16.12
+Authored normal / native              2,048         9.12         7.34
+Authored normal / portable C        524,288       239.01       198.83
+Authored normal / SSE2              524,288       186.16       156.21
+Authored normal / native            524,288       107.02       100.66
+Face normal / portable C              2,048        28.76        27.19
+Face normal / SSE2                    2,048        18.79        17.27
+Face normal / native                  2,048         9.25         9.03
+Face normal / portable C            524,288       189.37       182.10
+Face normal / SSE2                  524,288       143.35       133.22
+Face normal / native                524,288        92.95        90.19
+
+Authored-normal frame times fall 40.5%/35.6%/19.5% on small geometry and
+16.8%/16.1%/5.9% on dense geometry for C/SSE2/native. Process instructions
+fall 36.0%/31.6%/18.2% and 14.2%/14.4%/4.6%, respectively. Face-lighting
+changes are smaller; dense portable instructions rise 0.3% despite its
+3.8% lower frame-time median. Generic lighting still uses decoded fragment
+execution: small frames change from 97.39 to 97.85 ms and dense frames
+from 177.16 to 168.53 ms.
+
+Timing variability remains material. Small native authored-normal repeat
+medians span 8.85-9.38 ms in the parent and 6.90-15.59 ms currently.
+Classic controls have essentially identical instruction counts, with
+medians 2.40/2.37 ms and 67.83/66.85 ms; an individual small parent repeat
+reaches 4.83 ms and a dense current repeat reaches 91.12 ms. Instruction
+and cycle reductions support the authored-normal result; smaller timing
+differences are less conclusive. All 192 runs retain their image hashes
+and all 16 saved parent/current image pairs match.
+
 The next stages should address the costs the measurements leave exposed:
 
-* Preserve uniform-controlled branches or specialize their inactive work
-  at safe draw boundaries. Validate uniform changes and program caching;
-  inactive derivative work and unused inputs are both potential savings.
+* Extend conditional liveness to input loads and sampler coordinates, and
+  reduce uniform-guard overhead for mixed varying/uniform control flow.
+  Generic lighting still needs native loops and indexed-uniform support.
 * Extend the shaded consumer to CAD assemblies, imported models and state
   changes; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit

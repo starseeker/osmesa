@@ -88,6 +88,14 @@ kernel_intern(struct kernel_builder *b, struct mesa_kernel_node node)
     }
     /* Compare float bit patterns: +0 and -0 must not become aliases. */
     memcpy(&bits, &node.literal, sizeof(bits));
+    node.boolean = (node.op >= MESA_K_EQ && node.op <= MESA_K_GE) ||
+        (node.op == MESA_K_CONST && (bits == 0 || node.literal == 1.0f));
+    if (node.op == MESA_K_MIN || node.op == MESA_K_MAX || node.op == MESA_K_MUL)
+        node.boolean = k->nodes[node.src[0]].boolean &&
+            k->nodes[node.src[1]].boolean;
+    if (node.op == MESA_K_SELECT)
+        node.boolean = k->nodes[node.src[1]].boolean &&
+            k->nodes[node.src[2]].boolean;
     hash = (hash ^ node.op) * 16777619u;
     hash = (hash ^ bits) * 16777619u;
     hash = (hash ^ node.file) * 16777619u;
@@ -158,6 +166,24 @@ kernel_op(struct kernel_builder *b, enum mesa_kernel_op op,
         }
         constant &= b->kernel->nodes[n.src[i]].op == MESA_K_CONST;
         value[i] = b->kernel->nodes[n.src[i]].literal;
+    }
+    /* Only proven +0/+1 operands admit these identities. They remove
+     * redundant branch-mask work without changing ordinary FP arithmetic. */
+    if (arity == 2 && (op == MESA_K_MIN || op == MESA_K_MAX || op == MESA_K_MUL) &&
+        b->kernel->nodes[a].boolean && b->kernel->nodes[c].boolean) {
+        if (a == c) return a;
+        for (i = 0; i < 2; ++i)
+            if (b->kernel->nodes[n.src[i]].op == MESA_K_CONST) {
+                GLboolean absorbing = value[i] == (op == MESA_K_MAX ? 1.0f : 0.0f);
+                return n.src[absorbing ? i : 1 - i];
+            }
+    }
+    if (op == MESA_K_SELECT && b->kernel->nodes[c].op == MESA_K_CONST &&
+        b->kernel->nodes[d].op == MESA_K_CONST &&
+        b->kernel->nodes[c].boolean && b->kernel->nodes[d].boolean) {
+        GLuint zero = value[1] == 0.0f ? c : d;
+        if (value[1] == 1.0f && b->kernel->nodes[a].boolean) return a;
+        return kernel_op(b, value[1] == 1.0f ? MESA_K_NE : MESA_K_EQ, a, zero, 0);
     }
     if (constant)
         return kernel_literal(b, kernel_scalar(op, value[0],
@@ -484,6 +510,90 @@ kernel_texture_stages(struct mesa_kernel *k)
     return GL_TRUE;
 }
 
+/* These identities apply only to the finite 0/1 predicates constructed
+ * here, never to ordinary shader arithmetic or NaN-bearing conditions. */
+static GLuint
+kernel_guard_join(struct kernel_builder *b, GLuint a, GLuint c,
+                  GLuint zero, GLuint one)
+{
+    if (a == c || c == zero || a == one) return a;
+    if (a == zero || c == one) return c;
+    return kernel_op(b, MESA_K_MAX, a, c, 0);
+}
+
+static GLuint
+kernel_guard_and(struct kernel_builder *b, GLuint a, GLuint c,
+                 GLuint zero, GLuint one)
+{
+    if (a == c || c == one || a == zero) return a;
+    if (a == one || c == zero) return c;
+    return kernel_op(b, MESA_K_MUL, a, c, 0);
+}
+
+/* Propagate demand backward through the value DAG. A uniform select only
+ * needs its chosen arm. Shared values join all their users' predicates,
+ * so CSE cannot make a value disappear from another live branch. Guards
+ * are themselves uniform SSA expressions and run in the draw prelude;
+ * the compiled object never captures a uniform value or context pointer. */
+static GLboolean
+kernel_uniform_guards(struct kernel_builder *b, GLuint zero, GLuint one)
+{
+    struct mesa_kernel *k = b->kernel;
+    const GLuint count = k->count;
+    GLuint *demand, i, c;
+    GLboolean conditional = GL_FALSE;
+    for (i = 0; i < count; ++i) {
+        const struct mesa_kernel_node *n = k->nodes + i;
+        if (n->op == MESA_K_SELECT && !n->uniform &&
+            k->nodes[n->src[0]].uniform) conditional = GL_TRUE;
+    }
+    if (!conditional) return GL_TRUE;
+    demand = (GLuint *) malloc(count * sizeof(*demand));
+    if (!demand) return GL_FALSE;
+    for (i = 0; i < count; ++i) demand[i] = zero;
+    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+        for (c = 0; c < 4; ++c)
+            if (k->output[i][c] != MESA_KERNEL_NONE)
+                demand[k->output[i][c]] = one;
+    for (i = count; i-- > 0 && !b->failed;) {
+        /* Interning guards may reallocate nodes. Keep this node by value. */
+        const struct mesa_kernel_node n = k->nodes[i];
+        GLuint guard = demand[i];
+        if (guard == zero) continue;
+        if (n.op == MESA_K_SELECT && !n.uniform &&
+            k->nodes[n.src[0]].uniform) {
+            GLuint yes = k->nodes[n.src[0]].boolean ? n.src[0] :
+                kernel_op(b, MESA_K_NE, n.src[0], zero, 0);
+            GLuint no = kernel_op(b, MESA_K_EQ, n.src[0], zero, 0);
+            yes = kernel_guard_and(b, guard, yes, zero, one);
+            no = kernel_guard_and(b, guard, no, zero, one);
+            demand[n.src[0]] = kernel_guard_join(b, demand[n.src[0]], guard, zero, one);
+            demand[n.src[1]] = kernel_guard_join(b, demand[n.src[1]], yes, zero, one);
+            demand[n.src[2]] = kernel_guard_join(b, demand[n.src[2]], no, zero, one);
+        } else {
+            /* The sampler adapter gathers coordinates before applying its
+             * per-lane predicate. Keep those inputs defined, even when a
+             * later uniform select does not consume the sample result. */
+            if (n.op == MESA_K_TEXTURE) guard = one;
+            for (c = 0; c < kernel_arity(n.op); ++c)
+                demand[n.src[c]] = kernel_guard_join(b, demand[n.src[c]], guard, zero, one);
+        }
+    }
+    if (!b->failed) {
+        k->guards = (GLuint *) malloc(k->count * sizeof(*k->guards));
+        if (k->guards) {
+            for (i = 0; i < k->count; ++i) {
+                const struct mesa_kernel_node *n = k->nodes + i;
+                k->guards[i] = i < count && !n->uniform &&
+                    n->op > MESA_K_PARAM && n->op != MESA_K_TEXTURE &&
+                    demand[i] != one ? demand[i] : MESA_KERNEL_NONE;
+            }
+        }
+    }
+    free(demand);
+    return !b->failed && k->guards != NULL;
+}
+
 /* Mark from observable outputs, then compact in topological order.
  * Unused components and intermediate moves disappear before execution. */
 static GLboolean
@@ -492,6 +602,11 @@ kernel_compact(struct mesa_kernel *k)
     GLuint *map = (GLuint *) calloc(k->count, sizeof(*map));
     GLuint i, c, count = 0;
     if (!map) return GL_FALSE;
+    /* Guard expressions were appended after the values they protect.
+     * Seed them before the reverse walk so their dependencies are seen. */
+    if (k->guards)
+        for (i = 0; i < k->count; ++i)
+            if (k->guards[i] != MESA_KERNEL_NONE) map[k->guards[i]] = 1;
     for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
         for (c = 0; c < 4; ++c)
             if (k->output[i][c] != MESA_KERNEL_NONE)
@@ -500,13 +615,20 @@ kernel_compact(struct mesa_kernel *k)
         if (map[i])
             for (c = 0; c < kernel_arity(k->nodes[i].op); ++c)
                 map[k->nodes[i].src[c]] = 1;
+    /* Guards can point forward, unlike ordinary operands. Assign every
+     * surviving index before rewriting either kind of reference. */
+    for (i = 0; i < k->count; ++i)
+        map[i] = map[i] ? count++ : MESA_KERNEL_NONE;
+    count = 0;
     for (i = 0; i < k->count; ++i) {
         struct mesa_kernel_node n;
-        if (!map[i]) continue;
-        map[i] = count;
+        if (map[i] == MESA_KERNEL_NONE) continue;
         n = k->nodes[i];
         for (c = 0; c < kernel_arity(n.op); ++c)
             n.src[c] = map[n.src[c]];
+        if (k->guards)
+            k->guards[count] = k->guards[i] == MESA_KERNEL_NONE ?
+                MESA_KERNEL_NONE : map[k->guards[i]];
         k->nodes[count++] = n;
         if (n.op == MESA_K_QDX || n.op == MESA_K_QDY) k->quad = GL_TRUE;
         if (!n.uniform && n.op <= MESA_K_PARAM)
@@ -538,6 +660,17 @@ kernel_compact(struct mesa_kernel *k)
     for (i = 0; i < k->count; ++i)
         if (!k->nodes[i].uniform && k->nodes[i].op > MESA_K_PARAM)
             k->schedule[count++] = i;
+    if (k->guards) {
+        GLuint end = k->count;
+        k->guard_end = (GLuint *) malloc(k->count * sizeof(*k->guard_end));
+        if (!k->guard_end) return GL_FALSE;
+        for (i = k->count; i-- > 0;) {
+            if (i + 1 < k->count &&
+                k->guards[k->schedule[i]] != k->guards[k->schedule[i + 1]])
+                end = i + 1;
+            k->guard_end[i] = end;
+        }
+    }
     return kernel_group_inputs(k) && kernel_texture_stages(k);
 }
 
@@ -711,7 +844,9 @@ _mesa_kernel_create(const struct gl_program *program)
                 for (c = 0; c < 4; ++c)
                     k->output[i][c] = MESA_KERNEL_NONE;
     }
-    if (b->failed || !ended || !k->count || !kernel_compact(k)) {
+    if (b->failed || !ended || !k->count ||
+        !kernel_uniform_guards(b, zero, kernel_literal(b, 1.0f)) ||
+        !kernel_compact(k)) {
         _mesa_kernel_destroy(k);
         k = NULL;
     }
@@ -783,6 +918,8 @@ _mesa_kernel_destroy(struct mesa_kernel *kernel)
     _mesa_kernel_native_destroy(kernel);
     free(kernel->nodes);
     free(kernel->schedule);
+    free(kernel->guards);
+    free(kernel->guard_end);
     free(kernel->input_groups);
     free(kernel->textures);
     free(kernel->stages);
@@ -902,6 +1039,11 @@ kernel_run_packet_range(const struct mesa_kernel *k, GLfloat (*values)[4],
         PACKET_BINARY(MESA_K_GE, a[lane] >= b[lane] ? 1.0f : 0.0f);
         case MESA_K_SELECT: {
             const GLfloat *b = values[n->src[1]], *c = values[n->src[2]];
+            /* The inactive arm may have been skipped entirely. */
+            if (k->nodes[n->src[0]].uniform) {
+                memcpy(result, a[0] != 0.0f ? b : c, sizeof(result));
+                break;
+            }
             for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane)
                 result[lane] = a[lane] != 0.0f ? b[lane] : c[lane];
             break;
@@ -915,8 +1057,8 @@ kernel_run_packet_range(const struct mesa_kernel *k, GLfloat (*values)[4],
 }
 
 static void
-kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
-                     GLuint first, GLuint end)
+kernel_execute_arithmetic_range(const struct mesa_kernel *k, GLfloat (*values)[4],
+                                GLuint first, GLuint end)
 {
 #if KERNEL_SSE2
     GLuint step;
@@ -927,10 +1069,14 @@ kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
     for (step = first; step < end; ++step) {
         GLuint i = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + i;
-        __m128 a, b = zero, c, result;
+        __m128 a, c, result;
         a = _mm_loadu_ps(values[n->src[0]]);
-        if (kernel_arity(n->op) > 1)
-            b = _mm_loadu_ps(values[n->src[1]]);
+#define SIMD_BINARY(op, expr) \
+        case op: { \
+            const __m128 b = _mm_loadu_ps(values[n->src[1]]); \
+            result = (expr); \
+            break; \
+        }
         switch (n->op) {
         case MESA_K_QDX:
             result = _mm_sub_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3,3,1,1)),
@@ -962,31 +1108,57 @@ kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
         case MESA_K_RSQ:
             result = _mm_div_ps(one, _mm_sqrt_ps(_mm_andnot_ps(sign, a)));
             break;
-        case MESA_K_ADD: result = _mm_add_ps(a, b); break;
-        case MESA_K_SUB: result = _mm_sub_ps(a, b); break;
-        case MESA_K_MUL: result = _mm_mul_ps(a, b); break;
+        SIMD_BINARY(MESA_K_ADD, _mm_add_ps(a, b));
+        SIMD_BINARY(MESA_K_SUB, _mm_sub_ps(a, b));
+        SIMD_BINARY(MESA_K_MUL, _mm_mul_ps(a, b));
         /* SSE min/max choose the second operand for equal or unordered
          * values, matching the scalar conditional expressions. */
-        case MESA_K_MIN: result = _mm_min_ps(a, b); break;
-        case MESA_K_MAX: result = _mm_max_ps(a, b); break;
-        case MESA_K_EQ: result = _mm_and_ps(_mm_cmpeq_ps(a, b), one); break;
-        case MESA_K_NE: result = _mm_and_ps(_mm_cmpneq_ps(a, b), one); break;
-        case MESA_K_LT: result = _mm_and_ps(_mm_cmplt_ps(a, b), one); break;
-        case MESA_K_LE: result = _mm_and_ps(_mm_cmple_ps(a, b), one); break;
-        case MESA_K_GT: result = _mm_and_ps(_mm_cmpgt_ps(a, b), one); break;
-        case MESA_K_GE: result = _mm_and_ps(_mm_cmpge_ps(a, b), one); break;
-        case MESA_K_SELECT:
+        SIMD_BINARY(MESA_K_MIN, _mm_min_ps(a, b));
+        SIMD_BINARY(MESA_K_MAX, _mm_max_ps(a, b));
+        SIMD_BINARY(MESA_K_EQ, _mm_and_ps(_mm_cmpeq_ps(a, b), one));
+        SIMD_BINARY(MESA_K_NE, _mm_and_ps(_mm_cmpneq_ps(a, b), one));
+        SIMD_BINARY(MESA_K_LT, _mm_and_ps(_mm_cmplt_ps(a, b), one));
+        SIMD_BINARY(MESA_K_LE, _mm_and_ps(_mm_cmple_ps(a, b), one));
+        SIMD_BINARY(MESA_K_GT, _mm_and_ps(_mm_cmpgt_ps(a, b), one));
+        SIMD_BINARY(MESA_K_GE, _mm_and_ps(_mm_cmpge_ps(a, b), one));
+        case MESA_K_SELECT: {
+            __m128 b;
+            if (k->nodes[n->src[0]].uniform) {
+                GLuint source = n->src[values[n->src[0]][0] != 0.0f ? 1 : 2];
+                result = _mm_loadu_ps(values[source]);
+                break;
+            }
+            b = _mm_loadu_ps(values[n->src[1]]);
             a = _mm_cmpneq_ps(a, zero);
             c = _mm_loadu_ps(values[n->src[2]]);
             result = _mm_or_ps(_mm_and_ps(a, b), _mm_andnot_ps(a, c));
             break;
+        }
         default: continue;
         }
+#undef SIMD_BINARY
         _mm_storeu_ps(values[i], result);
     }
 #else
     kernel_run_packet_range(k, values, first, end);
 #endif
+}
+
+static void
+kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
+                     GLuint first, GLuint end)
+{
+    if (!k->guards) {
+        kernel_execute_arithmetic_range(k, values, first, end);
+        return;
+    }
+    while (first < end) {
+        GLuint guard = k->guards[k->schedule[first]];
+        GLuint next = k->guard_end[first] < end ? k->guard_end[first] : end;
+        if (guard == MESA_KERNEL_NONE || values[guard][0] != 0.0f)
+            kernel_execute_arithmetic_range(k, values, first, next);
+        first = next;
+    }
 }
 
 void

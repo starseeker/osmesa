@@ -416,11 +416,16 @@ texture_packets(void)
     instruction(inst + 3, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
     instruction(inst + 4, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
     p.NumInstructions = 5;
-    {
-        struct mesa_kernel *k = _mesa_kernel_create(&p);
+    for (variant = 0; variant < 3; ++variant) {
+        struct mesa_kernel *k;
         struct sample_check check = {0};
         GLfloat (*values)[4];
         GLuint i, lane;
+        /* The uniform cases exercise guarded arithmetic ranges around
+         * the sampler, including a completely inactive sample. */
+        inst[0].SrcReg[0].File = variant ? PROGRAM_LOCAL_PARAM : PROGRAM_INPUT;
+        p.LocalParams[0][0] = variant == 2 ? 1.0f : 0.0f;
+        k = _mesa_kernel_create(&p);
         CHECK(k && k->texture_count == 1 && !k->texture_color);
         values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
         CHECK(values);
@@ -429,7 +434,9 @@ texture_packets(void)
             if (k->nodes[i].op == MESA_K_INPUT)
                 for (lane = 0; lane < 4; ++lane) values[i][lane] = (GLfloat) lane - 1;
         _mesa_kernel_execute_textured(k, values, 5, test_sample, &check);
-        CHECK(check.calls == 1 && check.masks[0] == 4 && check.pc[0] == 2);
+        CHECK(check.calls == (variant == 1 ? 0 : 1));
+        if (check.calls)
+            CHECK(check.masks[0] == (variant ? 5 : 4) && check.pc[0] == 2);
         free(values);
         CHECK(texture_batch_compare(k, &p) == 0);
         _mesa_kernel_destroy(k);
@@ -839,6 +846,141 @@ portable_packets(void)
     return 0;
 }
 
+/* Demand can guard values defined before an IF, and a common subexpression
+ * can be needed by either arm. Keep twenty vectors live to force native
+ * spills across guarded ranges, then change both uniform flags repeatedly
+ * without replacing the kernel. Poison checks prove inactive arithmetic
+ * was skipped, in addition to checking the observable result. */
+static int
+uniform_guard_packets(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[64];
+    struct mesa_kernel *k;
+    GLfloat (*values)[4];
+    GLfloat flags[7] = {0, -0.0f, 1, -1};
+    const GLuint exceptional[3] = {0x7fc01234, 0x7f800000, 0xff800000};
+    const GLfloat poison[4] = {-12345, -12345, -12345, -12345};
+    GLuint pc = 0, outer, inner, outerElse, innerElse, i, c, lane;
+    GLuint a, b, mode, cases = 0, skipped = 0;
+    memset(&p, 0, sizeof(p));
+    memcpy(flags + 4, exceptional, sizeof(exceptional));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+    for (i = 0; i < 20; ++i) {
+        instruction(inst + pc, OPCODE_ADD, PROGRAM_TEMPORARY, i, WRITEMASK_XYZW);
+        inst[pc].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+        inst[pc++].SrcReg[1].Index = i + 1;
+        for (c = 0; c < 4; ++c) p.LocalParams[i + 1][c] = i + c;
+    }
+    instruction(inst + pc, OPCODE_MUL, PROGRAM_TEMPORARY, 20, WRITEMASK_XYZW);
+    inst[pc++].SrcReg[1].Index = 1;
+    instruction(inst + pc, OPCODE_MOV, PROGRAM_TEMPORARY, 30, WRITEMASK_X);
+    inst[pc].CondUpdate = 1;
+    inst[pc].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    inst[pc++].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    outer = pc++;
+    instruction(inst + outer, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+    inst[outer].SrcReg[0].File = PROGRAM_UNDEFINED;
+    inst[outer].DstReg.CondMask = COND_NE;
+    inst[outer].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    instruction(inst + pc, OPCODE_MOV, PROGRAM_TEMPORARY, 21, WRITEMASK_XYZW);
+    inst[pc++].SrcReg[0].File = PROGRAM_TEMPORARY;
+    for (i = 1; i < 20; ++i) {
+        instruction(inst + pc, OPCODE_ADD, PROGRAM_TEMPORARY, 21, WRITEMASK_XYZW);
+        inst[pc].SrcReg[0].File = inst[pc].SrcReg[1].File = PROGRAM_TEMPORARY;
+        inst[pc].SrcReg[0].Index = 21;
+        inst[pc++].SrcReg[1].Index = i;
+    }
+    instruction(inst + pc, OPCODE_MOV, PROGRAM_TEMPORARY, 30, WRITEMASK_X);
+    inst[pc].CondUpdate = 1;
+    inst[pc].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    inst[pc++].SrcReg[0].Swizzle = SWIZZLE_YYYY;
+    inner = pc++;
+    inst[inner] = inst[outer];
+    instruction(inst + pc, OPCODE_ADD, PROGRAM_TEMPORARY, 21, WRITEMASK_XYZW);
+    inst[pc].SrcReg[0].File = inst[pc].SrcReg[1].File = PROGRAM_TEMPORARY;
+    inst[pc].SrcReg[0].Index = 21;
+    inst[pc++].SrcReg[1].Index = 20;
+    innerElse = pc++;
+    instruction(inst + innerElse, OPCODE_ELSE, PROGRAM_UNDEFINED, 0, 0);
+    inst[inner].BranchTarget = pc;
+    inst[pc] = inst[pc - 2];
+    inst[pc++].Opcode = OPCODE_SUB;
+    instruction(inst + pc++, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    inst[innerElse].BranchTarget = pc;
+    instruction(inst + pc, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[pc].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[pc++].SrcReg[0].Index = 21;
+    outerElse = pc++;
+    instruction(inst + outerElse, OPCODE_ELSE, PROGRAM_UNDEFINED, 0, 0);
+    inst[outer].BranchTarget = pc;
+    instruction(inst + pc, OPCODE_RCP, PROGRAM_TEMPORARY, 22, WRITEMASK_XYZW);
+    inst[pc++].SrcReg[0].Index = 2;
+    instruction(inst + pc, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[pc].SrcReg[0].File = inst[pc].SrcReg[1].File = PROGRAM_TEMPORARY;
+    inst[pc].SrcReg[0].Index = 22;
+    inst[pc++].SrcReg[1].Index = 20;
+    instruction(inst + pc++, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    inst[outerElse].BranchTarget = pc;
+    instruction(inst + pc, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[pc].SrcReg[0].File = PROGRAM_OUTPUT;
+    inst[pc].SrcReg[0].Index = FRAG_RESULT_COLR;
+    inst[pc++].SrcReg[1].Index = 3;
+    instruction(inst + pc++, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    p.NumInstructions = pc;
+    CHECK(pc <= sizeof(inst)/sizeof(inst[0]));
+    k = _mesa_kernel_create(&p);
+    CHECK(k && k->guards && k->guard_end);
+    values = malloc(k->count * sizeof(*values));
+    CHECK(values);
+    for (a = 0; a < 7; ++a)
+        for (b = 0; b < 7; ++b)
+            for (mode = 0; mode < 3; ++mode) {
+                struct mesa_kernel executor = *k;
+                p.LocalParams[0][0] = flags[a];
+                p.LocalParams[0][1] = flags[b];
+                for (i = 0; i < k->count; ++i) memcpy(values[i], poison, sizeof(poison));
+                _mesa_kernel_prepare(k, &p, NULL, values);
+                for (i = 0; i < k->count; ++i)
+                    if (k->nodes[i].op == MESA_K_INPUT)
+                        for (lane = 0; lane < 4; ++lane) {
+                            const GLuint attr = k->nodes[i].index;
+                            values[i][lane] = attr == 2 ? 4.0f :
+                                (attr + 1) * (k->nodes[i].component + 1) + lane * .25f;
+                        }
+                if (mode) executor.native = NULL;
+                if (mode == 2) executor.simd = GL_FALSE;
+                _mesa_kernel_execute(&executor, values);
+                for (c = 0; c < 4; ++c)
+                    for (lane = 0; lane < 4; ++lane) {
+                        GLfloat x = c + 1 + lane * .25f;
+                        GLfloat shared = x * (2 * (c + 1) + lane * .25f);
+                        GLfloat expected = .25f + shared;
+                        if (flags[a] != 0.0f) {
+                            expected = x + p.LocalParams[1][c];
+                            for (i = 1; i < 20; ++i) expected += x + p.LocalParams[i + 1][c];
+                            expected = flags[b] != 0.0f ? expected + shared : expected - shared;
+                        }
+                        expected += 4 * (c + 1) + lane * .25f;
+                        CHECK(values[k->output[FRAG_RESULT_COLR][c]][lane] == expected);
+                    }
+                for (i = 0; i < k->count; ++i)
+                    if (k->guards[i] != MESA_KERNEL_NONE && values[k->guards[i]][0] == 0.0f) {
+                        CHECK(memcmp(values[i], poison, sizeof(poison)) == 0);
+                        ++skipped;
+                    }
+                ++cases;
+            }
+    CHECK(skipped > 0);
+    printf("Uniform guards: %u packets, %u skipped value checks (%s)\n", cases, skipped,
+           k->native ? "native/SSE2/portable" : k->simd ? "SSE2/portable" : "portable");
+    free(values);
+    _mesa_kernel_destroy(k);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -847,6 +989,7 @@ int main(void)
     GLfloat (*values)[4];
     GLuint i, lane;
     CHECK(portable_packets() == 0);
+    CHECK(uniform_guard_packets() == 0);
     CHECK(floor_vectors() == 0);
     CHECK(quad_derivatives() == 0);
     memset(&p, 0, sizeof(p));

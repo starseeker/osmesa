@@ -27,6 +27,8 @@ struct mesa_kernel_node {
     GLuint file, index, component;
     GLfloat literal;
     GLboolean uniform;
+    /* Proven canonical +0/+1, permitting Boolean-only simplifications. */
+    GLboolean boolean;
 };
 
 /* Live components of one input vector, or one direct-input derivative.
@@ -71,6 +73,11 @@ struct mesa_kernel {
     GLuint input_count;
     /* Uniform, input, then varying nodes, each in dependency order. */
     GLuint *schedule;
+    /* Optional uniform liveness predicates, indexed by value. NONE means
+     * unconditional. guard_end groups adjacent schedule entries so the
+     * portable executor skips a whole inactive range with one test. */
+    GLuint *guards;
+    GLuint *guard_end;
     GLboolean simd;
     /* Complete color-only programs can bypass per-packet invocation setup. */
     GLint color_input;
