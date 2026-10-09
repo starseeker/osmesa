@@ -172,6 +172,68 @@ floor_vectors(void)
     return 0;
 }
 
+/* A quad is bottom-left, bottom-right, top-left, top-right. Different
+ * row/column slopes expose accidental horizontal-only packet gradients. */
+static int
+quad_derivatives(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[6];
+    struct mesa_kernel *k;
+    GLfloat (*values)[4];
+    const GLfloat x[4] = {1, 3, 1, 3}, y[4] = {2, 2, 5, 5};
+    const GLfloat dx[4] = {4, 4, 10, 10}, dy[4] = {-3, -9, -3, -9};
+    GLuint i, lane, run;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.NumInstructions = 6;
+    instruction(inst, OPCODE_MUL, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+    inst[0].SrcReg[1].Index = 1;
+    instruction(inst + 1, OPCODE_DDX, PROGRAM_OUTPUT, 0, WRITEMASK_X);
+    inst[1].SrcReg[0].File = PROGRAM_TEMPORARY;
+    instruction(inst + 2, OPCODE_DDY, PROGRAM_OUTPUT, 0, WRITEMASK_Y);
+    inst[2].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[2].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    inst[2].SrcReg[0].NegateBase = NEGATE_XYZW;
+    instruction(inst + 3, OPCODE_DDX, PROGRAM_OUTPUT, 0, WRITEMASK_Z);
+    inst[3].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    instruction(inst + 4, OPCODE_MOV, PROGRAM_OUTPUT, 0, WRITEMASK_W);
+    inst[4].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    instruction(inst + 5, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    p.LocalParams[0][2] = 17;
+    p.LocalParams[0][3] = 1;
+    k = _mesa_kernel_create(&p);
+    CHECK(k && k->quad);
+    values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+    CHECK(values);
+    for (run = 0; run < 2; ++run) {
+        memset(values, 0, k->count * sizeof(*values));
+        _mesa_kernel_prepare(k, &p, NULL, values);
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                memcpy(values[i], k->nodes[i].index ? y : x, sizeof(x));
+        if (run) _mesa_kernel_execute(k, values);
+        else _mesa_kernel_run(k, values);
+        for (lane = 0; lane < 4; ++lane) {
+            CHECK(values[k->output[0][0]][lane] == dx[lane]);
+            CHECK(values[k->output[0][1]][lane] == dy[lane]);
+            CHECK(values[k->output[0][2]][lane] == 0);
+            CHECK(values[k->output[0][3]][lane] == 1);
+        }
+    }
+    free(values);
+    _mesa_kernel_destroy(k);
+    /* Dead derivative expressions must not force quad invocation. */
+    inst[1].DstReg.File = inst[2].DstReg.File = PROGRAM_TEMPORARY;
+    inst[1].DstReg.Index = 1;
+    inst[2].DstReg.Index = 2;
+    k = _mesa_kernel_create(&p);
+    CHECK(k && !k->quad);
+    _mesa_kernel_destroy(k);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -180,6 +242,7 @@ int main(void)
     GLfloat (*values)[4];
     GLuint i, lane;
     CHECK(floor_vectors() == 0);
+    CHECK(quad_derivatives() == 0);
     memset(&p, 0, sizeof(p));
     p.Target = GL_VERTEX_PROGRAM_ARB;
     p.Instructions = inst;

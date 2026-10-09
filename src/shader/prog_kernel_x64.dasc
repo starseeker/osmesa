@@ -61,6 +61,18 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
         kernel_x64_load(Dst, n->src[0], 0);
         if (n->op > MESA_K_RSQ) kernel_x64_load(Dst, n->src[1], 1);
         switch (n->op) {
+        case MESA_K_QDX:
+            | movaps xmm1, xmm0
+            | shufps xmm0, xmm0, 0xf5
+            | shufps xmm1, xmm1, 0xa0
+            | subps xmm0, xmm1
+            break;
+        case MESA_K_QDY:
+            | movaps xmm1, xmm0
+            | shufps xmm0, xmm0, 0xee
+            | shufps xmm1, xmm1, 0x44
+            | subps xmm0, xmm1
+            break;
         case MESA_K_NEG:
             | xorps xmm0, xmm5
             break;

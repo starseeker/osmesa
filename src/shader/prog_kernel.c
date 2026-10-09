@@ -245,23 +245,23 @@ kernel_component(struct kernel_builder *b,
     case OPCODE_DDY: {
         struct mesa_kernel_node n;
         memset(&n, 0, sizeof(n));
-        /* The span adapter only has derivatives of interpolated inputs.
-         * Computed-expression derivatives require a true quad adapter. */
-        if (b->source->Target != GL_FRAGMENT_PROGRAM_ARB ||
-            s->File != PROGRAM_INPUT || s->RelAddr || s->Index < 0 ||
-            s->Index >= FRAG_ATTRIB_MAX ||
-            GET_SWZ(s->Swizzle, component) > 3) {
+        if (b->source->Target != GL_FRAGMENT_PROGRAM_ARB) {
             b->failed = GL_TRUE;
             return MESA_KERNEL_NONE;
         }
+        a = kernel_source(b, s, component);
+        if (a == MESA_KERNEL_NONE) return a;
+        if (b->kernel->nodes[a].uniform) return kernel_literal(b, 0.0f);
+        if (b->kernel->nodes[a].op != MESA_K_INPUT)
+            return kernel_op(b, inst->Opcode == OPCODE_DDX ?
+                MESA_K_QDX : MESA_K_QDY, a, 0, 0);
+        /* Direct-input derivatives retain the legacy analytic gradient.
+         * Derivatives of computed values instead operate on a spatial
+         * quad, after all source expressions (including modifiers). */
         n.op = inst->Opcode == OPCODE_DDX ? MESA_K_DDX : MESA_K_DDY;
-        n.index = s->Index;
-        n.component = GET_SWZ(s->Swizzle, component);
-        value = kernel_intern(b, n);
-        if (s->NegateBase) value = kernel_op(b, MESA_K_NEG, value, 0, 0);
-        if (s->Abs) value = kernel_op(b, MESA_K_ABS, value, 0, 0);
-        if (s->NegateAbs) value = kernel_op(b, MESA_K_NEG, value, 0, 0);
-        return value;
+        n.index = b->kernel->nodes[a].index;
+        n.component = b->kernel->nodes[a].component;
+        return kernel_intern(b, n);
     }
     case OPCODE_DP3:
     case OPCODE_DP4:
@@ -414,6 +414,7 @@ kernel_compact(struct mesa_kernel *k)
         for (c = 0; c < kernel_arity(n.op); ++c)
             n.src[c] = map[n.src[c]];
         k->nodes[count++] = n;
+        if (n.op == MESA_K_QDX || n.op == MESA_K_QDY) k->quad = GL_TRUE;
         if (!n.uniform && n.op <= MESA_K_PARAM)
             k->inputs |= 1u << n.index;
         if (n.uniform) ++k->uniform_count;
@@ -698,6 +699,15 @@ _mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
         GLuint i = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + i;
         GLuint arity = kernel_arity(n->op);
+        if (n->op == MESA_K_QDX || n->op == MESA_K_QDY) {
+            const GLfloat *src = values[n->src[0]];
+            for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane) {
+                GLuint low = n->op == MESA_K_QDX ? lane & 2u : lane & 1u;
+                GLuint high = low + (n->op == MESA_K_QDX ? 1 : 2);
+                values[i][lane] = src[high] - src[low];
+            }
+            continue;
+        }
         for (lane = 0; lane < MESA_KERNEL_WIDTH; ++lane)
             values[i][lane] = kernel_scalar(n->op,
                 values[n->src[0]][lane],
@@ -726,6 +736,14 @@ _mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
         if (kernel_arity(n->op) > 1)
             b = _mm_loadu_ps(values[n->src[1]]);
         switch (n->op) {
+        case MESA_K_QDX:
+            result = _mm_sub_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3,3,1,1)),
+                                _mm_shuffle_ps(a, a, _MM_SHUFFLE(2,2,0,0)));
+            break;
+        case MESA_K_QDY:
+            result = _mm_sub_ps(_mm_shuffle_ps(a, a, _MM_SHUFFLE(3,2,3,2)),
+                                _mm_shuffle_ps(a, a, _MM_SHUFFLE(1,0,1,0)));
+            break;
         case MESA_K_NEG: result = _mm_xor_ps(a, sign); break;
         case MESA_K_ABS: result = _mm_andnot_ps(sign, a); break;
         case MESA_K_FLOOR: {

@@ -1342,7 +1342,7 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
     struct gl_program_machine *machine = program->machine;
     GLuint pc;
 
-    if (program->kernel) {
+    if (program->kernel && !program->kernel->quad) {
         fast_kernel_single(program);
         return GL_TRUE;
     }
@@ -1789,7 +1789,8 @@ fast_fragment_simd_eval_condition(
 GLboolean
 _mesa_fast_fragment_simd_supported(const struct gl_program_fast *program)
 {
-    return program && (program->kernelFragmentBatch ||
+    return program && (!program->kernel || !program->kernel->quad) &&
+                      (program->kernelFragmentBatch ||
                        program->fragmentSimdSupported);
 }
 
@@ -1801,6 +1802,7 @@ _mesa_execute_fast_fragment_program_simd(
 {
     if (program && program->kernel) {
         GLuint component;
+        if (program->kernel->quad) return GL_FALSE;
         for (component = 0; component < 4; ++component)
             if (program->kernel->output[FRAG_RESULT_COLR][component] ==
                 MESA_KERNEL_NONE) return GL_FALSE;

@@ -13,6 +13,7 @@
 
 enum mesa_kernel_op {
     MESA_K_CONST, MESA_K_INPUT, MESA_K_DDX, MESA_K_DDY, MESA_K_PARAM,
+    MESA_K_QDX, MESA_K_QDY,
     MESA_K_NEG, MESA_K_ABS, MESA_K_FLOOR, MESA_K_RCP, MESA_K_RSQ,
     MESA_K_ADD, MESA_K_SUB, MESA_K_MUL, MESA_K_MIN, MESA_K_MAX,
     MESA_K_EQ, MESA_K_NE, MESA_K_LT, MESA_K_LE, MESA_K_GT, MESA_K_GE,
@@ -57,6 +58,9 @@ struct mesa_kernel {
     struct mesa_kernel_input *input_groups;
     GLuint input_group_count;
     GLboolean derivatives;
+    /* Cross-lane operations require a spatial quad: (0,0), (1,0),
+     * (0,1), (1,1). Coverage suppresses stores, never helper evaluation. */
+    GLboolean quad;
 };
 
 extern struct mesa_kernel *
