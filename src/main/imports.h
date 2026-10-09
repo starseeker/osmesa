@@ -240,7 +240,7 @@ static INLINE int GET_FLOAT_BITS(float x)
  *** DIFFERENT_SIGNS: test if two floats have opposite signs
  ***/
 #if defined(USE_IEEE)
-#define DIFFERENT_SIGNS(x,y) ((GET_FLOAT_BITS(x) ^ GET_FLOAT_BITS(y)) & (1<<31))
+#define DIFFERENT_SIGNS(x,y) ((GET_FLOAT_BITS(x) ^ GET_FLOAT_BITS(y)) & (1u<<31))
 #else
 /* Could just use (x*y<0) except for the flatshading requirements.
  * Maybe there's a better way?

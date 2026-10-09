@@ -840,13 +840,13 @@ stipple_polygon_span(GLcontext *ctx, SWspan *span)
 	    const GLint col = span->array->x[i] % 32;
 	    const GLint row = span->array->y[i] % 32;
 	    const GLuint stipple = ctx->PolygonStipple[row];
-	    if (((1 << col) & stipple) == 0) {
+	    if (((1u << col) & stipple) == 0) {
 		mask[i] = 0;
 	    }
 	}
     } else {
 	/* horizontal span of pixels */
-	const GLuint highBit = 1 << 31;
+	const GLuint highBit = 1u << 31;
 	const GLuint stipple = ctx->PolygonStipple[span->y % 32];
 	GLuint i, m = highBit >> (GLuint)(span->x % 32);
 	for (i = 0; i < span->end; i++) {

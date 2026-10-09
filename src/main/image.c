@@ -776,7 +776,7 @@ _mesa_unpack_polygon_stipple(const GLubyte *pattern, GLuint dest[32],
 	GLubyte *p = ptrn;
 	GLint i;
 	for (i = 0; i < 32; i++) {
-	    dest[i] = (p[0] << 24)
+	    dest[i] = ((GLuint) p[0] << 24)
 		      | (p[1] << 16)
 		      | (p[2] <<  8)
 		      | (p[3]);
