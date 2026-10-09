@@ -93,9 +93,11 @@ after compilation. Constant-coordinate samples still run per invocation.
 Computed derivatives of texture results use the spatial quad path.
 Implicit LOD retains the old VM's limitations: direct legacy texture
 inputs can supply plane derivatives; generic or computed coordinates
-otherwise use its LOD/bias callback. Native requests currently execute
-textured kernels with C/SSE2 arithmetic ranges and C sampling. Generating
-native arithmetic ranges around those callbacks is a separate next step.
+otherwise use its LOD/bias callback. Native x64 requests compile the
+arithmetic ranges around those C callbacks. Each range is a leaf function
+that saves values needed by later stages into invocation scratch. All
+entries share one executable allocation owned by the cached kernel;
+compilation or memory-protection failure retains the C/SSE2 schedule.
 Complete uniform-color and pass-through fragment programs can copy span
 colors directly, retaining the normal depth, stencil and blend pipeline.
 Long triangle spans can also reuse a pure color kernel result when its
@@ -478,13 +480,43 @@ billion for the arithmetic workload (existing/SSE2), reductions of 34%
 and 68%. Measure these counts with `perf stat -e instructions:u` around
 the same commands.
 
-Native requests still use the same C/SSE2 texture schedule and retire
-essentially identical instructions to SSE2. Their different elapsed
-medians do not measure native texture code. Timing variation remains
-substantial: the SSE2 one-lookup runs span 59.55-85.69 ns/pixel. The
-classic control is still materially faster for its simpler workload;
-native arithmetic ranges and batched sampler calls remain worthwhile
-next measurements.
+At that measurement stage, native requests used the same C/SSE2 texture
+schedule and retired essentially identical instructions to SSE2. Their
+different elapsed medians did not measure native texture code. Timing
+variation remains substantial: the SSE2 one-lookup runs span
+59.55-85.69 ns/pixel. The
+classic control is still materially faster for its simpler workload.
+These measurements motivated native arithmetic ranges and batched
+sampler calls.
+
+Native texture ranges, 2026-10-09
+
+The native emitter now generates all arithmetic ranges into one sealed
+code allocation. Global last-use information includes sample coordinates
+and predicates, so values crossing a sampler boundary are saved before
+returning to C. Register mappings restart at each entry; no invocation
+or sampler pointer is embedded in the generated code. The Windows ABI
+retains its existing volatile-register-only leaf convention.
+
+Repeating the same benchmark procedure gives 164.70/149.99 ns/pixel for
+texture-math (SSE2/native), with matching framebuffer hashes. Retired
+process instructions fall from 14.767 to 12.488 billion, a 15.4% reduction.
+The native code occupies 558 bytes. The one-lookup control has no
+arithmetic ranges to compile and costs 70.73/71.49 ns/pixel; the separate
+classic control costs 22.65/20.63. One paired arithmetic run reverses the
+elapsed-time result, so the instruction reduction is stronger evidence
+than the roughly 9% lower elapsed median under this host's variable load.
+
+The range regression keeps more than ten values live across two samples,
+including arithmetic values and sampled channels used by later ranges.
+It checks portable, SSE2 and native execution with changed inputs,
+uniforms and coverage. Shared-context tests use different texture bindings
+and relink programs while adapters retain cached code. All 31 JIT and 23
+non-JIT CTests pass, plus eight focused ASan/UBSan compiler, texture and
+lifecycle tests. Obol again passes 474 tests with six skips per backend,
+and its four CAD/SG RGB images match across the existing, SSE2 and native
+configurations. Sampler calls remain scalar C calls within each packet;
+batching them is the next focused texture optimization.
 
 The next stages should address the costs the measurements leave exposed:
 
@@ -496,8 +528,7 @@ The next stages should address the costs the measurements leave exposed:
   arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
-* Extend native generation to arithmetic ranges around texture callbacks,
-  then measure packet sampler calls and implicit LOD for computed inputs.
+* Measure batched sampler calls and implicit LOD for computed inputs.
   Structured loops still need a bounded packet control-flow model. Keep
   unsupported programs on the existing VM and validate each extension.
 * Add wider ISA variants and tile workers after the packet/raster contract
@@ -508,8 +539,8 @@ The slang frontend, component IR, C executor and optional DynASM emitter
 provide a self-contained base for that work. A new frontend or an external
 compiler runtime is not required. Triangle spatial quads now share
 paired-row tiles with early tests; framebuffer operations still consume
-spans. Direct tile rasterization, native texture stages, structured loops
-and parallel tile execution remain future stages.
+spans. Direct tile rasterization, batched texture sampling, structured
+loops and parallel tile execution remain future stages.
 
 
 --------------------------------------------------------------------------------

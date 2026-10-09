@@ -284,7 +284,10 @@ texture_packets(void)
         GLfloat (*values)[4];
         GLuint i, lane, c;
         CHECK(k && k->texture_count == 2 && !k->native);
-        if (!variant) k->simd = GL_FALSE;
+        if (!variant) {
+            k->simd = GL_FALSE;
+            for (i = 0; i < k->stage_count; ++i) k->stages[i].native = NULL;
+        }
         values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
         CHECK(values);
         _mesa_kernel_prepare(k, &p, NULL, values);
@@ -330,6 +333,103 @@ texture_packets(void)
                 for (lane = 0; lane < 4; ++lane) values[i][lane] = (GLfloat) lane - 1;
         _mesa_kernel_execute_textured(k, values, 5, test_sample, &check);
         CHECK(check.calls == 1 && check.masks[0] == 4 && check.pc[0] == 2);
+        free(values);
+        _mesa_kernel_destroy(k);
+    }
+    return 0;
+}
+
+/* Keep more than ten values live across two sampler callbacks. This
+ * checks range spills independently of the rendered image comparisons,
+ * including an early arithmetic result used only after the second sample. */
+static int
+texture_range_pressure(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[47];
+    GLuint i, c, variant;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+    p.Instructions = inst;
+    p.NumInstructions = 47;
+    for (i = 0; i < 20; ++i) {
+        instruction(inst + i, OPCODE_ADD, PROGRAM_TEMPORARY, i, WRITEMASK_XYZW);
+        inst[i].SrcReg[0].Index = FRAG_ATTRIB_VAR0;
+        inst[i].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+        inst[i].SrcReg[1].Index = i;
+    }
+    instruction(inst + 20, OPCODE_TEX, PROGRAM_TEMPORARY, 20, WRITEMASK_XYZW);
+    inst[20].SrcReg[0].File = PROGRAM_TEMPORARY;
+    instruction(inst + 21, OPCODE_SUB, PROGRAM_TEMPORARY, 21, WRITEMASK_XYZW);
+    inst[21].SrcReg[0].File = inst[21].SrcReg[1].File = PROGRAM_TEMPORARY;
+    inst[21].SrcReg[0].Index = 20;
+    inst[21].SrcReg[1].Index = 19;
+    instruction(inst + 22, OPCODE_TEX, PROGRAM_TEMPORARY, 22, WRITEMASK_XYZW);
+    inst[22].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[22].SrcReg[0].Index = 21;
+    instruction(inst + 23, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[23].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[23].SrcReg[0].Index = 22;
+    for (i = 0; i < 20; ++i) {
+        instruction(inst + 24 + i, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_X);
+        inst[24 + i].SrcReg[0].File = PROGRAM_OUTPUT;
+        inst[24 + i].SrcReg[0].Index = FRAG_RESULT_COLR;
+        inst[24 + i].SrcReg[1].File = PROGRAM_TEMPORARY;
+        inst[24 + i].SrcReg[1].Index = i;
+    }
+    for (i = 0; i < 2; ++i) {
+        instruction(inst + 44 + i, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR,
+                    i ? WRITEMASK_Z : WRITEMASK_Y);
+        inst[44 + i].SrcReg[0].File = PROGRAM_OUTPUT;
+        inst[44 + i].SrcReg[0].Index = FRAG_RESULT_COLR;
+        inst[44 + i].SrcReg[1].File = PROGRAM_TEMPORARY;
+        inst[44 + i].SrcReg[1].Index = 20 + i;
+    }
+    instruction(inst + 46, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    for (variant = 0; variant < 3; ++variant) {
+        struct mesa_kernel *k = _mesa_kernel_create(&p);
+        GLfloat (*values)[4];
+        GLuint iteration, lane, native = 0, ranges = 0;
+        CHECK(k && k->texture_count == 2 && !k->native);
+        for (i = 0; i < k->stage_count; ++i) {
+            ranges += k->stages[i].texture == MESA_KERNEL_NONE;
+            native += k->stages[i].native != NULL;
+            if (variant < 2) k->stages[i].native = NULL;
+        }
+        CHECK(ranges == 3 && (k->native_code ? native == ranges : !native));
+        if (!variant) k->simd = GL_FALSE;
+        values = (GLfloat (*)[4]) malloc(k->count * sizeof(*values));
+        CHECK(values);
+        for (iteration = 0; iteration < 2; ++iteration) {
+            struct sample_check check = {0};
+            GLuint mask = iteration ? 5 : 15;
+            GLfloat offset = 37.0f * iteration;
+            for (i = 0; i < 20; ++i)
+                for (c = 0; c < 4; ++c) p.LocalParams[i][c] = (GLfloat) (i+c+7*iteration);
+            /* Missing boundary stores must not inherit a previous packet. */
+            for (i = 0; i < k->count; ++i)
+                for (lane = 0; lane < 4; ++lane) values[i][lane] = -9999.0f;
+            _mesa_kernel_prepare(k, &p, NULL, values);
+            for (i = 0; i < k->count; ++i)
+                if (k->nodes[i].op == MESA_K_INPUT)
+                    for (lane = 0; lane < 4; ++lane)
+                        values[i][lane] = (GLfloat) (lane + 2*k->nodes[i].component + 30*iteration);
+            _mesa_kernel_execute_textured(k, values, mask, test_sample, &check);
+            CHECK(check.calls == 2 && check.pc[0] == 20 && check.pc[1] == 22);
+            CHECK(check.masks[0] == mask && check.masks[1] == mask);
+            for (lane = 0; lane < 4; ++lane) {
+                GLboolean active = (mask & (1u << lane)) != 0;
+                const GLuint *out = k->output[FRAG_RESULT_COLR];
+                CHECK(values[out[0]][lane] == 190 + 20*(lane+offset) + active);
+                CHECK(values[out[1]][lane] == (active ? lane+offset+14 : 0));
+                CHECK(values[out[2]][lane] == (active ? -8 : -(lane+offset+25)));
+                CHECK(values[out[3]][lane] == active);
+            }
+        }
+        if (variant == 2)
+            printf("Texture range pressure: %u native ranges, %lu bytes\n",
+                   native, (unsigned long) k->native_size);
         free(values);
         _mesa_kernel_destroy(k);
     }
@@ -664,6 +764,7 @@ int main(void)
         _mesa_kernel_cache_release(a);
     }
     CHECK(texture_packets() == 0);
+    CHECK(texture_range_pressure() == 0);
     puts("Kernel compiler, cache lifetimes, portable and SIMD execution passed");
     return 0;
 }

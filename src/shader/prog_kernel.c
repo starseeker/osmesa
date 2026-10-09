@@ -918,7 +918,8 @@ _mesa_kernel_execute_textured(const struct mesa_kernel *k, GLfloat (*values)[4],
     for (step = 0; step < k->stage_count; ++step) {
         const struct mesa_kernel_stage *stage = k->stages + step;
         if (stage->texture == MESA_KERNEL_NONE) {
-            kernel_execute_range(k, values, stage->first, stage->end);
+            if (stage->native) stage->native(values);
+            else kernel_execute_range(k, values, stage->first, stage->end);
         } else {
             const struct mesa_kernel_texture *t = k->textures + stage->texture;
             GLfloat coords[4][4], colors[4][4] = {{0}};

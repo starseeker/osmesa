@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * CMake generates the C header in the build tree using vendored DynASM.
- * The entry point takes packet scratch storage and uses no context pointers.
+ * Entry points take packet scratch storage and use no context pointers.
  */
 |.arch x64
 |.section code
@@ -18,26 +18,18 @@ kernel_x64_load(struct kernel_assembler *Dst, GLuint value, GLint target)
 }
 
 static GLboolean
-kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
+kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
+                      GLuint first, GLuint end, GLuint label)
 {
-    GLuint step, i, c;
-    const GLuint first = k->uniform_count + k->input_count;
-    memset(Dst->registers, 0xff, k->count * sizeof(GLint));
+    GLuint step, i;
+    /* Registers do not survive a return to the C scheduler. Reset only
+     * resident mappings, keeping compilation linear for many short ranges. */
+    for (i = 0; i < 10; ++i)
+        if (Dst->resident[i] != MESA_KERNEL_NONE)
+            Dst->registers[Dst->resident[i]] = -1;
     memset(Dst->resident, 0xff, sizeof(Dst->resident));
-    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
-        for (c = 0; c < 4; ++c)
-            if (k->output[i][c] != MESA_KERNEL_NONE)
-                Dst->outputs[k->output[i][c]] = 1;
-    for (step = first; step < k->count; ++step) {
-        const struct mesa_kernel_node *n = k->nodes + k->schedule[step];
-        GLuint arity = n->op <= MESA_K_RSQ ? 1 :
-            (n->op == MESA_K_SELECT ? 3 : 2);
-        for (c = 0; c < arity; ++c) Dst->last_use[n->src[c]] = step;
-    }
-    dasm_init(Dst, 1);
-    dasm_setupglobal(Dst, NULL, 0);
-    dasm_setup(Dst, kernel_actions);
     |.code
+    |=>label:
     /* ENDBR64 is a nop on CPUs without CET. It permits indirect entry
      * when the embedding application enables branch tracking. */
     |.byte 0xf3, 0x0f, 0x1e, 0xfa
@@ -52,7 +44,7 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     | mov edx, 0x80000000
     | movd xmm5, edx
     | pshufd xmm5, xmm5, 0
-    for (step = first; step < k->count; ++step) {
+    for (step = first; step < end; ++step) {
         GLuint id = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + id;
 #ifndef _WIN32
@@ -178,7 +170,8 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
 #else
         /* Retain SSA values in XMM6..15. Expired values need no store;
          * evict the value whose last use is furthest away if necessary.
-         * Scratch slots are only written for spills and shader outputs. */
+         * Scratch slots hold spills, shader outputs and values read after
+         * this range returns to the C sampler/scheduler. */
         for (i = 0; i < 10; ++i) {
             GLuint old = Dst->resident[i];
             if (old != MESA_KERNEL_NONE && Dst->last_use[old] <= step) {
@@ -199,11 +192,48 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
         Dst->resident[slot] = id;
         Dst->registers[id] = slot + 6;
         | movaps xmm(slot + 6), xmm0
-        if (Dst->outputs[id]) {
+        if (Dst->outputs[id] || Dst->last_use[id] >= end) {
             | movups [rax + id * 16], xmm0
         }
 #endif
     }
     | ret
     return GL_TRUE;
+}
+
+static GLboolean
+kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
+{
+    GLuint step, i, c;
+    const GLuint first = k->uniform_count + k->input_count;
+    GLboolean emitted = GL_FALSE;
+    memset(Dst->registers, 0xff, k->count * sizeof(GLint));
+    memset(Dst->resident, 0xff, sizeof(Dst->resident));
+    /* Global last uses include all five sample inputs: both coordinates
+     * and the branch predicate must survive the native/C boundary. */
+    for (i = 0; i < MESA_KERNEL_OUTPUTS; ++i)
+        for (c = 0; c < 4; ++c)
+            if (k->output[i][c] != MESA_KERNEL_NONE)
+                Dst->outputs[k->output[i][c]] = 1;
+    for (step = first; step < k->count; ++step) {
+        const struct mesa_kernel_node *n = k->nodes + k->schedule[step];
+        GLuint arity = n->op <= MESA_K_RSQ ? 1 :
+            (n->op == MESA_K_TEXTURE ? 5 : n->op == MESA_K_SELECT ? 3 : 2);
+        for (c = 0; c < arity; ++c) Dst->last_use[n->src[c]] = step;
+    }
+    dasm_init(Dst, 1);
+    dasm_setupglobal(Dst, NULL, 0);
+    dasm_setup(Dst, kernel_actions);
+    dasm_growpc(Dst, k->texture_count ? k->stage_count : 1);
+    if (!k->texture_count)
+        return kernel_x64_emit_range(Dst, k, first, k->count, 0);
+    for (i = 0; i < k->stage_count; ++i) {
+        const struct mesa_kernel_stage *stage = k->stages + i;
+        if (stage->texture != MESA_KERNEL_NONE) continue;
+        if (!kernel_x64_emit_range(Dst, k, stage->first, stage->end, i))
+            return GL_FALSE;
+        emitted = GL_TRUE;
+    }
+    /* A texture-copy shader can have no arithmetic ranges at all. */
+    return emitted;
 }

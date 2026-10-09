@@ -99,6 +99,7 @@ kernel_code_free(void *code, size_t size)
 static void
 kernel_native_compile(struct mesa_kernel *k)
 {
+    GLuint stage;
     struct kernel_assembler *a = (struct kernel_assembler *)
         calloc(1, sizeof(*a));
     if (!a) return;
@@ -109,13 +110,28 @@ kernel_native_compile(struct mesa_kernel *k)
     if (!a->registers || !a->last_use || !a->outputs) goto cleanup;
     if (!kernel_x64_emit(a, k)) goto cleanup;
     if (dasm_link(a, &a->size) != DASM_S_OK || !a->size) goto cleanup;
+    /* Validate every entry before publishing any of them. A failed
+     * compilation leaves the entire C/SSE schedule available. */
+    for (stage = 0; stage < k->stage_count; ++stage)
+        if (k->stages[stage].texture == MESA_KERNEL_NONE) {
+            const int offset = dasm_getpclabel(a, stage);
+            if (offset < 0 || (size_t) offset >= a->size) goto cleanup;
+        }
     a->code = kernel_code_alloc(a->size);
     if (!a->code || dasm_encode(a, a->code) != DASM_S_OK ||
         !kernel_code_seal(a->code, a->size)) goto cleanup;
     k->native_code = a->code;
     k->native_size = a->size;
-    /* Both supported x64 ABIs use equally sized code and data pointers. */
-    memcpy(&k->native, &a->code, sizeof(k->native));
+    /* Both supported x64 ABIs use equally sized code and data pointers.
+     * All range entries share this one sealed allocation and its lifetime. */
+    if (!k->texture_count)
+        memcpy(&k->native, &a->code, sizeof(k->native));
+    else
+        for (stage = 0; stage < k->stage_count; ++stage)
+            if (k->stages[stage].texture == MESA_KERNEL_NONE) {
+                void *entry = (GLubyte *) a->code + dasm_getpclabel(a, stage);
+                memcpy(&k->stages[stage].native, &entry, sizeof(k->stages[stage].native));
+            }
     a->code = NULL;
 cleanup:
     kernel_code_free(a->code, a->size);
@@ -130,9 +146,6 @@ cleanup:
 void
 _mesa_kernel_native_create(struct mesa_kernel *k)
 {
-    /* Sampling remains with the C packet scheduler. Native arithmetic
-     * ranges can be added without embedding mutable sampler state. */
-    if (k->texture_count) return;
 #ifdef KERNEL_NATIVE_X64
     const char *enable = getenv("OSMESA_KERNEL_JIT");
     if (k->count > k->uniform_count + k->input_count &&

@@ -47,6 +47,8 @@ struct mesa_kernel_texture {
 struct mesa_kernel_stage {
     GLuint first, end;
     GLuint texture; /* MESA_KERNEL_NONE for an arithmetic range */
+    /* Optional leaf entry in the kernel's shared executable allocation. */
+    void (*native)(GLfloat (*)[4]);
 };
 
 typedef void (*mesa_kernel_sample_func)(void *data, GLuint instruction,
