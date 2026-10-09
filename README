@@ -224,23 +224,38 @@ benchmark hashes still match across the existing, SSA and native backends.
 Set OSMESA_DISABLE_SHADER_TILES=1 to retain the single-row quad adapter.
 Ordinary horizontal kernels, points, lines, antialiased triangles and
 programs needing fixed-function fog retain their existing paths. Tiles
-currently shade before depth/stencil tests, so they can do extra work in
-occluded regions. The next raster stage should apply early tests to tile
-coverage while retaining the helper inputs needed for derivatives.
-The quad_fragments diagnostic counts triangle-covered shader invocations
-before those tests when tiles are used.
+now apply coverage, depth/stencil and query work before shading when alpha
+testing is off and the kernel does not write depth. Rejected quads skip
+shader execution; rejected lanes in a live quad still supply derivative
+inputs. Stencil writes and query counts happen exactly once. Interpolation
+continues across rejected regions with the original addition order.
+Alpha-tested and depth-writing programs retain the late-test path.
+The quad_fragments diagnostic counts output lanes surviving early tests
+when those tests are used, and triangle-covered lanes otherwise.
 
 shader_tile_test compares both raster paths with 16- and 24-bit depth on
 an odd-sized framebuffer. It checks smooth/flat colors, signed secondary
 color slopes, clipped/sliver triangles, uniform changes between
 primitives, blending, depth equality, shader depth, scissor, stipple,
-alpha, two-sided stencil and occlusion counts. Depth, stencil, alpha and
+alpha, two-sided stencil and occlusion counts. It also covers full depth
+and stencil rejection, sparse rejected regions, disabled color writes
+and viewports extending beyond the framebuffer. Depth, stencil, alpha and
 query results must match exactly; RGB permits two byte levels for finite
 differences involving independently rounded row interpolants.
 The comparison corpus currently matches all output bytes exactly on the
 tested host, and the quad/tile suites pass ASan and UBSan with all three
 kernel executors. It also exposed and now covers fixes for signed
 secondary-color interpolation and signed shifts in clipping/stippling.
+
+`shader_quad_test --bench-occluded` validates the derivative shader, then
+times the same draws against a fully occluding depth buffer. Fragment
+statistics show no timed shader invocations with early tile tests; the
+only quad executions belong to the preceding visible validation draw.
+Five alternating runs against the previous tile implementation reduce
+fully occluded CPU ns/pixel from 51.40 to 5.28 in portable C, 33.88 to
+5.13 in SSE2 and 26.11 to 5.21 in native execution. Visible medians are
+57.19/57.69, 39.87/39.70 and 31.91/33.07 respectively (before/after), so
+the native visible case pays a small overhead for the additional routing.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
@@ -253,9 +268,9 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching and render-batch uniform preludes are now
   implemented; one-pixel spans still execute arithmetic for four lanes.
-* Add early fragment tests to the paired-row tile path, and extend it to
-  ordinary arithmetic kernels. Extend computed derivatives to the other
-  primitive adapters. The triangle edge walker still supplies coverage;
+* Extend the paired-row tile path to ordinary arithmetic kernels, and
+  extend computed derivatives to the other primitive adapters. The
+  triangle edge walker still supplies coverage;
   evaluate direct tile edge tests separately against its coverage rules.
 * Extend packet execution to texture sampling and structured loops before
   treating the native path as a general GLSL backend. Keep unsupported
@@ -267,8 +282,8 @@ The next stages should address the costs the measurements leave exposed:
 The slang frontend, component IR, C executor and optional DynASM emitter
 provide a self-contained base for that work. A new frontend or an external
 compiler runtime is not required. Triangle spatial quads now share
-paired-row tiles; framebuffer operations still consume spans. Early tile
-tests, direct tile rasterization, texture/loop kernel support and parallel
+paired-row tiles with early tests; framebuffer operations still consume
+spans. Direct tile rasterization, texture/loop kernel support and parallel
 tile execution remain future stages.
 
 

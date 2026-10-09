@@ -1376,6 +1376,113 @@ shade_texture_span(GLcontext *ctx, SWspan *span)
 
 
 
+/* Coverage and depth/stencil tests are shared by the ordinary span path
+ * and early-tested shader tiles. Keep all framebuffer side effects here. */
+static INLINE GLboolean
+fragment_span_mask(GLcontext *ctx, SWspan *span)
+{
+    const SWcontext *swrast = SWRAST_CONTEXT(ctx);
+#ifdef DEBUG
+    const struct gl_framebuffer *fb = ctx->DrawBuffer;
+#endif
+    /* Fragment write masks */
+    if (span->arrayMask & SPAN_MASK) {
+	/* mask was initialized by caller, probably glBitmap */
+	span->writeAll = GL_FALSE;
+    } else {
+	memset(span->array->mask, 1, span->end);
+	span->writeAll = GL_TRUE;
+    }
+
+    /* Clip to window/scissor box */
+    if ((swrast->_RasterMask & CLIP_BIT) || (span->primitive != GL_POLYGON)) {
+	if (!clip_span(ctx, span)) {
+	    return GL_FALSE;
+	}
+    }
+
+#ifdef DEBUG
+    /* Make sure all fragments are within window bounds */
+    if (span->arrayMask & SPAN_XY) {
+	GLuint i;
+	for (i = 0; i < span->end; i++) {
+	    if (span->array->mask[i]) {
+		assert(span->array->x[i] >= fb->_Xmin);
+		assert(span->array->x[i] < fb->_Xmax);
+		assert(span->array->y[i] >= fb->_Ymin);
+		assert(span->array->y[i] < fb->_Ymax);
+	    }
+	}
+    }
+#endif
+
+    /* Polygon Stippling */
+    if (ctx->Polygon.StippleFlag && span->primitive == GL_POLYGON) {
+	stipple_polygon_span(ctx, span);
+    }
+
+    return GL_TRUE;
+}
+
+static INLINE GLboolean
+fragment_span_depth_stencil(GLcontext *ctx, SWspan *span)
+{
+    struct gl_framebuffer *fb = ctx->DrawBuffer;
+    /* Stencil and Z testing */
+    if (ctx->Stencil.Enabled || ctx->Depth.Test) {
+	if (span->interpMask & SPAN_Z)
+	    _swrast_span_interpolate_z(ctx, span);
+
+	if (ctx->Stencil.Enabled && fb->Visual.stencilBits > 0) {
+	    /* Combined Z/stencil tests */
+	    if (!_swrast_stencil_and_ztest_span(ctx, span)) {
+		return GL_FALSE;
+	    }
+	} else if (fb->Visual.depthBits > 0) {
+	    /* Just regular depth testing */
+	    ASSERT(ctx->Depth.Test);
+	    ASSERT(span->arrayMask & SPAN_Z);
+	    if (!_swrast_depth_test_span(ctx, span)) {
+		return GL_FALSE;
+	    }
+	}
+    }
+
+#if FEATURE_ARB_occlusion_query
+    if (ctx->Query.CurrentOcclusionObject) {
+	/* update count of 'passed' fragments */
+	struct gl_query_object *q = ctx->Query.CurrentOcclusionObject;
+	GLuint i;
+	for (i = 0; i < span->end; i++)
+	    q->Result += span->array->mask[i];
+    }
+#endif
+
+    return GL_TRUE;
+}
+
+/* The caller must prove that shading cannot discard fragments, change
+ * depth, or affect alpha testing. This applies tests and query accounting
+ * once; subsequent color submission must retain SPAN_TESTED and SPAN_MASK. */
+GLboolean
+_swrast_test_fragment_span(GLcontext *ctx, SWspan *span)
+{
+    GLuint i;
+    ASSERT(!ctx->Color.AlphaEnabled);
+    ASSERT(ctx->FragmentProgram._Current);
+    ASSERT(!(ctx->FragmentProgram._Current->Base.OutputsWritten &
+             (1u << FRAG_RESULT_DEPR)));
+    ASSERT(span->arrayMask & SPAN_MASK);
+    span->arrayMask |= SPAN_TESTED;
+    if (!fragment_span_mask(ctx, span) ||
+        !fragment_span_depth_stencil(ctx, span))
+        return GL_FALSE;
+    for (i = 0; i < span->end; ++i)
+        if (span->array->mask[i]) return GL_TRUE;
+    return GL_FALSE;
+}
+
+
 /**
  * Apply all the per-fragment operations to a span.
  * This now includes texturing (_swrast_write_texture_span() is history).
@@ -1411,6 +1518,14 @@ _swrast_write_rgba_span(GLcontext *ctx, SWspan *span)
     ASSERT((span->interpMask & span->arrayMask) == 0);
     ASSERT((span->interpMask & SPAN_RGBA) ^ (span->arrayMask & SPAN_RGBA));
 
+    if (span->arrayMask & SPAN_TESTED) {
+        ASSERT(span->arrayMask & SPAN_SHADED);
+        ASSERT(span->arrayMask & SPAN_MASK);
+        span->writeAll = GL_FALSE;
+        deferredTexture = GL_FALSE;
+        goto fragment_tests_done;
+    }
+
     /* check for conditions that prevent deferred shading (doing shading
      * after stencil/ztest).
      * XXX move this code into state validation.
@@ -1439,41 +1554,8 @@ _swrast_write_rgba_span(GLcontext *ctx, SWspan *span)
 	deferredTexture = GL_FALSE;
     }
 
-    /* Fragment write masks */
-    if (span->arrayMask & SPAN_MASK) {
-	/* mask was initialized by caller, probably glBitmap */
-	span->writeAll = GL_FALSE;
-    } else {
-	memset(span->array->mask, 1, span->end);
-	span->writeAll = GL_TRUE;
-    }
-
-    /* Clip to window/scissor box */
-    if ((swrast->_RasterMask & CLIP_BIT) || (span->primitive != GL_POLYGON)) {
-	if (!clip_span(ctx, span)) {
-	    return;
-	}
-    }
-
-#ifdef DEBUG
-    /* Make sure all fragments are within window bounds */
-    if (span->arrayMask & SPAN_XY) {
-	GLuint i;
-	for (i = 0; i < span->end; i++) {
-	    if (span->array->mask[i]) {
-		assert(span->array->x[i] >= fb->_Xmin);
-		assert(span->array->x[i] < fb->_Xmax);
-		assert(span->array->y[i] >= fb->_Ymin);
-		assert(span->array->y[i] < fb->_Ymax);
-	    }
-	}
-    }
-#endif
-
-    /* Polygon Stippling */
-    if (ctx->Polygon.StippleFlag && span->primitive == GL_POLYGON) {
-	stipple_polygon_span(ctx, span);
-    }
+    if (!fragment_span_mask(ctx, span))
+        return;
 
     /* This is the normal place to compute the resulting fragment color/Z.
      * As an optimization, we try to defer this until after Z/stencil
@@ -1491,36 +1573,10 @@ _swrast_write_rgba_span(GLcontext *ctx, SWspan *span)
 	}
     }
 
-    /* Stencil and Z testing */
-    if (ctx->Stencil.Enabled || ctx->Depth.Test) {
-	if (span->interpMask & SPAN_Z)
-	    _swrast_span_interpolate_z(ctx, span);
+    if (!fragment_span_depth_stencil(ctx, span))
+        goto end;
 
-	if (ctx->Stencil.Enabled && fb->Visual.stencilBits > 0) {
-	    /* Combined Z/stencil tests */
-	    if (!_swrast_stencil_and_ztest_span(ctx, span)) {
-		goto end;
-	    }
-	} else if (fb->Visual.depthBits > 0) {
-	    /* Just regular depth testing */
-	    ASSERT(ctx->Depth.Test);
-	    ASSERT(span->arrayMask & SPAN_Z);
-	    if (!_swrast_depth_test_span(ctx, span)) {
-		goto end;
-	    }
-	}
-    }
-
-#if FEATURE_ARB_occlusion_query
-    if (ctx->Query.CurrentOcclusionObject) {
-	/* update count of 'passed' fragments */
-	struct gl_query_object *q = ctx->Query.CurrentOcclusionObject;
-	GLuint i;
-	for (i = 0; i < span->end; i++)
-	    q->Result += span->array->mask[i];
-    }
-#endif
-
+fragment_tests_done:
     /* We had to wait until now to check for glColorMask(0,0,0,0) because of
      * the occlusion test.
      */

@@ -54,6 +54,7 @@
 #define SPAN_MASK        0x1000
 #define SPAN_VARYING     0x2000
 #define SPAN_SHADED      0x4000  /**< shader outputs already supplied */
+#define SPAN_TESTED      0x8000  /**< coverage/depth/stencil/query work complete */
 /*@}*/
 
 
@@ -244,6 +245,9 @@ _swrast_write_index_span(GLcontext *ctx, SWspan *span);
 
 extern void
 _swrast_write_rgba_span(GLcontext *ctx, SWspan *span);
+
+extern GLboolean
+_swrast_test_fragment_span(GLcontext *ctx, SWspan *span);
 
 
 extern void

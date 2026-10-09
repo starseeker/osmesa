@@ -470,6 +470,87 @@ sample_quad_row(GLcontext *ctx, struct quad_row_cursor *cursor,
     return depth;
 }
 
+/* Rejected quads still advance interpolation to the next live quad. Keep
+ * the floating-point additions in row order, but omit perspective divides
+ * and packet packing. Integer color/depth steps can advance in one step. */
+static void
+advance_quad_row(struct quad_row_cursor *cursor,
+                 const struct sw_fragment_rows *rows, GLint end)
+{
+    const SWspan *span = cursor->span;
+    const GLint limit = MIN2(end, span->x + (GLint) span->end);
+    GLuint count, i, c, step;
+    if (limit <= cursor->x) return;
+    count = limit - cursor->x;
+    cursor->z += count * (GLuint) span->zStep;
+    cursor->x = limit;
+    for (step = 0; step < count; ++step)
+        cursor->q += span->attrStepX[FRAG_ATTRIB_WPOS][3];
+    for (i = 0; i < rows->attributeCount; ++i) {
+        const GLuint attr = rows->attributes[i];
+        if (attr == FRAG_ATTRIB_COL0) {
+#if CHAN_TYPE == GL_FLOAT
+            for (step = 0; step < count; ++step)
+                for (c = 0; c < 4; ++c)
+                    cursor->color[c] += cursor->colorStep[c];
+#else
+            for (c = 0; c < 4; ++c)
+                cursor->color[c] = (GLfixed) ((GLuint) cursor->color[c] +
+                                           count * (GLuint) cursor->colorStep[c]);
+#endif
+        } else if (attr == FRAG_ATTRIB_COL1) {
+            for (step = 0; step < count; ++step)
+                for (c = 0; c < 3; ++c)
+                    cursor->value[attr][c] += cursor->specStep[c];
+        } else if (attr == FRAG_ATTRIB_FOGC) {
+            for (step = 0; step < count; ++step)
+                cursor->value[attr][0] += span->attrStepX[attr][0];
+        } else {
+            for (step = 0; step < count; ++step)
+                for (c = 0; c < 4; ++c)
+                    cursor->value[attr][c] += span->attrStepX[attr][c];
+        }
+    }
+}
+
+/* Test each row through the standard framebuffer code before shading.
+ * Only masks need temporary storage: shader inputs retain the original
+ * primitive planes and incoming depth, including rejected helper lanes. */
+static GLboolean
+test_fragment_tile(GLcontext *ctx, const SWspan *even, const SWspan *odd,
+                   GLint x, GLuint width, GLuint rowEnds[2])
+{
+    const SWspan *source[2] = {even, odd};
+    GLubyte masks[2][FRAGMENT_TILE_WIDTH] = {{0}};
+    SWspan span;
+    GLuint row, i;
+    GLboolean live = GL_FALSE;
+    for (row = 0; row < 2; ++row) {
+        const SWspan *s = source[row];
+        rowEnds[row] = 0;
+        INIT_SPAN(span, GL_POLYGON, width, 0, SPAN_Z | SPAN_MASK);
+        span.x = x;
+        span.y = s->y;
+        span.facing = s->facing;
+        for (i = 0; i < width; ++i) {
+            const GLint column = x + (GLint) i - s->x;
+            const GLuint z = (GLuint) s->z + (GLuint) column * (GLuint) s->zStep;
+            span.array->mask[i] = column >= 0 && column < (GLint) s->end;
+            span.array->z[i] = ctx->DrawBuffer->Visual.depthBits <= 16 ?
+                (GLuint) FixedToInt((GLfixed) z) : z;
+        }
+        if (_swrast_test_fragment_span(ctx, &span)) {
+            /* Clipping can shorten end without clearing the discarded
+             * suffix. The zeroed temporary prevents reviving that suffix. */
+            memcpy(masks[row], span.array->mask, span.end);
+            rowEnds[row] = span.end;
+            live = GL_TRUE;
+        }
+    }
+    memcpy(span.array->mask, masks, sizeof(masks));
+    return live;
+}
+
 static void
 render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
                      const SWspan *even, const SWspan *odd)
@@ -482,6 +563,12 @@ render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
     const GLuint colorCount = outputsWritten & (1u << FRAG_RESULT_COLR) ?
         1 : MAX2(1, swrast->_NumColorOutputs);
     const GLenum chanType = swrast->SpanArrays->ChanType;
+    const GLuint colorMask = *((const GLuint *) ctx->Color.ColorMask);
+    const GLboolean earlyTests = !ctx->Color.AlphaEnabled &&
+        !(outputsWritten & (1u << FRAG_RESULT_DEPR)) &&
+        (ctx->Depth.Test || ctx->Stencil.Enabled || ctx->Polygon.StippleFlag ||
+         (swrast->_RasterMask & CLIP_BIT) || ctx->Query.CurrentOcclusionObject ||
+         !colorMask);
     struct quad_row_cursor cursor[2];
     GLfloat inputs[FRAG_ATTRIB_MAX][4][4];
     GLfloat outputs[4][FRAG_RESULT_MAX][4];
@@ -500,8 +587,19 @@ render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
     for (tileX = MIN2(even->x, odd->x) & ~1; tileX < end;
          tileX += FRAGMENT_TILE_WIDTH) {
         const GLuint width = MIN2(FRAGMENT_TILE_WIDTH, end - tileX);
+        GLuint rowEnds[2] = {width, width};
         GLuint column;
-        memset(span.array->mask, 0, 2 * FRAGMENT_TILE_WIDTH);
+        if (earlyTests) {
+            const GLboolean live = test_fragment_tile(ctx, even, odd,
+                                                      tileX, width, rowEnds);
+            if (!live || !colorMask) {
+                advance_quad_row(&cursor[0], rows, tileX + width);
+                advance_quad_row(&cursor[1], rows, tileX + width);
+                continue;
+            }
+        } else {
+            memset(span.array->mask, 0, 2 * FRAGMENT_TILE_WIDTH);
+        }
         memset(span.array->z, 0, 2 * FRAGMENT_TILE_WIDTH * sizeof(GLuint));
         for (output = 0; output < colorCount; ++output)
             memset(span.array->attribs[FRAG_ATTRIB_COL0 + output], 0,
@@ -510,6 +608,14 @@ render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
         for (column = 0; column < width; column += 2) {
             GLuint lane, coverage = 0, anchor = 0;
             GLboolean executed;
+            if (earlyTests && !span.array->mask[column] &&
+                !span.array->mask[column + 1] &&
+                !span.array->mask[FRAGMENT_TILE_WIDTH + column] &&
+                !span.array->mask[FRAGMENT_TILE_WIDTH + column + 1]) {
+                advance_quad_row(&cursor[0], rows, tileX + column + 2);
+                advance_quad_row(&cursor[1], rows, tileX + column + 2);
+                continue;
+            }
             for (lane = 0; lane < 4; ++lane) {
                 const GLint x = tileX + column + (lane & 1);
                 const GLuint r = lane >> 1;
@@ -518,7 +624,7 @@ render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
                 ASSERT(x == cursor[r].x);
                 span.array->z[index] = sample_quad_row(ctx, &cursor[r], rows,
                                                        lane, inputs);
-                span.array->mask[index] = 1;
+                if (!earlyTests) span.array->mask[index] = 1;
                 coverage |= 1u << lane;
                 anchor = lane;
             }
@@ -536,7 +642,7 @@ render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
             for (lane = 0; lane < 4; ++lane) {
                 const GLuint index = (lane >> 1) * FRAGMENT_TILE_WIDTH +
                                      column + (lane & 1);
-                if (!(coverage & (1u << lane))) continue;
+                if (!span.array->mask[index]) continue;
                 store_fragment_output(ctx, &span, outputsWritten, index,
                                       (const GLfloat (*)[4]) outputs[lane]);
                 if (swrast->FragProgStatsEnabled)
@@ -544,11 +650,11 @@ render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
             }
         }
         ctx->_CurrentProgram = 0;
-        /* Kernels accepted here have no discard, texture feedback or other
-         * side effects. Shading before fragment tests is safe. Coverage,
-         * stipple, alpha, stencil, depth, queries, MRT and blending remain
-         * the responsibility of the existing framebuffer pipeline. */
+        /* Early-tested masks carry all depth/stencil/query side effects.
+         * Alpha testing and shader-written depth keep the late-test path.
+         * Both paths submit only surviving lanes for color operations. */
         for (row = 0; row < 2; ++row) {
+            if (!rowEnds[row]) continue;
             if (row) {
                 memcpy(span.array->mask, span.array->mask + FRAGMENT_TILE_WIDTH, width);
                 memcpy(span.array->z, span.array->z + FRAGMENT_TILE_WIDTH,
@@ -559,8 +665,9 @@ render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
                                FRAGMENT_TILE_WIDTH,
                            width * 4 * sizeof(GLfloat));
             }
-            INIT_SPAN(span, GL_POLYGON, width, 0,
-                      SPAN_RGBA | SPAN_Z | SPAN_MASK | SPAN_SHADED);
+            INIT_SPAN(span, GL_POLYGON, rowEnds[row], 0,
+                      SPAN_RGBA | SPAN_Z | SPAN_MASK | SPAN_SHADED |
+                          (earlyTests ? SPAN_TESTED : 0));
             span.x = tileX;
             span.y = even->y + row;
             span.facing = even->facing;

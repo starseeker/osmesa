@@ -16,7 +16,7 @@
 #define WIDTH 127
 #define HEIGHT 93
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 7
+#define CASES 13
 
 struct snapshot {
     GLubyte rgba[PIXELS][4];
@@ -28,7 +28,9 @@ struct snapshot {
 static const char *names[CASES] = {
     "smooth interpolation", "flat colors", "blending and primitive order",
     "depth equality", "shader depth", "masked fragment operations",
-    "fragment coordinate depth"
+    "fragment coordinate depth", "early stencil and coverage masks",
+    "color writes disabled", "fully occluded", "stencil rejects all",
+    "viewport outside framebuffer", "sparse early depth"
 };
 
 static GLuint
@@ -155,6 +157,7 @@ render(GLuint programs[3], int test, struct snapshot *result)
     GLuint query, p = programs[test == 4 ? 1 : test == 6 ? 2 : 0];
     GLubyte stipple[128];
     unsigned i;
+    glViewport(0, 0, WIDTH, HEIGHT);
     glDisable(GL_BLEND);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_POLYGON_STIPPLE);
@@ -186,15 +189,17 @@ render(GLuint programs[3], int test, struct snapshot *result)
         glDepthFunc(GL_EQUAL);
         glDepthMask(GL_FALSE);
     }
-    if (test == 5) {
+    if (test == 5 || test == 7) {
         glEnable(GL_SCISSOR_TEST);
         glScissor(3, 5, WIDTH - 7, HEIGHT - 11);
         for (i = 0; i < sizeof(stipple); ++i) stipple[i] = i & 4 ? 0x5a : 0xa5;
         glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
         glPolygonStipple(stipple);
         glEnable(GL_POLYGON_STIPPLE);
-        glEnable(GL_ALPHA_TEST);
-        glAlphaFunc(GL_GREATER, .45f);
+        if (test == 5) {
+            glEnable(GL_ALPHA_TEST);
+            glAlphaFunc(GL_GREATER, .45f);
+        }
         glEnable(GL_STENCIL_TEST);
         glStencilFuncSeparate(GL_FRONT, GL_ALWAYS, 3, ~0u);
         glStencilFuncSeparate(GL_BACK, GL_ALWAYS, 7, ~0u);
@@ -202,10 +207,33 @@ render(GLuint programs[3], int test, struct snapshot *result)
         glStencilOpSeparate(GL_BACK, GL_KEEP, GL_DECR, GL_REPLACE);
         glColorMask(GL_TRUE, GL_FALSE, GL_TRUE, GL_TRUE);
     }
+    if (test == 8 || test == 10) {
+        glEnable(GL_STENCIL_TEST);
+        glStencilFunc(test == 10 ? GL_NEVER : GL_ALWAYS, 1, ~0u);
+        glStencilOp(GL_INCR, GL_DECR, GL_INCR);
+        if (test == 8) glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+    }
+    if (test == 9) {
+        glClearDepth(0);
+        glClear(GL_DEPTH_BUFFER_BIT);
+    }
+    if (test == 11)
+        glViewport(-5, -7, WIDTH + 11, HEIGHT + 15);
+    if (test == 12) {
+        /* Alternate rejected/live strips within each tile. Future live
+         * samples must retain the same interpolation rounding after skips. */
+        glEnable(GL_SCISSOR_TEST);
+        glClearDepth(0);
+        for (i = 0; i < WIDTH; i += 16) {
+            glScissor(i, 0, 8, HEIGHT);
+            glClear(GL_DEPTH_BUFFER_BIT);
+        }
+        glDisable(GL_SCISSOR_TEST);
+    }
     glGenQueries(1, &query);
     glBeginQuery(GL_SAMPLES_PASSED, query);
     draw(p, 0);
-    if (test == 2 || test == 5) draw(p, 1);
+    if (test == 2 || test == 5 || test == 7 || test == 8) draw(p, 1);
     glEndQuery(GL_SAMPLES_PASSED);
     glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result->samples);
     glDeleteQueries(1, &query);
@@ -213,7 +241,8 @@ render(GLuint programs[3], int test, struct snapshot *result)
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, result->rgba);
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, result->depth);
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, result->stencil);
-    return !result->samples || glGetError() != GL_NO_ERROR;
+    return ((test == 9 || test == 10) ? result->samples != 0 : !result->samples)
+        || glGetError() != GL_NO_ERROR;
 }
 
 int main(void)

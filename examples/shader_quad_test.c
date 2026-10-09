@@ -265,7 +265,7 @@ check(const struct scene *scene)
 }
 
 static int
-benchmark(void)
+benchmark(int occluded)
 {
     const struct scene scene = {"full"};
     GLuint p;
@@ -276,14 +276,20 @@ benchmark(void)
     p = program(&scene, 0);
     if (!p) return 1;
     setup(&scene);
+    if (occluded) {
+        glClearDepth(0);
+        glClear(GL_DEPTH_BUFFER_BIT);
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LESS);
+    }
     glUseProgram(p);
     for (i = 0; i < 10; ++i) draw(&scene);
     glFinish();
     start = clock();
     for (i = 0; i < 1000; ++i) draw(&scene);
     glFinish();
-    printf("quad frames=1000 width=%d height=%d cpu_ns_per_pixel=%.2f\n",
-        WIDTH, HEIGHT, 1e9 * (clock() - start) /
+    printf("quad frames=1000 width=%d height=%d occluded=%d cpu_ns_per_pixel=%.2f\n",
+        WIDTH, HEIGHT, occluded, 1e9 * (clock() - start) /
         (CLOCKS_PER_SEC * 1000.0 * WIDTH * HEIGHT));
     glUseProgram(0);
     glDeleteProgram(p);
@@ -305,8 +311,9 @@ int main(int argc, char **argv)
     OSMesaContext ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
     unsigned i;
     int failed = 0;
-    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--bench"))) {
-        fprintf(stderr, "Usage: %s [--bench]\n", argv[0]);
+    if (argc > 2 || (argc == 2 && strcmp(argv[1], "--bench") &&
+                    strcmp(argv[1], "--bench-occluded"))) {
+        fprintf(stderr, "Usage: %s [--bench | --bench-occluded]\n", argv[0]);
         return 1;
     }
     if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer, GL_UNSIGNED_BYTE, WIDTH, HEIGHT))
@@ -315,7 +322,7 @@ int main(int argc, char **argv)
     glDisable(GL_DITHER);
     glColor4f(1, 0, 0, 1);
     glSecondaryColor3f(0, 1, 0);
-    if (argc == 2) failed = benchmark();
+    if (argc == 2) failed = benchmark(!strcmp(argv[1], "--bench-occluded"));
     else
         for (i = 0; i < sizeof(scenes) / sizeof(scenes[0]); ++i)
             failed |= check(scenes + i);
