@@ -948,6 +948,15 @@ EMIT4(insert_4f_viewport_4, insert_4ub_4f_rgba_4, insert_2f_2, insert_2f_2, emit
 EMIT4(insert_4f_viewport_4, insert_4ub_4f_bgra_4, insert_2f_2, insert_2f_2,  emit_viewport4_bgra4_st2_st2)
 EMIT4(insert_4f_4, insert_4ub_4f_rgba_4, insert_2f_2, insert_2f_2, emit_xyzw4_rgba4_st2_st2)
 
+/* Resolve these common shader layouts once, so the vertex loop contains
+ * only the established inserts, without an attribute loop or format test.
+ * Input strides, offsets and pointer advancement retain the EMIT contract. */
+EMIT2(insert_4f_viewport_4, insert_4f_4, emit_viewport4_float4)
+EMIT3(insert_4f_viewport_4, insert_4f_4, insert_4f_4, emit_viewport4_float4_float4)
+EMIT4(insert_4f_viewport_4, insert_4f_4, insert_4f_4, insert_4f_4, emit_viewport4_float4_float4_float4)
+EMIT5(5, insert_4f_viewport_4, insert_4f_4, insert_4f_4, insert_4f_4, insert_4f_4,
+      emit_viewport4_float4_float4_float4_float4)
+
 /* Shader outputs commonly consist of a viewport position, float vectors
  * and scalar fields such as point size. Inline their established inserts
  * instead of dispatching a callback for every attribute of every vertex.
@@ -1031,14 +1040,27 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
     if (!func && vtx->attr_count &&
         vtx->attr[0].emit == insert_4f_viewport_4) {
         const char *disable = getenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT");
+        GLboolean vectors = GL_TRUE;
         GLuint j;
-        for (j = 1; j < vtx->attr_count; ++j)
-            if (vtx->attr[j].emit != insert_4f_4 &&
-                vtx->attr[j].emit != insert_1f_1)
+        for (j = 1; j < vtx->attr_count; ++j) {
+            if (vtx->attr[j].emit == insert_1f_1)
+                vectors = GL_FALSE;
+            else if (vtx->attr[j].emit != insert_4f_4)
                 break;
+        }
         if (j == vtx->attr_count &&
-            !(disable && disable[0] && disable[0] != '0'))
+            !(disable && disable[0] && disable[0] != '0')) {
             func = emit_float_attributes;
+            if (vectors && vtx->attr_count >= 2 && vtx->attr_count <= 5) {
+                static const tnl_emit_func emitters[] = {
+                    emit_viewport4_float4,
+                    emit_viewport4_float4_float4,
+                    emit_viewport4_float4_float4_float4,
+                    emit_viewport4_float4_float4_float4_float4
+                };
+                func = emitters[vtx->attr_count - 2];
+            }
+        }
     }
     vtx->emit = func;
 }

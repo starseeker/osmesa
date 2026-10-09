@@ -2055,8 +2055,77 @@ at 40.1% before and 34.9% after this change. Vertex emission still takes
 12.3%, while span writing and shade_texture_span take 13.1% and 9.4%.
 Those remaining costs support further setup and pipeline work.
 
+Specialized float vertex layouts
+
+The C emitter now selects an existing-style hardwired adapter for a
+four-component viewport position followed by one through four vec4
+fields. Format checks and attribute-loop control move out of the vertex
+loop. The adapters use the same inserts, field order, offsets, strides
+and source-cursor updates as the existing EMIT macros. Mixed scalar
+fields and larger layouts retain the general float emitter; other
+formats retain their previous paths. OSMESA_DISABLE_FLOAT_VERTEX_EMIT
+still disables the entire float-emitter selection. No allocation,
+generated code, ISA requirement or public layout change is introduced.
+
+The private fixture now covers 3,312 layouts per channel width, including
+every specialized field count and overlapping input/output in both
+directions and across records. Complete records, padding and final source
+cursors compare with the generic emitter. GCC and Clang C99 at -O3 pass
+for 8-, 16- and 32-bit channels, including zero-length calls, special
+float values, constant/padded strides and viewport changes between calls.
+All 99 JIT and 75 non-JIT CTests and 21 targeted ASan/UBSan checks pass.
+The optimized 8-bit fixture also passes Valgrind with zero errors. All
+1,007 dynamic exports are unchanged.
+
+Obol passes 474 tests with six skips per backend; four CAD/SG images
+match cd04256 and each other. Its shader-program rendering tests are
+included, but the CAD benchmark scene is wireframe boxes. Those CAD
+images establish compatibility, not a shaded GLSL application speedup.
+A representative shaded Obol benchmark remains necessary.
+
+Six alternating parent/current repetitions compare the native-requested
+backend with cd04256 on CPU 2 of the i7-8700K, GCC 13.3.0 at -O3. The
+1024x768 runs use three warmups and 24 measured frames on grid 1,
+two/twelve on grid 32 and two/four on grid 512. Builds, correctness checks
+and profiles run separately. Grid-512 median ns/pixel:
+
+Workload                                Parent   Specialized
+------------------------------------- ---------- -----------
+GLSL constant-color pass                   111.56      105.41
+Classic constant-color control              85.76       85.31
+GLSL linear lookup                         164.01      159.68
+Classic texture control                    120.45      120.47
+GLSL varying normal lighting               184.96      179.37
+GLSL face-normal lighting                  196.91      187.98
+
+Dense shader times improve 2.6-5.5%, with 2.0-3.2% fewer process
+instructions. Classic controls change by at most 0.6%. All per-mode/grid
+hashes match. The color passes still produce identical images, with
+GLSL about 24% slower than classic here; the texture control differs.
+
+Grid-32 GLSL results range from 1.0% faster to 1.4% slower. On grid 1,
+constant-color GLSL rises from 0.92 to 0.96 ns/pixel (4.3%) and face-normal
+GLSL from 1.11 to 1.14 (2.7%), with essentially unchanged instructions.
+Other shader times change by less than 0.3%. These results establish a
+dense-geometry benefit, not a uniform speedup across triangle sizes.
+
+Three-run controls on grids 32/512 also compare portable C, SSE2 and the
+fast VM. Dense color passes improve 6.7%, 2.4% and 3.0%, respectively.
+Dense varying lighting improves 0.3%, 3.8% and 3.0%, despite instruction
+reductions of 1.7-1.8% on all three executors. Grid-32 timing changes are
+mixed: portable color improves 4.4%, SSE2 lighting 1.6%, and the other
+cases vary by at most 0.5%. All compared hashes match. These local
+synthetic measurements do not establish a shaded application speedup.
+
+The dense color-pass cycle profile now places the specialized emitter at
+8.8%, versus 12.3% for the previous general float emitter. Triangle setup
+still accounts for 36.4%; span writing and shade_texture_span account for
+13.5% and 10.3%. These remain larger targets than further format dispatch.
+
 The next stages should address the costs the measurements leave exposed:
 
+* Measure representative shaded Obol scenes with active shader execution
+  verified, including warm render time and output comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
   unused generic exports; component-level liveness and more compact
   vertex layouts remain opportunities. Preserve built-in outputs and

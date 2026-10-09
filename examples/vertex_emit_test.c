@@ -148,7 +148,7 @@ cleanup:
 int main(void)
 {
     static const GLuint counts[] = {0, 1, 2, 3, 4, 7, 16, 37};
-    static const GLuint attributes[] = {1, 2, 3, 6, 17, 31};
+    static const GLuint attributes[] = {1, 2, 3, 4, 5, 6, 17, 31};
     GLcontext *ctx[2] = {calloc(1, sizeof(GLcontext)), calloc(1, sizeof(GLcontext))};
     GLuint a, n, layout, stride, size, side, alias, comparisons = 0;
     int ok = 1;
@@ -166,11 +166,15 @@ int main(void)
                         ok &= compare(ctx, attributes[a], counts[n], layout, stride, size, 0);
                         ++comparisons;
                     }
-    for (alias = 1; alias <= 3; ++alias)
-        for (n = 0; n < ARRAY_SIZE(counts); ++n) {
-            ok &= compare(ctx, 6, counts[n], 1, 0, 4, alias);
-            ++comparisons;
-        }
+    /* Cover every specialized all-vector layout, plus scalar mixtures and
+     * the larger fallback, with reads dependent on preceding writes. */
+    for (a = 2; a <= 6; ++a)
+        for (layout = 0; layout < 2; ++layout)
+            for (alias = 1; alias <= 3; ++alias)
+                for (n = 0; n < ARRAY_SIZE(counts); ++n) {
+                    ok &= compare(ctx, a, counts[n], layout, 0, 4, alias);
+                    ++comparisons;
+                }
     for (side = 0; side < 2; ++side) {
         free(ctx[side]->swtnl_context);
         free(ctx[side]);
