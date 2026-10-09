@@ -3138,6 +3138,29 @@ input work. Use the preceding matched-control measurements for the earlier
 classic comparison, and repeat isolated timings before assigning a broader
 speedup to this change.
 
+Indexed split draw bounds
+
+The vertex-input regression exposed an existing VBO splitter boundary bug.
+Its callback takes inclusive minimum/maximum indices, but the copy splitter
+passed its emitted vertex count as the maximum. TNL therefore transformed
+and clip-tested one extra uninitialized vertex per split batch. The splitter
+now passes count minus one and skips the draw callback for empty batches.
+
+A direct regression links the private production splitters and checks the
+callback range against emitted indices, as well as ordered vertex payloads.
+Its 270 cases cover three index types, repeated indices/cache collisions,
+small vertex/index limits, points, triangles and empty draws. The fixture
+fails against the parent source and passes after the fix. The existing
+288-pair public vertex-input fixture goes from 106 Valgrind errors to zero,
+with no leaks. Its ten parent/current backend traces still match exactly.
+
+All 127 JIT and 96 non-JIT tests pass, with 14 targeted ASan/UBSan checks.
+Clang compiles the changed unit and fixture; all 1,007 public exports remain
+unchanged. Obol passes 474 rendering tests with six skips under reference,
+decoded and native requests, and all 80 consumer images match d64434a.
+This removes an invalid extra vertex invocation; no separate timing claim
+is made for the correctness fix.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

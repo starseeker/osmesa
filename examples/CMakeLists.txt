@@ -482,6 +482,14 @@ add_executable(vbo_range_test vbo_range_test.c)
 target_link_libraries(vbo_range_test osmesa ${M_LIBRARY} ${CMAKE_THREAD_LIBS_INIT})
 set_property(TARGET vbo_range_test APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")
 
+# Check the private split callback contract without exposing library symbols.
+add_executable(vbo_split_range_test vbo_split_range_test.c
+  ../src/vbo/vbo_split.c ../src/vbo/vbo_split_copy.c
+  ../src/vbo/vbo_split_inplace.c)
+target_include_directories(vbo_split_range_test PRIVATE ../src/main ../src/glapi)
+target_link_libraries(vbo_split_range_test ${M_LIBRARY})
+add_test(NAME osmesa_vbo_split_ranges COMMAND vbo_split_range_test)
+
 # OSMesa promotes its current context and dispatch pointers from process-global
 # storage to thread-local storage after observing a second rendering thread.
 # Keep a direct regression for core GL entry points after that transition.

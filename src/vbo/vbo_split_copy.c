@@ -86,10 +86,7 @@ struct copy_context {
     GLubyte *dstbuf;
     GLubyte *dstptr;		/* dstptr == dstbuf + dstelt_max * vertsize */
     GLuint dstbuf_size;	/* in vertices */
-    GLuint dstbuf_nr;		/* count of emitted vertices, also the
-				 * largest value in dstelt.  Our
-				 * MaxIndex.
-				 */
+    GLuint dstbuf_nr;		/* count of emitted vertices */
 
     GLuint *dstelt;
     GLuint dstelt_nr;
@@ -162,13 +159,16 @@ static void flush(struct copy_context *copy)
      */
     copy->dstib.count = copy->dstelt_nr;
 
-    copy->draw(copy->ctx,
-	       copy->dstarray_ptr,
-	       copy->dstprim,
-	       copy->dstprim_nr,
-	       &copy->dstib,
-	       0,
-	       copy->dstbuf_nr);
+    /* The draw callback takes an inclusive index range. Passing the count
+     * includes one uninitialized vertex in transform and clipping. */
+    if (copy->dstbuf_nr)
+	copy->draw(copy->ctx,
+		   copy->dstarray_ptr,
+		   copy->dstprim,
+		   copy->dstprim_nr,
+		   &copy->dstib,
+		   0,
+		   copy->dstbuf_nr - 1);
 
     /* Reset all pointers:
      */
