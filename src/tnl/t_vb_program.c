@@ -90,7 +90,7 @@ userclip(GLcontext *ctx,
     GLuint p;
 
     for (p = 0; p < ctx->Const.MaxClipPlanes; p++) {
-	if (ctx->Transform.ClipPlanesEnabled & (1 << p)) {
+	if (ctx->Transform.ClipPlanesEnabled & (1u << p)) {
 	    GLuint nr, i;
 	    const GLfloat a = ctx->Transform._ClipUserPlane[p][0];
 	    const GLfloat b = ctx->Transform._ClipUserPlane[p][1];
@@ -363,7 +363,7 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     /* make list of outputs to save some time below */
     numOutputs = 0;
     for (i = 0; i < VERT_RESULT_MAX; i++) {
-	if (program->Base.OutputsWritten & (1 << i)) {
+	if (program->Base.OutputsWritten & (1u << i)) {
 	    outputs[numOutputs++] = i;
 	}
     }
@@ -373,7 +373,7 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
      * every vertex. */
     numInputs = 0;
     for (i = 0; i < VERT_ATTRIB_MAX; i++) {
-	if (program->Base.InputsRead & (1 << i)) {
+	if (program->Base.InputsRead & (1u << i)) {
 	    inputs[numInputs] = i;
 	    inputSizes[numInputs] = VB->AttribPtr[i]->size;
 	    inputStrides[numInputs] = VB->AttribPtr[i]->stride;
@@ -473,14 +473,14 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     /* Fixup fog and point size results if needed */
     if (program->IsNVProgram) {
 	if (ctx->Fog.Enabled &&
-	    (program->Base.OutputsWritten & (1 << VERT_RESULT_FOGC)) == 0) {
+	    (program->Base.OutputsWritten & (1u << VERT_RESULT_FOGC)) == 0) {
 	    for (i = 0; i < VB->Count; i++) {
 		store->results[VERT_RESULT_FOGC].data[i][0] = 1.0;
 	    }
 	}
 
 	if (ctx->VertexProgram.PointSizeEnabled &&
-	    (program->Base.OutputsWritten & (1 << VERT_RESULT_PSIZ)) == 0) {
+	    (program->Base.OutputsWritten & (1u << VERT_RESULT_PSIZ)) == 0) {
 	    for (i = 0; i < VB->Count; i++) {
 		store->results[VERT_RESULT_PSIZ].data[i][0] = ctx->Point.Size;
 	    }
@@ -537,7 +537,7 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     }
 
     for (i = 0; i < ctx->Const.MaxVarying; i++) {
-	if (program->Base.OutputsWritten & (1 << (VERT_RESULT_VAR0 + i))) {
+	if (program->Base.OutputsWritten & (1u << (VERT_RESULT_VAR0 + i))) {
 	    /* Note: varying results get put into the generic attributes */
 	    VB->AttribPtr[VERT_ATTRIB_GENERIC0+i]
 		= &store->results[VERT_RESULT_VAR0 + i];

@@ -52,6 +52,9 @@ void *grammar_alloc_realloc(void *ptr, size_t old_size, size_t size)
 
 void *grammar_memory_copy(void *dst, const void * src, size_t size)
 {
+    /* Empty grammar buffers can be NULL; memcpy still requires valid
+     * pointers even when its byte count is zero. */
+    if (!size) return dst;
     return memcpy(dst, src, size);
 }
 

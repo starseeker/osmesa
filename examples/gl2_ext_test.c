@@ -712,9 +712,14 @@ test_paletted_texture(int W, int H)
 	return;
     }
 
-    /* Upload indexed image */
+    /* These two-byte rows have no padding for the default four-byte
+     * unpack alignment. Restore the caller's state after the upload. */
+    GLint unpackAlignment;
+    glGetIntegerv(GL_UNPACK_ALIGNMENT, &unpackAlignment);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_COLOR_INDEX8_EXT, 2, 2, 0,
 		 GL_COLOR_INDEX, GL_UNSIGNED_BYTE, indices);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, unpackAlignment);
 
     if (check_gl_error("glTexImage2D COLOR_INDEX8_EXT")) {
 	fprintf(stderr, "  FAIL: paletted texture upload failed\n");
