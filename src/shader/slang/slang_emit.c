@@ -1042,7 +1042,11 @@ emit_move(slang_emit_info *emitInfo, slang_ir_node *n)
 	const GLboolean scalar_ok = (rhs->Size != 1) ||
 	    (inst->DstReg.WriteMask ==
 	     (GLuint)(WRITEMASK_X << GET_SWZ(rhs->Swizzle, 0)));
-	if (_slang_is_temp(emitInfo->vt, rhs) &&
+	/* A result swizzle needs the MOV to reorder components. Redirecting
+	 * only the preceding instruction's destination would lose that order.
+	 */
+	if (n->Children[1]->Opcode != IR_SWIZZLE &&
+	    _slang_is_temp(emitInfo->vt, rhs) &&
 	    (inst->DstReg.File == (GLuint)rhs->File) &&
 	    (inst->DstReg.Index == (GLint)rhs->Index) &&
 	    scalar_ok) {

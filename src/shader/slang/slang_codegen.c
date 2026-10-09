@@ -1349,43 +1349,11 @@ slang_find_asm_info(const char *name)
 }
 
 
-static GLuint
-make_writemask(const char *field)
-{
-    GLuint mask = 0x0;
-    while (*field) {
-	switch (*field) {
-	    case 'x':
-	    case 's':
-	    case 'r':
-		mask |= WRITEMASK_X;
-		break;
-	    case 'y':
-	    case 't':
-	    case 'g':
-		mask |= WRITEMASK_Y;
-		break;
-	    case 'z':
-	    case 'p':
-	    case 'b':
-		mask |= WRITEMASK_Z;
-		break;
-	    case 'w':
-	    case 'q':
-	    case 'a':
-		mask |= WRITEMASK_W;
-		break;
-	    default:
-		_mesa_problem(NULL, "invalid writemask in make_writemask()");
-		return 0;
-	}
-	field++;
-    }
-    if (mask == 0x0)
-	return WRITEMASK_XYZW;
-    else
-	return mask;
-}
+static GLboolean
+swizzle_to_writemask(GLuint swizzle, GLuint *writemaskOut, GLuint *swizzleOut);
+
+static slang_ir_node *
+_slang_gen_swizzle(slang_ir_node *child, GLuint swizzle);
 
 
 /**
@@ -1436,25 +1404,43 @@ _slang_gen_asm(slang_assemble_ctx *A, slang_operation *oper,
 	/* Setup n->Store to be a particular location.  Otherwise, storage
 	 * for the result (a temporary) will be allocated later.
 	 */
-	GLuint writemask = WRITEMASK_XYZW;
-	slang_operation *dest_oper;
+	GLuint components[4] = {0, 1, 2, 3};
+	GLuint writemask, resultSwizzle;
+	slang_operation *dest_oper = &oper->children[0];
 	slang_ir_node *n0;
 
-	dest_oper = &oper->children[0];
 	while (dest_oper->type == SLANG_OPER_FIELD) {
-	    /* writemask */
-	    writemask &= make_writemask((char*) dest_oper->a_id);
+	    slang_swizzle field;
+	    if (!_slang_is_swizzle((char *) dest_oper->a_id, 4, &field))
+		break; /* Keep structure members in the destination expression. */
+	    /* Inlining a scalar operator can produce (color.g).x.  Field
+	     * selections compose; intersecting X and Y masks loses the store.
+	     * Retain component order for vector destinations such as color.yx.
+	     */
+	    for (j = 0; j < 4; j++) {
+		if (components[j] != SWIZZLE_NIL)
+		    components[j] = field.swizzle[components[j]];
+	    }
 	    dest_oper = &dest_oper->children[0];
 	}
 
 	n0 = _slang_gen_operation(A, dest_oper);
-	assert(n0->Var);
-	assert(n0->Store);
-	assert(!n->Store);
-	n->Store = n0->Store;
+	if (!n0 || !n0->Store)
+	    return NULL;
+	swizzle_to_writemask(MAKE_SWIZZLE4(components[0], components[1],
+					 components[2], components[3]),
+			    &writemask, &resultSwizzle);
+	if (resultSwizzle != SWIZZLE_NOOP && components[1] != SWIZZLE_NIL) {
+	    /* Permute the result, not the operands: dot products, cross
+	     * products and texture lookups are not componentwise operations.
+	     */
+	    n = new_node2(IR_MOVE, n0, _slang_gen_swizzle(n, resultSwizzle));
+	} else {
+	    /* Scalar operations broadcast their result to every component. */
+	    n->Store = n0->Store;
+	    _slang_free(n0);
+	}
 	n->Writemask = writemask;
-
-	_slang_free(n0);
     }
 
     return n;

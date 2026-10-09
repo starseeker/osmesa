@@ -4228,6 +4228,113 @@ cleanup:
     glViewport(0, 0, W, H);
 }
 
+/* Inlined compound operators add their own result swizzle. Check composition
+ * with scalar, permuted and nested destinations in both shader stages. */
+static void
+test_glsl_compound_swizzles(int W, int H)
+{
+    static const struct {
+        const char *field;
+        unsigned size, component[4];
+    } fields[] = {
+        {"x", 1, {0}}, {"g", 1, {1}}, {"p", 1, {2}}, {"a", 1, {3}},
+        {"yx", 2, {1, 0}}, {"wzyx", 4, {3, 2, 1, 0}},
+        {"zx", 2, {2, 0}}, {"wzyx.yx", 2, {2, 3}}
+    };
+    static const char operators[] = "+-*/";
+    static const GLfloat a[4] = {.125f, .25f, .5f, .75f};
+    static const GLfloat b[4] = {.0625f, .125f, .25f, .5f};
+    GLuint texture, fbo;
+    GLint savedFbo, savedDraw, savedRead, savedTexture;
+    unsigned stage, field, op, c, cases = 0, failures = 0;
+
+    printf("Test: GLSL compound destination swizzles\n");
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &savedFbo);
+    glGetIntegerv(GL_DRAW_BUFFER, &savedDraw);
+    glGetIntegerv(GL_READ_BUFFER, &savedRead);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F_ARB, 8, 8, 0,
+                 GL_RGBA, GL_FLOAT, NULL);
+    glGenFramebuffersEXT(1, &fbo);
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fbo);
+    glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT,
+                              GL_TEXTURE_2D, texture, 0);
+    glDrawBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    glReadBuffer(GL_COLOR_ATTACHMENT0_EXT);
+    if (glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT) != GL_FRAMEBUFFER_COMPLETE_EXT) {
+        ++g_failed;
+        goto cleanup;
+    }
+    glViewport(0, 0, 8, 8);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_DITHER);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_CULL_FACE);
+    for (stage = 0; stage < 2; ++stage)
+        for (field = 0; field < sizeof(fields)/sizeof(fields[0]); ++field)
+            for (op = 0; op < 4; ++op) {
+                char common[512], vertex[1024], fragment[1024];
+                GLfloat expected[4], pixel[4];
+                GLuint program;
+                snprintf(common, sizeof(common),
+                    "#version 110\nuniform vec4 a,b; vec4 evaluate() {"
+                    "vec4 c=a; c.%s %c= b.%s; return c; }\n",
+                    fields[field].field, operators[op],
+                    fields[field].size == 1 ? "x" : fields[field].size == 2 ? "xy" : "xyzw");
+                snprintf(vertex, sizeof(vertex), "%s%s",
+                    stage == 0 ? common : "#version 110\n",
+                    stage == 0 ? "varying vec4 v; void main(){gl_Position=gl_Vertex;v=evaluate();}" :
+                                 "void main(){gl_Position=gl_Vertex;}");
+                snprintf(fragment, sizeof(fragment), "%s%s",
+                    stage == 1 ? common : "#version 110\n",
+                    stage == 1 ? "void main(){gl_FragColor=evaluate();}" :
+                                 "varying vec4 v; void main(){gl_FragColor=v;}");
+                program = make_program(vertex, fragment);
+                if (!program) { ++failures; continue; }
+                glUseProgram(program);
+                glUniform4fv(glGetUniformLocation(program, "a"), 1, a);
+                glUniform4fv(glGetUniformLocation(program, "b"), 1, b);
+                memcpy(expected, a, sizeof(expected));
+                for (c = 0; c < fields[field].size; ++c) {
+                    unsigned dst = fields[field].component[c];
+                    if (op == 0) expected[dst] += b[c];
+                    else if (op == 1) expected[dst] -= b[c];
+                    else if (op == 2) expected[dst] *= b[c];
+                    else expected[dst] /= b[c];
+                }
+                glClear(GL_COLOR_BUFFER_BIT);
+                draw_quad();
+                glReadPixels(3, 3, 1, 1, GL_RGBA, GL_FLOAT, pixel);
+                for (c = 0; c < 4; ++c)
+                    if (!(fabsf(pixel[c] - expected[c]) <= 2e-6f)) {
+                        if (failures < 4)
+                            fprintf(stderr, "  compound stage=%u .%s %c= channel=%u: %g/%g\n",
+                                    stage, fields[field].field, operators[op], c, pixel[c], expected[c]);
+                        ++failures;
+                    }
+                glUseProgram(0);
+                glDeleteProgram(program);
+                ++cases;
+            }
+    if (failures || check_gl_error("glsl_compound_swizzles")) {
+        fprintf(stderr, "  FAIL: compound destination swizzles\n");
+        ++g_failed;
+    } else
+        printf("  PASS: %u scalar, permuted and nested compound assignments\n", cases);
+cleanup:
+    glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, savedFbo);
+    glDrawBuffer(savedDraw);
+    glReadBuffer(savedRead);
+    glDeleteFramebuffersEXT(1, &fbo);
+    glBindTexture(GL_TEXTURE_2D, savedTexture);
+    glDeleteTextures(1, &texture);
+    glViewport(0, 0, W, H);
+}
+
 /* Returns make slang emit CAL/RET; dynamic loops retain the VM fallback.
  * Exercise nested calls and early loop exits in both shader stages while
  * repeatedly changing uniforms without rebuilding the decoded program. */
@@ -4978,6 +5085,7 @@ main(void)
     test_glsl_vertex_batch_tail(W, H);
     test_glsl_vm_control_flow(W, H);
     test_glsl_vm_math(W, H);
+    test_glsl_compound_swizzles(W, H);
     test_glsl_vertex_copy(W, H);
     test_glsl_vertex_packet_inputs(W, H);
     test_occlusion_query(W, H);
