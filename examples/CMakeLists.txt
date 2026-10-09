@@ -42,6 +42,13 @@ target_include_directories(kernel_test PRIVATE
 target_link_libraries(kernel_test ${M_LIBRARY} Threads::Threads)
 add_test(NAME osmesa_kernel COMMAND kernel_test)
 
+# Compile the private color converter independently so overlap, masks and
+# allocation boundaries can be checked without exporting library symbols.
+add_executable(color_convert_test color_convert_test.c ../src/main/color.c)
+target_include_directories(color_convert_test PRIVATE ../src/main ../src/glapi)
+target_link_libraries(color_convert_test ${M_LIBRARY})
+add_test(NAME osmesa_color_convert COMMAND color_convert_test)
+
 # Exercise the real C sampler with padded rows and driver fetch overrides
 # without exposing private library symbols. Cover all GLchan layouts and
 # compile the 8-bit fallback without any SIMD intrinsics.

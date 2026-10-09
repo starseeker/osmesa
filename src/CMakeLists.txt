@@ -30,6 +30,7 @@ set(osmesa_srcs
   main/bufferobj.c
   main/buffers.c
   main/clip.c
+  main/color.c
   main/colortab.c
   main/context.c
   main/convolve.c

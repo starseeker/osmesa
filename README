@@ -818,6 +818,49 @@ Those four fixtures also pass ASan/UBSan with the direct ARB input cases.
 Obol passes 474 tests with six existing skips on each backend; its four
 CAD/SG output images remain byte-identical across backends.
 
+Convert span colors without a full-size temporary, 2026-10-09
+
+Color conversion no longer reserves a MAX_WIDTH-sized temporary array.
+The previous routine allocated 64 KB on this build and probed its stack
+pages on every call, including the disjoint float/byte arrays used by
+GLSL output. Conversions now expand backwards and shrink forwards, with
+one pixel loaded before its output is stored. Small memcpy operations
+support identical buffers and avoid alignment/aliasing assumptions.
+The existing scalar macros still define the conversion and rounding.
+Masked destination pixels remain untouched, including in-place calls;
+the former temporary path copied uninitialized masked entries instead.
+The converter moves from image.c into a small private color.c module so
+its real implementation can be tested independently, without exports.
+
+Three alternating repetitions pinned to CPU 2 compare the saved library
+from commit 589404a with this change, using the same native-requested
+1024x768 workload, frames and warm-ups as the preceding experiment.
+Median costs are ns/pixel; all output hashes match:
+
+Workload / grid                                 Before       After
+--------------------------------------------   --------     --------
+GLSL linear lookup / 1                            31.60        31.33
+GLSL two lookups plus arithmetic / 1               59.05        58.97
+GLSL varying normal lighting / 1                   18.23        17.69
+GLSL linear lookup / 32                           42.84        41.13
+GLSL two lookups plus arithmetic / 32              73.15        70.33
+GLSL varying normal lighting / 32                  31.83        29.91
+
+These paired results suggest a 4-6% gain on the smaller triangles and
+little change for large textured triangles. Process instruction counts
+are essentially unchanged on grid 32 and slightly higher on grid 1;
+removing stack probes does not remove the scalar conversion arithmetic.
+Absolute timings vary between sessions, so compare each experiment's
+paired builds rather than treating the preceding table as its baseline.
+
+All 50 JIT and 38 non-JIT CTests pass. Sixteen focused ASan/UBSan
+fixtures cover conversion, spans and texturing. The new internal test
+checks 3,168 combinations of all six conversions, masks, buffer overlap,
+alignment offsets and span lengths, plus empty calls; it also passes
+standalone Clang C99 builds with and without DEBUG. Obol passes 474 tests
+with six existing skips per backend and four unchanged CAD/SG images.
+The 1,007 exported symbols are unchanged.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
