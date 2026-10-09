@@ -108,10 +108,17 @@ int main(int argc, char **argv)
     GLfloat positions[6][4], colors[6][4], shades[6][4], texcoords[6][4];
     GLuint programs[2] = {0, 0};
     FILE *trace = NULL;
+    const char *disable = "OSMESA_DISABLE_VERTEX_OUTPUT_PLANS";
     unsigned enabled, type, kind, primitive, flat, face, arrays, special, cases = 0;
-    int failed = 1;
-    if (argc == 3 && !strcmp(argv[1], "--snapshot")) trace = fopen(argv[2], "wb");
-    if (!images || (argc != 1 && !trace)) goto cleanup;
+    int failed = 1, arg;
+    for (arg = 1; arg < argc; ++arg) {
+        if (!strcmp(argv[arg], "--emit")) disable = "OSMESA_DISABLE_CONSTANT_VERTEX_EMIT";
+        else if (!strcmp(argv[arg], "--snapshot") && arg + 1 < argc && !trace) {
+            trace = fopen(argv[++arg], "wb");
+            if (!trace) goto cleanup;
+        } else goto cleanup;
+    }
+    if (!images) goto cleanup;
     contexts[0] = OSMesaCreateContextExt(OSMESA_RGBA, 24, 0, 0, NULL);
     contexts[1] = OSMesaCreateContextExt(OSMESA_RGBA, 24, 0, 0, contexts[0]);
     for (enabled = 0; enabled < 2; ++enabled) {
@@ -171,9 +178,9 @@ int main(int argc, char **argv)
             unsigned band;
             uint64_t hash;
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_VERTEX_OUTPUT_PLANS", enabled ? "0" : "1");
+            _putenv_s(disable, enabled ? "0" : "1");
 #else
-            setenv("OSMESA_DISABLE_VERTEX_OUTPUT_PLANS", enabled ? "0" : "1", 1);
+            setenv(disable, enabled ? "0" : "1", 1);
 #endif
             if (!OSMesaMakeCurrent(contexts[enabled], buffers[enabled], types[type], WIDTH, HEIGHT))
                 goto cleanup;
@@ -225,7 +232,7 @@ int main(int argc, char **argv)
         }
         ++cases;
     }
-    printf("Vertex output plans: %u paired four-draw snapshots matched\n", cases);
+    printf("%s: %u paired four-draw snapshots matched\n", disable, cases);
     failed = 0;
 cleanup:
     for (enabled = 0; enabled < 2; ++enabled)

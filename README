@@ -61,8 +61,13 @@ OSMESA_DISABLE_SHADER_SETUP=1 to compare with full setup.
 
 Vertex layouts containing a four-float viewport position followed by
 four-float vectors and scalar fields use a portable C emitter without
-per-attribute indirect calls. Other layouts retain their existing emitters.
+per-attribute indirect calls.
 OSMESA_DISABLE_FLOAT_VERTEX_EMIT=1 restores the previous selection.
+Converted constant attributes are packed once per emitter call, with a
+single-loop specialization for viewport position plus constant color.
+Input/output aliases retain the established write order through fallback;
+packed values are never cached across calls. This benefits both classic
+and GLSL rendering. OSMESA_DISABLE_CONSTANT_VERTEX_EMIT=1 disables it.
 
 The shared triangle edge walker rejects empty single-row triangles before
 interpolation setup, using its existing rounded endpoints to preserve
@@ -3303,6 +3308,74 @@ with all 36 hashes and six image pairs matching; its wall times are mixed.
 This change reduces output storage. It leaves arithmetic and repeated
 conversion/packing of constant attributes to subsequent work.
 
+Constant vertex attribute packing
+
+The portable vertex emitter now converts zero-stride attributes once per
+call and copies their packed bytes into each vertex record. The common
+viewport-position-plus-constant layout has an inline position loop for
+four-, eight- and sixteen-byte packed fields. Other eligible layouts bind
+constant copies before the vertex loop. Existing inline float layouts
+remain selected when position varies: those fields are already packed,
+and replacing their inline copies with callbacks would add work.
+
+Packing uses the established converter under the current rounding mode.
+It caches no values across calls, uniform changes or viewport updates.
+Input arrays and viewport matrices must not overlap the output records;
+aliases, singleton calls and fields extending beyond a record retain the
+generic emitter. Overlapping fields within a record keep their original
+write order. Fixed-width memcpy preserves float payloads, byte colors and
+record padding. OSMESA_DISABLE_CONSTANT_VERTEX_EMIT=1 restores the old
+emitter selection. Both classic and GLSL can use the new path.
+
+The direct vertex fixture now checks 7,540 exact record/cursor comparisons
+for each of 8-, 16- and 32-bit channels. These cover short input defaults,
+constant and padded strides, output/input and viewport aliases, overlapping
+fields, changed constants and viewport values, and rounding-mode changes
+between calls to the same selected emitter. Instrumented color converters
+also prove that conversion occurs once per nonempty call. Public point
+and clipped/two-sided triangle fixtures add --emit comparisons through
+the portable, SSE2 and native shader executors.
+
+All 145 JIT and 108 non-JIT tests pass, with 27 targeted ASan/UBSan checks.
+Twenty-eight parent/current trace pairs match across five executors,
+including disabled float emitters, disabled constant-output plans and
+scalar-only vertices. The three direct fixtures and both public fixtures
+pass Valgrind without errors or leaks. Clang compiles the changed production
+C unit and all three fixtures; the 1,007 exports remain unchanged. Obol
+passes 474 rendering tests with six skips under reference, decoded and
+native requests. All 80 consumer images match ededae4.
+
+Six alternating repetitions compare ededae4 with constant packing on CPU 2
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. Every build and validation process finishes before timing. All
+120 hashes and ten saved image pairs match. Warm-frame milliseconds, as
+medians of run medians (small/dense means 2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.23 /  2.24         44.95 / 39.92
+GLSL unlit / default decoded VM        5.46 /  5.53         73.99 / 74.66
+GLSL unlit / portable C kernel         2.31 /  2.30         62.99 / 57.64
+GLSL unlit / native kernel             2.29 /  2.35         50.65 / 45.25
+GLSL normal / native kernel            5.90 /  6.03         70.84 / 70.82
+
+Dense unlit improves 8.5% with portable C and 10.6% with native execution,
+with 8.5%/11.0% fewer process instructions and 7.3%/11.0% fewer cycles.
+Classic improves 11.2%, with 12.4% fewer instructions and 9.9% fewer cycles.
+Small unlit instruction reductions are only 0.2%; wall medians are mixed,
+including a 2.9% increase for native, with overlapping run ranges. This
+stage establishes a dense unlit improvement, not a small-scene speedup.
+Decoded unlit and native normal controls keep instruction counts within
+0.01%. Dense normal timing is unchanged; small normal rises 2.2% despite
+0.3% fewer cycles, illustrating the remaining wall-time variability.
+
+Native unlit remains about 5%/13% behind the updated classic control.
+Its cold frames take 26.78/70.22 ms versus classic's 6.83/49.24 ms. A
+three-repeat same-binary pilot likewise reduces dense C/native/classic
+instructions by 8.5%/11.0%/12.4%, with all 48 hashes and eight image pairs
+matching. Packing constants benefits both pipelines; closing the remaining
+GLSL gap still requires reducing shader-specific setup and data movement.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -3312,9 +3385,10 @@ The next stages should address the costs the measurements leave exposed:
   changes; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
   unused generic exports, and proven constant outputs retain zero stride.
-  Pack constant attributes once per batch; component-level liveness and
-  more compact vertex layouts remain opportunities. Preserve built-in
-  outputs and potentially read inputs when relative addressing is present.
+  Constant attributes are packed once per emitter call. Component-level
+  liveness and more compact vertex layouts remain opportunities. Preserve
+  built-in outputs and potentially read inputs when relative addressing is
+  present.
 * Reduce legacy-VM branch and fetch overhead. Its generated code remains
   sensitive to unrelated rebuilds; use fixed workloads and counter
   comparisons to distinguish source improvements from build effects.

@@ -106,6 +106,8 @@ int main(int argc, char **argv)
     for (i = 1; i < (unsigned) argc; ++i) {
         if (!strcmp(argv[i], "--outputs"))
             disable = "OSMESA_DISABLE_VERTEX_OUTPUT_PLANS";
+        else if (!strcmp(argv[i], "--emit"))
+            disable = "OSMESA_DISABLE_CONSTANT_VERTEX_EMIT";
         else if (!strcmp(argv[i], "--snapshot") && i + 1 < (unsigned) argc && !trace) {
             trace = fopen(argv[++i], "wb");
             if (!trace) goto cleanup;

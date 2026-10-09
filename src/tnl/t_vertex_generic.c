@@ -987,6 +987,159 @@ emit_float_attributes(GLcontext *ctx, GLuint count, GLubyte *v)
 }
 
 
+/* A constant field can be packed once only if emission cannot overwrite an
+ * input or viewport matrix. Integer differences avoid overflowing range-end
+ * addresses. The generic path preserves the original order for aliases. */
+static GLboolean
+emit_ranges_overlap(const void *a, size_t asize, const void *b, size_t bsize)
+{
+    const uintptr_t x = (uintptr_t) a, y = (uintptr_t) b;
+    return x <= y ? y - x < asize : x - y < bsize;
+}
+
+static GLboolean
+emit_constant_unaliased(const struct tnl_clipspace *vtx, GLuint count,
+                       const GLubyte *dest)
+{
+    const size_t limit = (size_t) -1;
+    size_t outputBytes;
+    GLuint j;
+    if (!vtx->vertex_size || count > limit / vtx->vertex_size) return GL_FALSE;
+    outputBytes = (size_t) count * vtx->vertex_size;
+    for (j = 0; j < vtx->attr_count; ++j) {
+        const struct tnl_clipspace_attr *a = vtx->attr + j;
+        size_t inputBytes = a->inputsize * sizeof(GLfloat);
+        if (a->inputstride && count - 1 > (limit - inputBytes) / a->inputstride)
+            return GL_FALSE;
+        inputBytes += (size_t) (count - 1) * a->inputstride;
+        if (emit_ranges_overlap(a->inputptr, inputBytes, dest, outputBytes) ||
+            (a->vp && emit_ranges_overlap(a->vp, 16 * sizeof(GLfloat), dest, outputBytes)))
+            return GL_FALSE;
+    }
+    return GL_TRUE;
+}
+
+union emit_packed_value {
+    GLfloat floats[4];
+    GLchan channels[4];
+    GLubyte bytes[16];
+};
+
+/* Resolve constant copies outside the vertex loop. Fixed-size memcpy keeps
+ * byte colors, float payloads and unaligned destinations bit-exact, without
+ * treating packed bytes as float values or copying record padding. */
+#define PACKED_COPY(N) \
+static void emit_packed_##N(const struct tnl_clipspace_attr *a, \
+                           GLubyte *out, const GLfloat *in) \
+{ \
+    (void) a; \
+    memcpy(out, in, N); \
+}
+PACKED_COPY(1)
+PACKED_COPY(3)
+PACKED_COPY(4)
+PACKED_COPY(8)
+PACKED_COPY(12)
+PACKED_COPY(16)
+#undef PACKED_COPY
+
+static tnl_insert_func
+emit_packed_copy(GLuint bytes)
+{
+    switch (bytes) {
+    case 1: return emit_packed_1;
+    case 3: return emit_packed_3;
+    case 4: return emit_packed_4;
+    case 8: return emit_packed_8;
+    case 12: return emit_packed_12;
+    case 16: return emit_packed_16;
+    default: return NULL;
+    }
+}
+
+static GLboolean
+emit_constant_layout(const struct tnl_clipspace *vtx)
+{
+    GLboolean constant = GL_FALSE;
+    GLuint j;
+    for (j = 0; j < vtx->attr_count; ++j)
+        constant |= !vtx->attr[j].inputstride;
+    if (!constant) return GL_FALSE;
+    for (j = 0; j < vtx->attr_count; ++j) {
+        const struct tnl_clipspace_attr *a = vtx->attr + j;
+        /* Every write must fit in the range checked for input aliases.
+         * Overlapping fields within a record retain their write order. */
+        if (a->vertoffset > vtx->vertex_size ||
+            a->vertattrsize > vtx->vertex_size - a->vertoffset)
+            return GL_FALSE;
+        if (!a->inputstride && !emit_packed_copy(a->vertattrsize)) return GL_FALSE;
+    }
+    return constant;
+}
+
+static void
+emit_constant_attributes(GLcontext *ctx, GLuint count, GLubyte *v)
+{
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
+    struct tnl_clipspace_attr *a = vtx->attr;
+    struct {
+        union emit_packed_value packed;
+        tnl_insert_func emit;
+        const GLubyte *input;
+    } plan[_TNL_ATTRIB_MAX];
+    GLuint i, j;
+    if (count < 2 || !emit_constant_unaliased(vtx, count, v)) {
+        _tnl_generic_emit(ctx, count, v);
+        return;
+    }
+    for (j = 0; j < vtx->attr_count; ++j) {
+        plan[j].input = a[j].inputptr;
+        plan[j].emit = a[j].emit;
+        if (!a[j].inputstride) {
+            a[j].emit(a + j, plan[j].packed.bytes, (const GLfloat *) a[j].inputptr);
+            plan[j].input = plan[j].packed.bytes;
+            plan[j].emit = emit_packed_copy(a[j].vertattrsize);
+        }
+    }
+    for (i = 0; i < count; ++i, v += vtx->vertex_size)
+        for (j = 0; j < vtx->attr_count; ++j) {
+            const GLfloat *in = (const GLfloat *) plan[j].input;
+            plan[j].input += a[j].inputstride;
+            plan[j].emit(a + j, v + a[j].vertoffset, in);
+        }
+    for (j = 0; j < vtx->attr_count; ++j)
+        a[j].inputptr += (size_t) count * a[j].inputstride;
+}
+
+/* Keep the common position-plus-constant layout in one vertex loop. The
+ * established converter runs once under this call's rounding mode. Values
+ * are never cached across batches, uniform changes or viewport updates. */
+#define EMIT_CONSTANT_POSITION(POS, N, NAME) \
+static void NAME(GLcontext *ctx, GLuint count, GLubyte *v) \
+{ \
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx); \
+    struct tnl_clipspace_attr *a = vtx->attr; \
+    union emit_packed_value packed; \
+    GLuint i; \
+    if (count < 2 || !emit_constant_unaliased(vtx, count, v)) { \
+        _tnl_generic_emit(ctx, count, v); \
+        return; \
+    } \
+    a[1].emit(a + 1, packed.bytes, (const GLfloat *) a[1].inputptr); \
+    for (i = 0; i < count; ++i, v += vtx->vertex_size) { \
+        POS(a, v + a[0].vertoffset, (const GLfloat *) a[0].inputptr); \
+        a[0].inputptr += a[0].inputstride; \
+        memcpy(v + a[1].vertoffset, packed.bytes, N); \
+    } \
+}
+EMIT_CONSTANT_POSITION(insert_4f_viewport_3, 4, emit_viewport3_constant4)
+EMIT_CONSTANT_POSITION(insert_4f_viewport_3, 8, emit_viewport3_constant8)
+EMIT_CONSTANT_POSITION(insert_4f_viewport_3, 16, emit_viewport3_constant16)
+EMIT_CONSTANT_POSITION(insert_4f_viewport_4, 4, emit_viewport4_constant4)
+EMIT_CONSTANT_POSITION(insert_4f_viewport_4, 8, emit_viewport4_constant8)
+EMIT_CONSTANT_POSITION(insert_4f_viewport_4, 16, emit_viewport4_constant16)
+#undef EMIT_CONSTANT_POSITION
+
 /* Use the codegen paths to select one of a number of hardwired
  * fastpaths.
  */
@@ -994,6 +1147,7 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
 {
     struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
     tnl_emit_func func = NULL;
+    GLboolean floatLayout = GL_FALSE;
 
     /* Does it fit a hardwired fastpath?  Help! this is growing out of
      * control!
@@ -1050,6 +1204,7 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
         }
         if (j == vtx->attr_count &&
             !(disable && disable[0] && disable[0] != '0')) {
+            floatLayout = GL_TRUE;
             func = emit_float_attributes;
             if (vectors && vtx->attr_count >= 2 && vtx->attr_count <= 5) {
                 static const tnl_emit_func emitters[] = {
@@ -1059,6 +1214,28 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
                     emit_viewport4_float4_float4_float4_float4
                 };
                 func = emitters[vtx->attr_count - 2];
+            }
+        }
+    }
+    /* These inline float layouts already copy packed values. Replacing
+     * them with per-attribute callbacks adds work; retain them unless the
+     * viewport position itself is constant and its arithmetic can go away. */
+    if ((!floatLayout || !vtx->attr[0].inputstride) && emit_constant_layout(vtx)) {
+        const char *disable = getenv("OSMESA_DISABLE_CONSTANT_VERTEX_EMIT");
+        if (!(disable && disable[0] && disable[0] != '0')) {
+            func = emit_constant_attributes;
+            if (vtx->attr_count == 2 && vtx->attr[0].inputstride &&
+                !vtx->attr[1].inputstride &&
+                (vtx->attr[0].emit == insert_4f_viewport_3 ||
+                 vtx->attr[0].emit == insert_4f_viewport_4)) {
+                static const tnl_emit_func emitters[2][3] = {
+                    {emit_viewport3_constant4, emit_viewport3_constant8, emit_viewport3_constant16},
+                    {emit_viewport4_constant4, emit_viewport4_constant8, emit_viewport4_constant16}
+                };
+                const GLuint size = vtx->attr[1].vertattrsize;
+                if (size == 4 || size == 8 || size == 16)
+                    func = emitters[vtx->attr[0].emit == insert_4f_viewport_4]
+                                   [size == 4 ? 0 : size == 8 ? 1 : 2];
             }
         }
     }
