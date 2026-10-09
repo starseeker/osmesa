@@ -732,6 +732,36 @@ native backends; its four CAD/SG RGB images remain byte-identical across
 them. Exported library symbols are unchanged. Windows execution remains
 untested locally.
 
+Current GLSL throughput snapshot, 2026-10-09
+
+A fresh comparison of the existing GLSL VM, C/SSE2 kernel and DynASM
+backend separates cumulative progress from the filtering experiment.
+These are median ns/pixel from three alternating repetitions pinned to
+CPU 2 at 1024x768, using twelve timed frames and three warm-ups. Grid 1
+draws two triangles; grid 32 draws 2,048. Use fragment_bench --mode all
+for the constant-input cases and --mode normal --varying-normals for
+varying lighting. All framebuffer hashes match between backends for each
+workload and grid.
+
+Workload / grid                       Existing VM    C/SSE2     DynASM
+-----------------------------------   -----------   --------   --------
+Constant normal lighting / 1                118.13       2.48       1.54
+Varying normal lighting / 1                 125.93      72.26      23.72
+Varying normal lighting / 32                145.42     102.48      48.04
+Face-normal lighting / 32                   163.91      60.66      19.99
+
+The native varying-normal cases are about 5.3x and 3.0x faster than the
+existing VM; face-normal shading on grid 32 is about 8.2x faster. Large
+constant-input spans can shade once and outperform the classic lighting
+control (about 4.2 ns/pixel, with the same image in this fixture). That
+special case is not a general per-pixel GLSL rate. Textured workloads
+still trail the simpler classic texture control, as measured above.
+
+These kernel and native results require OSMESA_SHADER_KERNEL=1 and, for
+DynASM, OSMESA_KERNEL_JIT=1 in a JIT-enabled build. Unsupported programs
+retain the existing executor. Obol validates application compatibility;
+these synthetic speedups do not establish an application-wide speedup.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
