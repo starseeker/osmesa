@@ -3161,6 +3161,77 @@ decoded and native requests, and all 80 consumer images match d64434a.
 This removes an invalid extra vertex invocation; no separate timing claim
 is made for the correctness fix.
 
+Color-copy eligibility per render batch
+
+Proven primary-color copies now validate draw-state eligibility once per
+TNL render batch. The snapshot includes program identity, alpha/fog state,
+framebuffer format and rounding controls. It is captured after the
+32-bit fast-math setup and driver start hook, then cleared on invalidation
+and before the driver finish hook and pending point flush. Pixel operations
+clear the snapshot too. Channel type and coverage remain per-span checks;
+paths outside the batch retain the previous full validation. This changes
+neither the immutable shader proof nor framebuffer operations.
+OSMESA_DISABLE_COLOR_BATCH=1 retains per-span eligibility checks.
+
+The color-copy fixture's --batch mode compares both validation paths. Its
+30 cases include rounding changes between batches, geometry/pixel draws,
+and buffer format changes in one context. One case renders four disjoint
+regions with different rounding modes, changing only client array memory
+and fenv between the array draws, without GL state changes or readbacks.
+A later draw therefore cannot hide a stale rounding decision. The fixture
+also supports --rounding-only for this focused case.
+
+All 130 JIT and 98 non-JIT tests pass, with 16 targeted ASan/UBSan checks.
+After strengthening the rounding fixture, all nine JIT/sanitizer and six
+non-JIT color checks pass again. Twenty-four parent/current trace pairs
+match across copy/setup/batch modes, five executors, and additional runs
+without early varying preparation, tiles, direct spans or constant spans.
+Valgrind reports no errors or leaks in the full batch fixture and the final
+focused rounding case. Clang compiles the changed units and final fixture;
+all 1,007 exports remain unchanged. Obol passes 474 rendering tests with
+six skips under reference, decoded and native requests, and all 80 consumer
+images match 9d71a69.
+
+A separate fegetround interposer confirms the mechanism on the 128x128
+small unlit consumer: queries fall from 29,010 to six, while both runs
+process 29,010 passthrough spans and 49,188 copied fragments. Diagnostics
+are disabled for timings. Six alternating repetitions compare 9d71a69 and
+the new validation on CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512,
+two warmups and seven timed frames. Builds and correctness checks finish
+before timings, and profiles run separately. All 120 timing hashes and
+ten saved image pairs match. Warm-frame milliseconds, as medians of run
+medians (small/dense means 2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.19 /  2.22         46.52 / 46.54
+GLSL unlit / default decoded VM        5.68 /  5.75         75.57 / 75.47
+GLSL unlit / portable C kernel         2.53 /  2.34         67.58 / 66.86
+GLSL unlit / native kernel             2.51 /  2.34         54.29 / 53.35
+GLSL normal / native kernel            6.16 /  6.01         75.02 / 74.27
+
+Native unlit improves 6.6%/1.7%, with 3.8%/1.1% fewer process instructions
+and 4.3%/1.0% fewer cycles. Portable C improves 7.8%/1.1%, with 3.8%/0.8%
+fewer instructions and 3.9%/1.0% fewer cycles. The controls' instruction
+counts remain within 0.01%. Wall times still have substantial outliers,
+so the cycle and instruction reductions also matter. Native GLSL is about
+6%/15% behind classic within this comparison; cold frames remain
+26.87/81.59 ms versus classic's 6.93/54.07 ms.
+
+A three-repeat, same-binary pilot likewise reduces small/dense native
+instructions by 4.0%/1.1%; all 36 hashes and six image pairs match. Its dense
+wall times are mixed, consistent with the variability in the final run.
+Separate native profiles put triangle processing at 33.7% of dense samples,
+element fetching at 10.7%, clipping at 7.6%, viewport and color packing at
+6.6% each, and the vertex kernel batch at 5.6%. Small frames spend 21.4%
+in span writes and 14.9% in color interpolation. These remain opportunities
+in data movement and raster setup after removing repeated eligibility work.
+Separate classic profiles also put color interpolation at 13.3% of small
+samples and triangle processing at 37.5% of dense samples. Improvements
+to those shared routines can benefit both pipelines. Preserving constant
+vertex-output strides is a further opportunity to avoid redundant GLSL
+output storage and packing, after checking the downstream lifetime rules.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

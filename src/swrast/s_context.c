@@ -705,6 +705,7 @@ void
 _swrast_InvalidateState(GLcontext *ctx, GLbitfield new_state)
 {
     SWRAST_CONTEXT(ctx)->FragProgUniformsDirty = GL_TRUE;
+    SWRAST_CONTEXT(ctx)->FragProgColorBatch = GL_FALSE;
     if (SWRAST_DEBUG) {
 	_mesa_debug(ctx, "_swrast_InvalidateState\n");
     }
@@ -785,6 +786,7 @@ _swrast_CreateContext(GLcontext *ctx)
         const char *emptyTriangles = getenv("OSMESA_DISABLE_EMPTY_TRIANGLE_CULL");
 	const char *constant = getenv("OSMESA_DISABLE_CONSTANT_SPANS");
         const char *colorPassthrough = getenv("OSMESA_DISABLE_COLOR_PASSTHROUGH");
+        const char *colorBatch = getenv("OSMESA_DISABLE_COLOR_BATCH");
 	const char *direct = getenv("OSMESA_DISABLE_DIRECT_SPANS");
 	const char *setup = getenv("OSMESA_DISABLE_SHADER_SETUP");
 	const char *textureBatch = getenv("OSMESA_DISABLE_TEXTURE_BATCH");
@@ -804,6 +806,8 @@ _swrast_CreateContext(GLcontext *ctx)
 	    constant && constant[0] != '\0' && constant[0] != '0';
         swrast->FragProgColorPassthroughDisabled =
             colorPassthrough && colorPassthrough[0] && colorPassthrough[0] != '0';
+        swrast->FragProgColorBatchDisabled =
+            colorBatch && colorBatch[0] && colorBatch[0] != '0';
 	swrast->FragProgDirectDisabled =
 	    direct && direct[0] != '\0' && direct[0] != '0';
 	swrast->FragProgSetupDisabled =
@@ -957,6 +961,7 @@ _swrast_render_start(GLcontext *ctx)
      * draws without setting this context's NewState flags. Refresh once
      * per render batch, after any state parameters have been validated. */
     swrast->FragProgUniformsDirty = GL_TRUE;
+    swrast->FragProgColorBatch = GL_FALSE;
     if (swrast->Driver.SpanRenderStart)
 	swrast->Driver.SpanRenderStart(ctx);
     swrast->PointSpan.end = 0;
@@ -976,6 +981,10 @@ _swrast_render_start(GLcontext *ctx)
             swrast->_FragmentInputsPruned = inputs != swrast->_FragmentInputsRead;
             _swrast_set_fragment_attribs(swrast, inputs);
         }
+        /* Capture rounding after START_FAST_MATH and the driver start
+         * hook. GL draw state stays fixed through this render batch. */
+        if (!swrast->FragProgColorBatchDisabled)
+            swrast->FragProgColorBatch = _swrast_prepare_color_passthrough(ctx);
     }
 }
 
@@ -983,6 +992,9 @@ void
 _swrast_render_finish(GLcontext *ctx)
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    /* A driver finish hook may restore its floating-point environment.
+     * The buffered point flush must validate against that environment. */
+    swrast->FragProgColorBatch = GL_FALSE;
     if (swrast->Driver.SpanRenderFinish)
 	swrast->Driver.SpanRenderFinish(ctx);
 

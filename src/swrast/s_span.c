@@ -1312,7 +1312,8 @@ shade_texture_span(GLcontext *ctx, SWspan *span)
 
     /* The cached proof avoids another adapter lookup for other programs.
      * Pixel paths can arrive before validation: a false hint keeps their
-     * first span on the old path; the helper revalidates every true hint. */
+     * first span on the old path. The helper revalidates true hints outside
+     * a TNL batch whose draw state has already been checked. */
     if (ctx->FragmentProgram._Current &&
         SWRAST_CONTEXT(ctx)->FragProgColorPassthrough &&
         _swrast_fragment_color_passthrough(ctx, span)) {

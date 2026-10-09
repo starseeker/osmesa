@@ -249,10 +249,12 @@ typedef struct {
     GLboolean FragProgUniformsDirty;
     GLboolean FragProgGatherSpan;
     GLboolean FragProgColorPassthrough;
+    GLboolean FragProgColorBatch; /* Byte-copy eligibility inside a TNL batch. */
     GLboolean FragProgStatsEnabled;
     GLboolean FragProgTilesDisabled;
     GLboolean FragProgConstantDisabled;
     GLboolean FragProgColorPassthroughDisabled;
+    GLboolean FragProgColorBatchDisabled;
     GLboolean FragProgDirectDisabled;
     GLboolean FragProgSetupDisabled;
     GLboolean FragProgTextureBatchDisabled;
@@ -291,6 +293,7 @@ _swrast_update_texture_samplers(GLcontext *ctx);
 #define RENDER_START(SWctx, GLctx)			\
    do {							\
       (SWctx)->FragProgUniformsDirty = GL_TRUE;		\
+      (SWctx)->FragProgColorBatch = GL_FALSE;		\
       if ((SWctx)->Driver.SpanRenderStart) {		\
          (*(SWctx)->Driver.SpanRenderStart)(GLctx);	\
       }							\
@@ -298,6 +301,7 @@ _swrast_update_texture_samplers(GLcontext *ctx);
 
 #define RENDER_FINISH(SWctx, GLctx)			\
    do {							\
+      (SWctx)->FragProgColorBatch = GL_FALSE;		\
       if ((SWctx)->Driver.SpanRenderFinish) {		\
          (*(SWctx)->Driver.SpanRenderFinish)(GLctx);	\
       }							\

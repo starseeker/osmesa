@@ -410,12 +410,11 @@ _swrast_fragment_copies_primary_color(GLcontext *ctx)
 
 
 GLboolean
-_swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span)
+_swrast_prepare_color_passthrough(GLcontext *ctx)
 {
 #ifdef FE_TONEAREST
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     const struct gl_framebuffer *fb = ctx->DrawBuffer;
-    GLuint i;
     /* Byte -> normalized float -> byte is exact with round-to-nearest.
      * Retain the byte colors only when no intervening operation needs
      * float precision. In particular, byte alpha testing rounds its reference differently,
@@ -423,8 +422,7 @@ _swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span)
      * Other channel or framebuffer types keep their established conversion.
      */
     if (swrast->FragProgColorPassthroughDisabled ||
-        span->array->ChanType != GL_UNSIGNED_BYTE || ctx->Color.AlphaEnabled ||
-        swrast->_FogEnabled || (span->arrayMask & SPAN_COVERAGE) ||
+        ctx->Color.AlphaEnabled || swrast->_FogEnabled ||
         fb->_NumColorDrawBuffers[0] != 1 ||
         fb->_ColorDrawBuffers[0][0]->DataType != GL_UNSIGNED_BYTE)
         return GL_FALSE;
@@ -438,6 +436,26 @@ _swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span)
     if ((_mm_getcsr() & _MM_ROUND_MASK) != _MM_ROUND_NEAREST)
         return GL_FALSE;
 #endif
+    return GL_TRUE;
+#else
+    (void) ctx;
+    return GL_FALSE;
+#endif
+}
+
+
+GLboolean
+_swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    GLuint i;
+    /* Channel type and coverage belong to the individual span. The other
+     * conditions can be reused only within a validated TNL render batch;
+     * pixel operations and flushed points keep checking current state. */
+    if (span->array->ChanType != GL_UNSIGNED_BYTE ||
+        (span->arrayMask & SPAN_COVERAGE) ||
+        (!swrast->FragProgColorBatch && !_swrast_prepare_color_passthrough(ctx)))
+        return GL_FALSE;
     /* Eligibility is derived from the complete compiled program, including
      * its output contract. Depth, stencil, blending, logic operations,
      * masks and occlusion queries continue through the ordinary span path.
@@ -448,11 +466,6 @@ _swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span)
             swrast->FragProgKernelCopyFragments += span->array->mask[i] != 0;
     }
     return GL_TRUE;
-#else
-    (void) ctx;
-    (void) span;
-    return GL_FALSE;
-#endif
 }
 
 

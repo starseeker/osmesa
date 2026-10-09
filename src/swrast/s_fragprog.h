@@ -60,6 +60,11 @@ _swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span);
 extern GLboolean
 _swrast_fragment_copies_primary_color(GLcontext *ctx);
 
+/* Draw-state part of byte passthrough eligibility. A current fragment
+ * program is required; channel type and coverage remain span checks. */
+extern GLboolean
+_swrast_prepare_color_passthrough(GLcontext *ctx);
+
 extern void
 _swrast_begin_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows);
 

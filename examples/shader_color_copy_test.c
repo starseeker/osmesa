@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Compare primary-color passthrough with the established float adapter,
- * or compare color-only triangle setup with the general setup (--setup).
+ * or compare color-only triangle setup with the general setup (--setup),
+ * or batch validation with per-span validation (--batch).
  * Snapshot every draw so later overdraw cannot hide a mismatch. Reuse and
  * relink the same program across accepted and rejected output contracts.
  */
@@ -31,14 +32,16 @@ enum test_case {
     SMOOTH, FLAT, BLEND, MASKED, DEPTH, LOGIC, ALPHA_GREATER, ALPHA_EQUAL,
     POINTS, LINES, POINT_COVERAGE, LINE_COVERAGE, POLYGON_COVERAGE,
     SHADER_DEPTH, DISCARD, UNIFORM, RESTORED, DEAD_INPUTS, PIXELS_DRAW, PIXELS_UNIFORM, PIXELS_COPY,
-    BITMAP, FOG, ROUND_UP, ROUND_DOWN, ROUND_ZERO, ROUND_SSE, CASES
+    BITMAP, FOG, ROUND_UP, ROUND_DOWN, ROUND_ZERO, ROUND_SSE,
+    ROUND_BATCH, ROUND_PIXELS, BUFFER_BATCH, CASES
 };
 static const char *names[CASES] = {
     "smooth", "flat", "blend", "masked", "depth", "logic",
     "alpha greater", "alpha equal", "points", "lines", "point coverage",
     "line coverage", "polygon coverage", "shader depth", "discard",
     "uniform", "restored copy", "dead inputs", "draw pixels", "uniform pixels", "copy pixels", "bitmap", "ARB fog",
-    "round upward", "round downward", "round toward zero", "independent SSE rounding"
+    "round upward", "round downward", "round toward zero", "independent SSE rounding",
+    "rounding between batches", "rounding between geometry and pixels", "buffer type between batches"
 };
 
 struct snapshot {
@@ -119,6 +122,8 @@ state(int test)
         GL_POINT_SMOOTH, GL_LINE_SMOOTH, GL_POLYGON_SMOOTH, GL_FOG,
         GL_FRAGMENT_PROGRAM_ARB};
     for (i = 0; i < sizeof(enables)/sizeof(enables[0]); ++i) glDisable(enables[i]);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
     glShadeModel(test == FLAT ? GL_FLAT : GL_SMOOTH);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
@@ -180,6 +185,42 @@ draw(int test, unsigned index)
         {12, 10, 60, 41, 55, 15}
     };
     unsigned i;
+    if (test == ROUND_PIXELS) test = index & 1 ? PIXELS_DRAW : SMOOTH;
+    if (test == ROUND_BATCH) {
+        static GLfloat vertices[3][4] = {
+            {-1, -1, 0, 1}, {1, -1, 0, 1}, {-1, 1, 0, 1}
+        };
+        static const GLfloat colors[3][4] = {
+            {.13f, .83f, .18f, .2f}, {.9f, .83f, .18f, .8f}, {.13f, .21f, .79f, .2f}
+        };
+        /* Configure client arrays once, then change their backing memory
+         * and fenv without intervening GL state updates or readbacks. */
+        if (!index) {
+            glEnableClientState(GL_VERTEX_ARRAY);
+            glEnableClientState(GL_COLOR_ARRAY);
+            glVertexPointer(4, GL_FLOAT, 0, vertices);
+            glColorPointer(4, GL_FLOAT, 0, colors);
+        }
+#if defined(FE_TONEAREST) && defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+        {
+            const int saved = fegetround();
+            const int rounds[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+            unsigned cell;
+            /* Disjoint cells keep a later draw from covering a stale
+             * rounding decision. The enclosing query covers all cells. */
+            for (cell = 0; cell < 4; ++cell) {
+                vertices[0][0] = vertices[2][0] = -1 + .5f*cell;
+                vertices[1][0] = vertices[0][0] + .5f;
+                if (fesetround(rounds[(index + cell) % 4]) != 0) exit(1);
+                glDrawArrays(GL_TRIANGLES, 0, 3);
+            }
+            if (saved != -1 && fesetround(saved) != 0) exit(1);
+        }
+#else
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+#endif
+        return;
+    }
     if (test == PIXELS_DRAW || test == PIXELS_UNIFORM || test == PIXELS_COPY ||
         test == BITMAP) {
         GLubyte pixels[256][4], bitmap[32];
@@ -246,12 +287,18 @@ int main(int argc, char **argv)
     const char *toggle = "OSMESA_DISABLE_COLOR_PASSTHROUGH";
     int arg;
     unsigned type, enabled, test, index, failures = 0;
+    unsigned firstCase = 0, lastCase = CASES;
     const int savedRounding = fegetround();
 #if TEST_SSE_ROUNDING
     const unsigned savedSse = _mm_getcsr();
 #endif
     for (arg = 1; arg < argc; ++arg) {
         if (!strcmp(argv[arg], "--setup")) toggle = "OSMESA_DISABLE_SHADER_SETUP";
+        else if (!strcmp(argv[arg], "--batch")) toggle = "OSMESA_DISABLE_COLOR_BATCH";
+        else if (!strcmp(argv[arg], "--rounding-only")) {
+            firstCase = ROUND_BATCH;
+            lastCase = ROUND_BATCH + 1;
+        }
         else if (!strcmp(argv[arg], "--snapshot") && arg + 1 < argc && !trace) {
             trace = fopen(argv[++arg], "wb");
             if (!trace) return 1;
@@ -279,7 +326,7 @@ int main(int argc, char **argv)
             glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, arb);
             glProgramStringARB(GL_FRAGMENT_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB,
                                (GLsizei) strlen(fog), fog);
-            for (test = 0; test < CASES; ++test) {
+            for (test = firstCase; test < lastCase; ++test) {
                 unsigned changed = 0, mismatch = 0;
                 if (!link_program(p, &vs, &fs, test)) return 1;
                 state(test);
@@ -314,6 +361,19 @@ int main(int argc, char **argv)
                     struct snapshot *s = enabled ? actual : r;
                     GLuint query;
                     uint64_t hash;
+#if defined(FE_TONEAREST) && defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+                    /* Neither changing fenv nor switching between geometry
+                     * and pixels may reuse the preceding batch's eligibility. */
+                    if (test == ROUND_BATCH || test == ROUND_PIXELS) {
+                        const int rounds[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+                        if (fesetround(rounds[index % 4]) != 0) return 1;
+                    }
+#endif
+                    if (test == BUFFER_BATCH) {
+                        const GLenum bufferType = index & 1 ? GL_FLOAT : types[type];
+                        if (!OSMesaMakeCurrent(ctx, buffer, bufferType, WIDTH, HEIGHT)) return 1;
+                        state(test);
+                    }
                     if (test == UNIFORM || test == PIXELS_UNIFORM)
                         glUniform1f(glGetUniformLocation(p, "gain"), index & 1 ? .3f : 1.0f);
                     glGenQueries(1, &query);
