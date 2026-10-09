@@ -405,6 +405,21 @@ foreach (variant vm reference kernel portable native)
   endforeach ()
 endforeach ()
 
+add_executable(shader_vertex_input_test shader_vertex_input_test.c)
+target_link_libraries(shader_vertex_input_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_vertex_input_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_vertex_inputs COMMAND shader_vertex_input_test)
+set_tests_properties(osmesa_shader_vertex_inputs PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+add_test(NAME osmesa_shader_vertex_inputs_portable COMMAND shader_vertex_input_test)
+set_tests_properties(osmesa_shader_vertex_inputs_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0;OSMESA_DISABLE_KERNEL_SIMD=1")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_vertex_inputs_native COMMAND shader_vertex_input_test)
+  set_tests_properties(osmesa_shader_vertex_inputs_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)
 target_link_libraries(shader_lifecycle_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_lifecycle_test PRIVATE GL_DLL_IMPORTS)

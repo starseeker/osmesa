@@ -3091,6 +3091,53 @@ frames spend 22.4% in span writes, 12.3% in color interpolation and 3.9% in
 rounding-mode queries. These retain concrete opportunities in vertex data
 movement and draw-batch validation without widening the shader proof.
 
+Batch-local vertex input plans
+
+Vertex kernels now resolve their active array bindings once per batch.
+Current attributes and missing short-vector components are broadcast once;
+only varying components are gathered for each four-vertex packet. Cursors
+and array metadata live on the batch stack, preserving shared program and
+context lifetimes. The C and SSE2 loaders use the same plan, including with
+native arithmetic. Copy-only programs and scalar tails retain their paths.
+The final packet does not advance pointers past an unpadded last element.
+OSMESA_DISABLE_VERTEX_INPUT_PLANS=1 retains the previous input loader.
+
+The public shader_vertex_input_test compares 288 draw pairs in sharing
+contexts, changing array sizes, packed/padded strides, current attributes,
+uniform input demand, indexed/nonindexed draws and packet/batch tails.
+Float colors and depth match exactly; sample counts independently check
+coverage. Ten parent/current traces match across five executors with
+conditional input plans enabled and disabled. A debugger confirms execution
+of the new loader, and diagnostics confirm native vertex code generation.
+All 126 JIT and 95 non-JIT tests pass, with 13 targeted ASan/UBSan checks.
+Clang compiles the changed unit and fixture. All 1,007 exports are unchanged.
+Obol passes 474 tests with six skips under reference, decoded and native
+requests, and all 80 consumer images match ce6106e.
+
+Valgrind reports no leaks but exposes 106 uninitialized-value errors in
+indexed split batches. The saved ce6106e library reproduces the same errors
+in the new fixture. The source is the splitter passing its emitted vertex
+count as an inclusive maximum index, causing an extra uninitialized vertex
+to reach clipping. This is a separate existing bug, not a clean Valgrind
+result for this stage.
+
+Six alternating repetitions compare ce6106e and the new loader on CPU 2,
+GCC 13.3 at -O3, 512x512, two warmups and seven timed frames. All builds,
+correctness checks and debugger processes finish before timing. All 144
+runs retain their image hashes and all 12 saved image pairs match.
+Dense unlit process instructions fall 6.5% with portable C and 2.4% with
+native execution; dense normal falls 2.2%/0.5%. Small-scene instruction
+reductions are below 0.2%. Unlit median milliseconds change from 2.55/73.43
+to 2.51/68.20 in C and from 2.58/55.66 to 2.51/54.88 with native execution.
+
+Wall times vary substantially during this run: dense classic ranges from
+42 to 68 ms, with stable instruction counts. Native normal medians worsen
+from 91.81 to 99.03 ms despite fewer instructions; this run does not establish
+a general wall-time improvement. The reliable result is reduced vertex
+input work. Use the preceding matched-control measurements for the earlier
+classic comparison, and repeat isolated timings before assigning a broader
+speedup to this change.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

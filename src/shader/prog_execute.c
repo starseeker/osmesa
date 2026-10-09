@@ -531,6 +531,7 @@ struct gl_program_fast {
     struct gl_program_machine *machine;
     GLuint count;
     GLboolean batchSupported;
+    GLboolean kernelVertexInputs;
     GLboolean fragmentSimdSupported;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
@@ -1047,6 +1048,9 @@ compile_kernel:
             } else if (program->Target == GL_VERTEX_PROGRAM_ARB) {
                 disable = getenv("OSMESA_DISABLE_FAST_VERTEX_BATCH");
                 fast->batchSupported =
+                    !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_VERTEX_INPUT_PLANS");
+                fast->kernelVertexInputs =
                     !(disable && disable[0] && disable[0] != '0');
             } else {
                 disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
@@ -2017,6 +2021,90 @@ fast_kernel_copy_vertices(const struct gl_program_fast *program, GLuint count,
     }
 }
 
+/* These cursors belong to one vertex batch, never to the cached program.
+ * Uniform input demand has already been prepared for its current context.
+ * Input nodes are immutable during execution, so current attributes and
+ * implicit short-vector components need to be broadcast only once. */
+struct fast_vertex_input {
+    const GLubyte *data;
+    GLuint stride, size, value[4];
+};
+
+static GLuint
+fast_prepare_vertex_inputs(const struct gl_program_fast *program,
+    const GLuint *binding, const GLuint *sizes, const GLuint *strides,
+    const GLubyte *const *data, struct fast_vertex_input *plan)
+{
+    const struct fast_kernel_inputs *inputs = fast_kernel_input_bindings(program);
+    GLuint group, count = 0, c;
+    if (inputs->groupCount > VERT_ATTRIB_MAX || inputs->derivatives)
+        return MESA_KERNEL_NONE;
+    for (group = 0; group < inputs->groupCount; ++group) {
+        const struct mesa_kernel_input *input = inputs->groups + group;
+        const GLuint slot = binding[input->attribute];
+        struct fast_vertex_input *dst = plan + count;
+        GLboolean varying = GL_FALSE;
+        dst->data = data[slot];
+        dst->stride = strides[slot];
+        dst->size = sizes[slot];
+        for (c = 0; c < 4; ++c) {
+            const GLuint value = input->value[c];
+            dst->value[c] = value;
+            if (value == MESA_KERNEL_NONE) continue;
+            if (!dst->stride || c >= dst->size) {
+                const GLfloat v = c < dst->size ?
+                    ((const GLfloat *) dst->data)[c] : (c == 3 ? 1.0f : 0.0f);
+                ASSIGN_4V(program->kernelValues[value], v, v, v, v);
+                dst->value[c] = MESA_KERNEL_NONE;
+            } else {
+                varying = GL_TRUE;
+            }
+        }
+        count += varying;
+    }
+    return count;
+}
+
+static void
+fast_load_vertex_inputs(const struct gl_program_fast *program,
+    struct fast_vertex_input *plan, GLuint count, GLboolean advance)
+{
+    GLuint group, c;
+#if MESA_FAST_PROGRAM_SIMD
+    if (program->kernel->simd) {
+        for (group = 0; group < count; ++group) {
+            struct fast_vertex_input *input = plan + group;
+            const GLubyte *src = input->data;
+            const size_t stride = input->stride;
+            __m128 v[4];
+            v[0] = fast_kernel_load_vertex((const GLfloat *) src, input->size);
+            v[1] = fast_kernel_load_vertex((const GLfloat *) (src + stride), input->size);
+            v[2] = fast_kernel_load_vertex((const GLfloat *) (src + 2 * stride), input->size);
+            v[3] = fast_kernel_load_vertex((const GLfloat *) (src + 3 * stride), input->size);
+            _MM_TRANSPOSE4_PS(v[0], v[1], v[2], v[3]);
+            for (c = 0; c < 4; ++c)
+                if (input->value[c] != MESA_KERNEL_NONE)
+                    _mm_storeu_ps(program->kernelValues[input->value[c]], v[c]);
+            if (advance) input->data += 4 * stride;
+        }
+        return;
+    }
+#endif
+    for (group = 0; group < count; ++group) {
+        struct fast_vertex_input *input = plan + group;
+        const GLubyte *src = input->data;
+        const size_t stride = input->stride;
+        for (c = 0; c < 4; ++c) {
+            GLuint lane;
+            if (input->value[c] == MESA_KERNEL_NONE) continue;
+            for (lane = 0; lane < 4; ++lane)
+                program->kernelValues[input->value[c]][lane] =
+                    ((const GLfloat *) (src + lane * stride))[c];
+        }
+        if (advance) input->data += 4 * stride;
+    }
+}
+
 static GLuint
 fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
                   GLuint numInputs, const GLuint *inputAttributes,
@@ -2028,6 +2116,8 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
     const struct mesa_kernel *k = program->kernel;
     const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     GLuint binding[VERT_ATTRIB_MAX], base, i, lane, step;
+    struct fast_vertex_input inputPlan[VERT_ATTRIB_MAX];
+    GLuint plannedInputs = MESA_KERNEL_NONE;
     const GLuint batchCount = count - count % 4;
     if (!program->batchSupported || !count ||
         (numInputs && (!inputAttributes || !inputSizes ||
@@ -2050,24 +2140,34 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
             outputData, outputStrides);
         return count;
     }
+    if (batchCount && program->kernelVertexInputs)
+        plannedInputs = fast_prepare_vertex_inputs(program, binding, inputSizes,
+                                                   inputStrides, inputData, inputPlan);
     for (base = 0; base < batchCount; base += 4) {
+        /* The final element need not have trailing stride padding. Do not
+         * form a cursor past its containing array after the last packet. */
+        if (plannedInputs != MESA_KERNEL_NONE)
+            fast_load_vertex_inputs(program, inputPlan, plannedInputs,
+                                    base + 4 < batchCount);
+        else {
 #if MESA_FAST_PROGRAM_SIMD
-        if (k->simd)
-            fast_kernel_vertex_inputs(program, base, binding, inputSizes,
-                                      inputStrides, inputData);
-        else
+            if (k->simd)
+                fast_kernel_vertex_inputs(program, base, binding, inputSizes,
+                                          inputStrides, inputData);
+            else
 #endif
-        for (step = 0; step < bindings->count; ++step) {
-            i = bindings->values[step];
-            const struct mesa_kernel_node *n = k->nodes + i;
-            GLuint slot;
-            slot = binding[n->index];
-            for (lane = 0; lane < 4; ++lane) {
-                const GLfloat *src = (const GLfloat *) (inputData[slot] +
-                    (base + lane) * inputStrides[slot]);
-                program->kernelValues[i][lane] =
-                    n->component < inputSizes[slot] ? src[n->component] :
-                    (n->component == 3 ? 1.0f : 0.0f);
+            for (step = 0; step < bindings->count; ++step) {
+                i = bindings->values[step];
+                const struct mesa_kernel_node *n = k->nodes + i;
+                GLuint slot;
+                slot = binding[n->index];
+                for (lane = 0; lane < 4; ++lane) {
+                    const GLfloat *src = (const GLfloat *) (inputData[slot] +
+                        (base + lane) * inputStrides[slot]);
+                    program->kernelValues[i][lane] =
+                        n->component < inputSizes[slot] ? src[n->component] :
+                        (n->component == 3 ? 1.0f : 0.0f);
+                }
             }
         }
         _mesa_kernel_execute(k, program->kernelValues);
