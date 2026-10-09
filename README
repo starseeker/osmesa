@@ -156,13 +156,23 @@ for comparisons; the fragment counters include direct_spans and
 direct_fragments. Built-in color/fog/window inputs and computed
 derivatives keep their existing adapters. Eligible texture shaders use
 the same direct interpolation path, passing actual coverage to sampler
-stages and initializing their callbacks and derivative planes once per
-span. OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1 also disables direct packets.
+stages and binding derivative planes once per span. Sampler callbacks are
+prepared with the draw's uniforms and resolve current texture state when
+invoked. OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1 also disables direct packets.
 Adapters cache the mapping from input components and analytic derivatives
 to kernel scratch. Each span still reads its own planes and facing state
 and proves invariance afresh. OSMESA_DISABLE_SPAN_PLANS=1 restores the
 per-span binder, which also handles allocation failure. Both paths retain
 the same interpolation arithmetic and 16-pixel minimum span length.
+Other eligible color kernels gather already interpolated span attributes
+in groups of four. Their input pointers and execution eligibility are set
+once per span and program adapter, respectively. Built-in colors, fog,
+window coordinates and short spans use this path too. Scalar tails retain
+their previous gather and derivative arithmetic; masked columns remain
+untouched. OSMESA_DISABLE_GATHER_SPANS=1 restores per-packet dispatch, and
+OSMESA_FRAGMENT_STATS=1 reports gather_spans and gather_fragments. Copy-only
+shaders, spatial quads, depth/MRT outputs and unsupported programs retain
+their established paths. Disabling fragment SIMD also disables this path.
 Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
 Other SSE2 packets transpose grouped live inputs and complete output
@@ -1497,11 +1507,106 @@ identical hashes. The final change keeps the sixteen-pixel cutoff. Tiny
 spans still need less machine/setup and packet overhead before widening
 this path; caching the bindings alone does not solve their cost.
 
+Gathered kernel spans
+
+The ordinary span path now runs eligible color kernels through one adapter
+entry for the whole span. Eligibility is cached alongside the program's
+serial and instruction identity. Attribute and derivative pointers are
+bound once, while each packet retains the previous covered-column order,
+input gathering and arithmetic. A one-fragment tail still uses its scalar
+gather; two- and three-fragment tails still duplicate their final input.
+Complete contiguous packets store colors directly into the span array.
+Other packets scatter only their covered results. Compiled kernels do not
+need the VM condition-code, call-stack or temporary-register resets.
+
+Sampler callback selection moves to draw preparation for all executors;
+the callbacks continue resolving current sampler units and texture state
+at each call. The scalar VM retains its invocation register initialization.
+Copy-only programs keep their existing shortcut, and quad derivatives,
+depth/MRT outputs, NV programs and unsupported kernels retain their prior
+paths. OSMESA_DISABLE_GATHER_SPANS=1 disables the new span executor without
+changing direct interpolation or the constant/copy shortcuts. Fragment
+statistics include gather_spans and gather_fragments.
+
+Public comparisons force ordinary interpolation on both sides and toggle
+only gathered execution. They compare float and byte colors bit for bit,
+plus depth, stencil and sample counts, across 28 arithmetic cases and 37
+GLSL texture cases plus three ARB texture instructions. Window-coordinate
+coverage is new; built-in color/fog, analytic derivatives, masks, partial
+packets and program/context changes are also covered. Diagnostic counters
+confirm 29,468 new-path spans in each enabled arithmetic framebuffer run
+and zero in its disabled reference. All 73 JIT and 54 non-JIT CTests and
+11 targeted ASan/UBSan fixtures pass. Clang C99 compilation also passes.
+
+Obol passes 474 tests with six existing skips on each of the VM, C/SSE2
+and native-requested backends. Four CAD/SG images match across backends and
+against 0d31ad8. All 1,007 dynamic exports are unchanged. A supplementary
+OSMESA_DISABLE_FAST_PROGRAM_VM=1 texture run still fails the fixture's
+computed texture-derivative assertion, with exactly the same 3,132
+mismatches and diagnostic output on parent and current libraries. That
+forced complete-VM limitation is unchanged by this stage.
+
+Six alternating parent/current repetitions compare 0d31ad8 with this
+change, pinned to CPU 2 on the same i7-8700K/GCC 13.3.0 setup. Native
+requests render 1024x768 for 24 timed frames after three warm-ups on grid
+1, twelve after two warm-ups on grids 32 and 128, and four after two
+warm-ups on grid 512. Builds, tests and profiles run separately. Median
+ns/pixel, with matching per-mode/grid framebuffer hashes throughout:
+
+Workload / grid                           Parent   Gathered
+------------------------------------- ---------- ----------
+GLSL linear lookup / 1                      16.43      16.52
+GLSL two lookups plus arithmetic / 1        31.84      31.91
+Classic texture control / 1                 17.04      16.99
+GLSL varying normal lighting / 1            14.54      14.64
+GLSL linear lookup / 32                     24.98      24.12
+GLSL two lookups plus arithmetic / 32       47.73      47.38
+Classic texture control / 32                19.68      19.74
+GLSL varying normal lighting / 32           25.40      25.12
+GLSL linear lookup / 128                    55.66      52.05
+GLSL two lookups plus arithmetic / 128      82.81      78.53
+Classic texture control / 128               30.27      30.69
+GLSL varying normal lighting / 128          49.22      47.30
+GLSL linear lookup / 512                   204.58     201.28
+GLSL two lookups plus arithmetic / 512     252.39     247.07
+Classic texture control / 512              131.64     131.98
+GLSL varying normal lighting / 512         210.60     206.47
+
+Grid-128 costs fall by 4-6.5%, with process instructions down 3.7-5.5%.
+Grid 512 improves by about 2%; grid-32 improvements are smaller and mixed.
+Large-triangle changes are below 1%, where direct interpolation already
+avoids ordinary packet setup. The unchanged classic controls move by up
+to 1.4%. Their images differ from GLSL, so they remain throughput controls
+rather than equivalent-work comparisons.
+
+A separate three-repetition C/SSE2 run uses twelve timed frames on grid 1
+and six on grids 32 and 128. Texture-arithmetic costs change from
+44.07/61.33/100.02 to 43.35/59.92/96.13 ns/pixel; varying lighting changes
+from 29.28/43.83/77.63 to 26.92/40.97/72.89. Hashes match. The large-triangle
+lighting improvement has nearly unchanged instruction counts and little
+use of the new adapter, so compiler/code-layout effects also contribute.
+
+The shared callback setup also affects the existing VM. An initial
+three-run check showed 1-2% slower texture timings despite fewer
+instructions. A six-run balanced repeat with classic controls gives
+61.25/80.13 to 61.04/80.04 ns/pixel for lookup on grids 32/128 and
+274.89/297.41 to 280.13/299.07 for texture arithmetic. Instructions fall
+0.4-2%; arithmetic time increases by 1.9%/0.6%, while the corresponding
+classic controls increase by 1.6%/0.5%. This is a small, mixed timing
+result, not evidence of a general VM speedup. All hashes match.
+
+A separate native varying-lighting profile on grid 512 attributes about
+26% of sampled cycles to triangle setup and edge walking, 12% to the new
+span executor, 7% to vertex execution, and 14% to vertex emission/copy/
+viewport helpers.
+Further tiny-triangle work should include geometry processing and setup,
+as well as packet utilization and remaining sampler overhead.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
-  immutable program caching and render-batch uniform preludes are now
-  implemented; one-pixel spans still execute arithmetic for four lanes.
+  immutable program caching, render-batch uniform preludes and gathered
+  span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.
 * Extend the span-invariance proof and direct interpolation to more input
   contracts. Reduce per-span machine setup and packet overhead before moving
   ordinary arithmetic shaders to tiles. Extend computed derivatives

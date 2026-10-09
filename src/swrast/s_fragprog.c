@@ -178,13 +178,6 @@ init_machine(GLcontext *ctx, struct gl_program_machine *machine,
 
     /* init call stack */
     machine->StackDepth = 0;
-
-    machine->FetchTexelLod = fetch_texel;
-    machine->FetchTexelDeriv = fetch_texel_deriv;
-    machine->FetchTexels = SWRAST_CONTEXT(ctx)->FragProgTextureBatchDisabled ?
-        NULL : fetch_texels;
-    machine->FetchTextureSpan = SWRAST_CONTEXT(ctx)->FragProgTextureBatchDisabled ?
-        NULL : fetch_texture_span;
 }
 
 
@@ -367,6 +360,8 @@ prepare_fragment_program(GLcontext *ctx)
 	_mesa_destroy_fast_program(swrast->FragProgFast);
 	swrast->FragProgFast = _mesa_create_fast_program(
 	    ctx, &program->Base, machine);
+        swrast->FragProgGatherSpan =
+            _mesa_kernel_fragment_span_supported(swrast->FragProgFast);
 	swrast->FragProgFastSource = &program->Base;
 	swrast->FragProgFastInstructions = program->Base.Instructions;
 	swrast->FragProgFastInstructionCount =
@@ -376,6 +371,13 @@ prepare_fragment_program(GLcontext *ctx)
     }
 
     if (swrast->FragProgUniformsDirty) {
+        /* Callback selection is draw state. The callbacks themselves still
+         * resolve current textures, filters and sampler units when invoked.
+         * Scalar VM fallbacks share these callbacks with compiled kernels. */
+        machine->FetchTexelLod = fetch_texel;
+        machine->FetchTexelDeriv = fetch_texel_deriv;
+        machine->FetchTexels = swrast->FragProgTextureBatchDisabled ? NULL : fetch_texels;
+        machine->FetchTextureSpan = swrast->FragProgTextureBatchDisabled ? NULL : fetch_texture_span;
         _mesa_prepare_fast_program(swrast->FragProgFast);
         swrast->FragProgUniformsDirty = GL_FALSE;
     }
@@ -537,7 +539,7 @@ _swrast_shade_kernel_span(GLcontext *ctx, SWspan *span)
                 planes.available |= 1u << i;
         if (span->interpMask & SPAN_TEXTURE)
             planes.available |= ctx->Texture._EnabledCoordUnits << FRAG_ATTRIB_TEX0;
-        /* Direct texture stages need current sampler callbacks and the
+        /* Direct texture stages use the draw's sampler callbacks and the
          * original derivative planes, but no interpolated attribute arrays.
          * Initialize once per span instead of once per gathered packet. */
         init_machine(ctx, &swrast->FragProgMachine,
@@ -960,6 +962,19 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
     GLuint i;
 
     fast = prepare_fragment_program(ctx);
+    /* Eligibility is immutable until this adapter is replaced. In
+     * particular, scalar/quad fallbacks need no extra per-span call. */
+    if (swrast->FragProgGatherSpan &&
+        _mesa_execute_kernel_fragment_span(fast, span->array->attribs,
+            span->attrStepX, span->attrStepY, 1.0f - span->facing,
+            span->array->mask, start, end)) {
+        if (swrast->FragProgStatsEnabled) {
+            ++swrast->FragProgGatherSpans;
+            for (i = start; i < end; ++i)
+                swrast->FragProgGatherFragments += span->array->mask[i] != 0;
+        }
+        return;
+    }
     if (_mesa_execute_fast_fragment_span(fast, span->array->attribs,
                                          span->array->mask, start, end)) {
         if (swrast->FragProgStatsEnabled)
@@ -995,10 +1010,10 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
 	    GLfloat colors[4][4];
 	    GLuint lane;
 
-	    /* init_machine establishes span pointers, derivatives, texture
-	     * callbacks, and invocation defaults.  Facing is itself a fragment
-	     * input, so initialize all four gathered columns before the SIMD
-	    * executor loads its component-major state. */
+	    /* init_machine establishes span pointers and invocation defaults.
+	     * The draw has already prepared texture callbacks. Facing is a
+	     * fragment input, so initialize all four gathered columns before
+	     * the SIMD executor loads its component-major state. */
 	    if (ctx->Shader.CurrentProgram) {
 		machine->Attribs = span->array->attribs;
 		for (lane = 0; lane < 4; ++lane)

@@ -240,6 +240,7 @@ typedef struct {
     GLuint FragProgFastInstructionCount;
     unsigned long long FragProgFastSerial;
     GLboolean FragProgUniformsDirty;
+    GLboolean FragProgGatherSpan;
     GLboolean FragProgStatsEnabled;
     GLboolean FragProgTilesDisabled;
     GLboolean FragProgConstantDisabled;
@@ -256,6 +257,8 @@ typedef struct {
     unsigned long long FragProgSimdThreeTails;
     unsigned long long FragProgSimdFallbacks;
     unsigned long long FragProgKernelCopyFragments;
+    unsigned long long FragProgGatherSpans;
+    unsigned long long FragProgGatherFragments;
     unsigned long long FragProgQuadGroups;
     unsigned long long FragProgQuadFragments;
     unsigned long long FragProgConstantSpans;

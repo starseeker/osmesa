@@ -110,6 +110,17 @@ _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     GLfloat (*attribs)[MAX_WIDTH][4], const GLubyte *mask,
     GLuint start, GLuint end);
 
+/* Execute complete color kernels from already interpolated attributes.
+ * Sampler callbacks must be prepared for this draw. Rejection occurs before
+ * writing colors; quad derivatives and other outputs use their old paths. */
+extern GLboolean
+_mesa_kernel_fragment_span_supported(const struct gl_program_fast *program);
+
+extern GLboolean
+_mesa_execute_kernel_fragment_span(const struct gl_program_fast *program,
+    GLfloat (*attribs)[MAX_WIDTH][4], GLfloat (*derivX)[4], GLfloat (*derivY)[4],
+    GLfloat facing, const GLubyte *mask, GLuint start, GLuint end);
+
 enum mesa_constant_input {
     MESA_CONSTANT_REJECT,
     MESA_CONSTANT_VALUE,

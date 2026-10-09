@@ -871,6 +871,7 @@ _swrast_DestroyContext(GLcontext *ctx)
 		"scalar_fragments=%llu scalar_single_tails=%llu "
 		"simd_two_tails=%llu simd_three_tails=%llu "
 		"simd_fallbacks=%llu kernel_copy_fragments=%llu "
+		"gather_spans=%llu gather_fragments=%llu "
 		"quad_groups=%llu quad_fragments=%llu "
 		"constant_spans=%llu constant_fragments=%llu "
 		"direct_spans=%llu direct_fragments=%llu\n",
@@ -883,6 +884,8 @@ _swrast_DestroyContext(GLcontext *ctx)
 		swrast->FragProgSimdThreeTails,
 		swrast->FragProgSimdFallbacks,
 		swrast->FragProgKernelCopyFragments,
+		swrast->FragProgGatherSpans,
+		swrast->FragProgGatherFragments,
 		swrast->FragProgQuadGroups,
 		swrast->FragProgQuadFragments,
 		swrast->FragProgConstantSpans,

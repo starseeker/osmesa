@@ -16,7 +16,7 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 27
+#define CASES 28
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -28,7 +28,7 @@ static const char *names[CASES] = {
     "five ambiguous zeros", "zero sign in float output",
     "observable four-zero combination", "texture-coordinate planes",
     "shared value and derivative input", "secondary color", "fog input",
-    "fragment data output"
+    "fragment data output", "window coordinates"
 };
 
 struct snapshot {
@@ -123,6 +123,8 @@ program(int test)
         expression = "vec4 c = vec4(gl_SecondaryColor.rgb, v.a);";
     else if (test == 25)
         expression = "vec4 c = vec4(gl_FogFragCoord, v.yzw);";
+    else if (test == 27)
+        expression = "vec4 c = vec4(gl_FragCoord.xyz*vec3(.01, .015, 1.0), gl_FragCoord.w*.25);";
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
         "void main() { %s %s %s = vec4(c.rgb*gain, c.a); %s }",
@@ -282,10 +284,11 @@ int main(int argc, char **argv)
     void *framebuffer = malloc(PIXELS * 4 * sizeof(GLfloat));
     int floating, enabled, test, failures = 0;
     const int direct = argc == 2 && !strcmp(argv[1], "--direct");
+    const int gather = argc == 2 && !strcmp(argv[1], "--gather");
     const int plan = argc == 2 && !strcmp(argv[1], "--plan");
     const int setup = argc == 2 && !strcmp(argv[1], "--setup");
-    if (argc > 2 || (argc == 2 && !direct && !setup && !plan)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan]\n", argv[0]);
+    if (argc > 2 || (argc == 2 && !direct && !setup && !plan && !gather)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -294,13 +297,15 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0", 1);
             setenv("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0", 1);
             setenv("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0", 1);
 #endif
@@ -326,7 +331,7 @@ int main(int argc, char **argv)
                         /* Native scalar tails may use different RSQ rounding;
                          * bytes remain exact, floats allow a few ulps. Cached
                          * bindings keep the same adapter, so compare bits. */
-                        if (plan ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

@@ -527,6 +527,7 @@ struct gl_program_fast {
     struct mesa_kernel_cache_entry *kernelCache;
     GLfloat (*kernelValues)[4];
     GLboolean kernelFragmentBatch;
+    GLboolean kernelGatherSpan;
     GLboolean kernelTextureSpan;
     struct fast_span_plan *kernelSpanPlan;
     GLfloat (*kernelBlockValues)[4];
@@ -928,6 +929,19 @@ compile_kernel:
                 disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
                 fast->kernelFragmentBatch =
                     !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_GATHER_SPANS");
+                if (fast->kernelFragmentBatch &&
+                    program->Target == GL_FRAGMENT_PROGRAM_ARB &&
+                    !fast->kernel->quad && fast->kernel->output_count == 1 &&
+                    fast->kernel->color_input < 0 && !fast->kernel->uniform_color &&
+                    fast->kernel->output_attributes[0] == FRAG_RESULT_COLR &&
+                    !(disable && disable[0] && disable[0] != '0')) {
+                    GLuint c;
+                    fast->kernelGatherSpan = GL_TRUE;
+                    for (c = 0; c < 4; ++c)
+                        if (fast->kernel->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
+                            fast->kernelGatherSpan = GL_FALSE;
+                }
                 disable = getenv("OSMESA_DISABLE_TEXTURE_SPAN");
                 fast->kernelTextureSpan =
                     !(disable && disable[0] && disable[0] != '0');
@@ -1592,6 +1606,65 @@ fast_kernel_fragment(const struct gl_program_fast *program,
                 program->kernelValues[i][lane] = program->kernelValues[i][0];
     }
     fast_kernel_execute_fragment(program, single ? 1 : 15);
+}
+
+GLboolean
+_mesa_kernel_fragment_span_supported(const struct gl_program_fast *program)
+{
+    return program && program->kernelGatherSpan;
+}
+
+/* The ordinary interpolator has already supplied every attribute here,
+ * including built-in colors, fog and window coordinates. Keep its gather
+ * order and scalar-tail arithmetic, but validate once per span and avoid
+ * resetting VM registers that compiled kernels never read. */
+GLboolean
+_mesa_execute_kernel_fragment_span(const struct gl_program_fast *program,
+    GLfloat (*attribs)[MAX_WIDTH][4], GLfloat (*derivX)[4], GLfloat (*derivY)[4],
+    GLfloat facing, const GLubyte *mask, GLuint start, GLuint end)
+{
+    struct gl_program_machine *machine;
+    const GLuint *output;
+    GLuint column = start;
+    GLboolean setFacing;
+    if (!program || !program->kernelGatherSpan) return GL_FALSE;
+    machine = program->machine;
+    machine->Attribs = attribs;
+    machine->DerivX = derivX;
+    machine->DerivY = derivY;
+    machine->NumDeriv = FRAG_ATTRIB_MAX;
+    output = program->kernel->output[FRAG_RESULT_COLR];
+    setFacing = program->ctx->Shader.CurrentProgram &&
+                (program->kernel->inputs & FRAG_BIT_FOGC);
+    while (column < end) {
+        GLuint columns[4], count = 0, lane, c;
+        while (column < end && count < 4) {
+            if (mask[column]) {
+                if (setFacing) attribs[FRAG_ATTRIB_FOGC][column][1] = facing;
+                columns[count++] = column;
+            }
+            ++column;
+        }
+        if (!count) break;
+        for (lane = count; lane < 4; ++lane) columns[lane] = columns[count - 1];
+        /* Preserve the established one-lane gather (and its derivative
+         * rounding), even though the selected arithmetic kernel is SIMD. */
+        fast_kernel_fragment(program, columns, count == 1);
+        if (count == 1) {
+            for (c = 0; c < 4; ++c)
+                attribs[FRAG_ATTRIB_COL0][columns[0]][c] =
+                    program->kernelValues[output[c]][0];
+        } else if (count == 4 && columns[3] == columns[0] + 3) {
+            fast_kernel_store_packet(program, output,
+                (GLubyte *) attribs[FRAG_ATTRIB_COL0][columns[0]], sizeof(attribs[0][0]));
+        } else {
+            GLfloat colors[4][4];
+            fast_kernel_store_packet(program, output, (GLubyte *) colors, sizeof(colors[0]));
+            for (lane = 0; lane < count; ++lane)
+                COPY_4V(attribs[FRAG_ATTRIB_COL0][columns[lane]], colors[lane]);
+        }
+    }
+    return GL_TRUE;
 }
 
 GLbitfield
