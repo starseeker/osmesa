@@ -93,7 +93,7 @@ _mesa_add_named_constant(struct gl_program_parameter_list *paramList,
 
 extern GLint
 _mesa_add_unnamed_constant(struct gl_program_parameter_list *paramList,
-			   const GLfloat values[4], GLuint size,
+			   const GLfloat values[], GLuint size,
 			   GLuint *swizzleOut);
 
 extern GLint

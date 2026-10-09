@@ -2293,6 +2293,22 @@ process instructions/cycles; dense classic stays at 64.10 ms. All 168 runs
 retain their per-workload image hashes and all 14 parent/current PPM
 pairs match. These are local workload gains, not a universal speedup.
 
+Constant storage and pooling correctness
+
+The Valgrind follow-up found that short constants copied all four source
+lanes, including uninitialized stack padding. Scalar lookup also searched
+unowned padding, which later scalar packing could overwrite. Parameter
+allocation now copies only the declared components and initializes the
+remaining lanes. Constant lookup only reuses declared components, with
+or without swizzles. No runtime shader arithmetic or public API changes.
+
+A private fixture covers tightly allocated inputs of one through nine
+components, register padding, oversized lookup and scalar packing that
+must preserve earlier references. Both padding and ownership checks fail
+against 0460d06. GCC and Clang builds pass after the fix, as do Valgrind
+with zero errors/leaks and ASan/UBSan. All 100 optimized tests and all five
+GLSL sanitizer settings pass. Point-size errors need a separate fix.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Preserve uniform-controlled branches or specialize their inactive work

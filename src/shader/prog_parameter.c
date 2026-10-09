@@ -73,7 +73,7 @@ _mesa_free_parameter_list(struct gl_program_parameter_list *paramList)
  * \param type  type of parameter, such as
  * \param name  the parameter name, will be duplicated/copied!
  * \param size  number of elements in 'values' vector (1..4, or more)
- * \param values  initial parameter value, up to 4 GLfloats, or NULL
+ * \param values  initial parameter values, size GLfloats, or NULL
  * \param state  state indexes, or NULL
  * \return  index of new parameter in the list, or -1 if error (out of mem)
  */
@@ -125,12 +125,13 @@ _mesa_add_parameter(struct gl_program_parameter_list *paramList,
 	    p->Type = type;
 	    p->Size = size;
 	    p->DataType = datatype;
+	    /* Callers need only supply Size components. Keep the remaining
+	     * register lanes defined for vector loads and linking. */
+	    ASSIGN_4V(paramList->ParameterValues[oldNum + i], 0, 0, 0, 0);
 	    if (values) {
-		COPY_4V(paramList->ParameterValues[oldNum + i], values);
-		values += 4;
-	    } else {
-		/* silence valgrind */
-		ASSIGN_4V(paramList->ParameterValues[oldNum + i], 0, 0, 0, 0);
+		memcpy(paramList->ParameterValues[oldNum + i], values,
+		       MIN2(size, 4) * sizeof(GLfloat));
+		values += MIN2(size, 4);
 	    }
 	    size -= 4;
 	}
@@ -198,13 +199,13 @@ _mesa_add_named_constant(struct gl_program_parameter_list *paramList,
  * looking for a match.
  *
  * \param paramList  the parameter list
- * \param values  four float values
+ * \param values  size float values
  * \param swizzleOut  returns swizzle mask for accessing the constant
  * \return index/position of the new parameter in the parameter list.
  */
 GLint
 _mesa_add_unnamed_constant(struct gl_program_parameter_list *paramList,
-			   const GLfloat values[4], GLuint size,
+			   const GLfloat values[], GLuint size,
 			   GLuint *swizzleOut)
 {
     GLint pos = -1;
@@ -576,6 +577,8 @@ _mesa_lookup_parameter_constant(const struct gl_program_parameter_list *list,
 	    if (!swizzleOut) {
 		/* swizzle not allowed */
 		GLuint j, match = 0;
+		if (vSize > list->Parameters[i].Size)
+		    continue;
 		for (j = 0; j < vSize; j++) {
 		    if (v[j] == list->ParameterValues[i][j])
 			match++;
@@ -587,9 +590,10 @@ _mesa_lookup_parameter_constant(const struct gl_program_parameter_list *list,
 	    } else {
 		/* try matching w/ swizzle */
 		if (vSize == 1) {
-		    /* look for v[0] anywhere within float[4] value */
+		    /* Padding can be overwritten when another scalar is packed
+		     * here, so only reuse components already owned by constants. */
 		    GLuint j;
-		    for (j = 0; j < 4; j++) {
+		    for (j = 0; j < list->Parameters[i].Size; j++) {
 			if (list->ParameterValues[i][j] == v[0]) {
 			    /* found it */
 			    *posOut = i;
