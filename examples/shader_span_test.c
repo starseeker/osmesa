@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * Compare span-invariant shading with the ordinary packet adapter. Read
- * colors as floats too, so framebuffer quantization cannot hide errors.
+ * Compare invariant or direct-interpolation shading with the ordinary
+ * packet adapter. Read colors as floats too, so framebuffer quantization
+ * cannot hide errors.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -15,7 +16,7 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 22
+#define CASES 24
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -25,7 +26,8 @@ static const char *names[CASES] = {
     "color mask", "byte rounding boundaries", "out-of-range color",
     "observable zero sign", "face normal", "four ambiguous zeros",
     "five ambiguous zeros", "zero sign in float output",
-    "observable four-zero combination"
+    "observable four-zero combination", "texture-coordinate planes",
+    "shared value and derivative input"
 };
 
 struct snapshot {
@@ -59,7 +61,8 @@ program(int test)
         "#version 110\nvarying vec4 v; varying vec2 uv;"
         "void main() { gl_Position = gl_Vertex; v = gl_MultiTexCoord0;"
         "uv = gl_MultiTexCoord1.xy; gl_FrontColor = gl_Color;"
-        "gl_BackColor = gl_Color; }";
+        "gl_BackColor = gl_Color; gl_TexCoord[0] = gl_MultiTexCoord0;"
+        "gl_TexCoord[1] = gl_MultiTexCoord1; }";
     const char *expression =
         "vec3 n = normalize(v.xyz);"
         "vec4 c = vec4(v.rgb*(0.2 + dot(n, vec3(0.2, 0.3, 0.4))), v.a);"
@@ -103,6 +106,15 @@ program(int test)
             "vec4 b = min(max(-vec4(1.0)/d, vec4(0.0)), vec4(1.0));"
             "vec4 c = vec4(0.75-0.5*b.x*b.y*b.z*b.w, 0.5, 0.75, 0.5);";
     }
+    else if (test == 22)
+        expression =
+            "vec3 c0 = gl_TexCoord[0].xyz*0.5;"
+            "c0.xy += vec2(dFdx(gl_TexCoord[1].x), dFdy(gl_TexCoord[1].y))*8.0;"
+            "vec4 c = vec4(c0, gl_TexCoord[0].a);";
+    else if (test == 23)
+        expression =
+            "vec4 c = vec4(0.2 + uv.x*0.2 + dFdx(uv.x)*8.0,"
+            "              0.3 + dFdy(uv.x)*8.0, 0.4, v.a);";
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
         "void main() { %s %s gl_FragColor = vec4(c.rgb*gain, c.a); %s }",
@@ -136,7 +148,8 @@ vertex(int test, GLfloat x, GLfloat y, int seed)
 {
     const GLfloat u = x / WIDTH, v = y / HEIGHT;
     const GLfloat q = test == 3 ? 1.0f + .4f*u :
-                      test == 4 ? 1.0f + .4f*v : 1.0f;
+                      test == 4 ? 1.0f + .4f*v :
+                      test >= 22 ? 1.0f + .4f*u + .3f*v : 1.0f;
     GLfloat red = .25f + .02f*(seed % 7);
     if (test == 2) red += .4f*u;
     if (test == 10) red = -0.0f;
@@ -250,21 +263,28 @@ render(GLuint p, int test, struct snapshot *result)
     return !result->samples || glGetError() != GL_NO_ERROR;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     struct snapshot *reference = calloc(CASES, sizeof(*reference));
     struct snapshot *actual = malloc(sizeof(*actual));
     void *framebuffer = malloc(PIXELS * 4 * sizeof(GLfloat));
     int floating, enabled, test, failures = 0;
+    const int direct = argc == 2 && !strcmp(argv[1], "--direct");
+    if (argc > 2 || (argc == 2 && !direct)) {
+        fprintf(stderr, "usage: %s [--direct]\n", argv[0]);
+        return 1;
+    }
     if (!reference || !actual || !framebuffer) return 1;
     for (floating = 0; floating < 2; ++floating) {
         printf("%s framebuffer\n", floating ? "float" : "byte");
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", direct && enabled ? "0" : "1");
 #else
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_DIRECT_SPANS", direct && enabled ? "0" : "1", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer,

@@ -466,37 +466,67 @@ store_constant_span_color(GLcontext *ctx, SWspan *span, const GLfloat color[4])
     span->array->ChanType = GL_FLOAT;
 }
 
-/* Pure kernels cannot discard or write depth. The proof and first-sample
- * evaluation precede attribute-array interpolation; successful spans still
- * pass through the ordinary alpha/depth/stencil/blend/color pipeline. */
+/* Pure color kernels cannot discard or write depth. Reuse an invariant
+ * result when possible, then try interpolating live inputs straight into
+ * kernel scratch. Both paths precede attribute-array interpolation and
+ * retain the ordinary alpha/depth/stencil/blend/color pipeline. */
 GLboolean
-_swrast_shade_constant_span(GLcontext *ctx, SWspan *span)
+_swrast_shade_kernel_span(GLcontext *ctx, SWspan *span)
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct gl_program_fast *program;
     struct constant_span_inputs inputs;
+    struct gl_fragment_span_inputs planes;
     GLfloat color[4], q;
+    GLboolean constant = GL_FALSE;
     GLuint i;
-    if (swrast->FragProgConstantDisabled || !ctx->Shader.CurrentProgram ||
+    if (!ctx->Shader.CurrentProgram ||
+        (swrast->FragProgConstantDisabled && swrast->FragProgDirectDisabled) ||
         span->primitive != GL_POLYGON || !(span->interpMask & SPAN_W) ||
         (span->arrayMask & ~(SPAN_Z | SPAN_MASK)))
         return GL_FALSE;
+    program = prepare_fragment_program(ctx);
     q = span->attrStart[FRAG_ATTRIB_WPOS][3];
-    if (q == 0.0f || !constant_interpolant(q,
-                            span->attrStepX[FRAG_ATTRIB_WPOS][3]))
-        return GL_FALSE;
-    inputs.span = span;
-    inputs.inverseQ = 1.0f / q;
-    if (IS_INF_OR_NAN(inputs.inverseQ) ||
-        !_mesa_execute_constant_fragment(prepare_fragment_program(ctx),
-            constant_fragment_input, &inputs, color))
-        return GL_FALSE;
-    store_constant_span_color(ctx, span, color);
+    if (!swrast->FragProgConstantDisabled && q != 0.0f &&
+        constant_interpolant(q, span->attrStepX[FRAG_ATTRIB_WPOS][3])) {
+        inputs.span = span;
+        inputs.inverseQ = 1.0f / q;
+        constant = !IS_INF_OR_NAN(inputs.inverseQ) &&
+            _mesa_execute_constant_fragment(program, constant_fragment_input,
+                                            &inputs, color);
+    }
+    if (constant) {
+        store_constant_span_color(ctx, span, color);
+    } else {
+        if (swrast->FragProgDirectDisabled) return GL_FALSE;
+        planes.start = span->attrStart;
+        planes.stepX = span->attrStepX;
+        planes.stepY = span->attrStepY;
+        planes.facing = 1.0f - span->facing;
+        planes.available = FRAG_BIT_FOGC;
+        if (span->interpMask & SPAN_VARYING)
+            for (i = FRAG_ATTRIB_VAR0; i < FRAG_ATTRIB_MAX; ++i)
+                planes.available |= 1u << i;
+        if (span->interpMask & SPAN_TEXTURE)
+            planes.available |= ctx->Texture._EnabledCoordUnits << FRAG_ATTRIB_TEX0;
+        if (!_mesa_execute_interpolated_fragment_span(program, &planes,
+                span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]))
+            return GL_FALSE;
+        span->array->ChanType = GL_FLOAT;
+    }
     span->interpMask &= ~SPAN_RGBA;
     span->arrayMask |= SPAN_RGBA;
     if (swrast->FragProgStatsEnabled) {
-        ++swrast->FragProgConstantSpans;
+        unsigned long long fragments = 0;
         for (i = 0; i < span->end; ++i)
-            swrast->FragProgConstantFragments += span->array->mask[i] != 0;
+            fragments += span->array->mask[i] != 0;
+        if (constant) {
+            ++swrast->FragProgConstantSpans;
+            swrast->FragProgConstantFragments += fragments;
+        } else {
+            ++swrast->FragProgDirectSpans;
+            swrast->FragProgDirectFragments += fragments;
+        }
     }
     return GL_TRUE;
 }

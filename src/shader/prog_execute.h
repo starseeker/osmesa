@@ -117,6 +117,23 @@ extern GLboolean
 _mesa_execute_constant_fragment(const struct gl_program_fast *program,
     FetchConstantFragmentInput fetch, void *data, GLfloat color[4]);
 
+/* Raw perspective numerators and reciprocal-W planes for a horizontal
+ * span. available names attributes whose planes the caller initialized;
+ * facing supplies the GLSL boolean in FOGC.y. Built-in color, fog and
+ * window-coordinate inputs retain their separate interpolation contracts. */
+struct gl_fragment_span_inputs {
+    const GLfloat (*start)[4];
+    const GLfloat (*stepX)[4];
+    const GLfloat (*stepY)[4];
+    GLbitfield available;
+    GLfloat facing;
+};
+
+extern GLboolean
+_mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4]);
+
 /* Spatial quads include uncovered helper invocations. Lane coordinates
  * are (0,0), (1,0), (0,1), (1,1); the caller alone applies coverage when
  * storing outputs. A zero input mask means no quad adapter is needed. */

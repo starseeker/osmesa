@@ -782,12 +782,15 @@ _swrast_CreateContext(GLcontext *ctx)
 	const char *stats = getenv("OSMESA_FRAGMENT_STATS");
 	const char *tiles = getenv("OSMESA_DISABLE_SHADER_TILES");
 	const char *constant = getenv("OSMESA_DISABLE_CONSTANT_SPANS");
+	const char *direct = getenv("OSMESA_DISABLE_DIRECT_SPANS");
 	swrast->FragProgStatsEnabled =
 	    stats && stats[0] != '\0' && stats[0] != '0';
 	swrast->FragProgTilesDisabled =
 	    tiles && tiles[0] != '\0' && tiles[0] != '0';
 	swrast->FragProgConstantDisabled =
 	    constant && constant[0] != '\0' && constant[0] != '0';
+	swrast->FragProgDirectDisabled =
+	    direct && direct[0] != '\0' && direct[0] != '0';
     }
 
     /* Optimized Accum buffer */
@@ -851,7 +854,8 @@ _swrast_DestroyContext(GLcontext *ctx)
 		"simd_two_tails=%llu simd_three_tails=%llu "
 		"simd_fallbacks=%llu kernel_copy_fragments=%llu "
 		"quad_groups=%llu quad_fragments=%llu "
-		"constant_spans=%llu constant_fragments=%llu\n",
+		"constant_spans=%llu constant_fragments=%llu "
+		"direct_spans=%llu direct_fragments=%llu\n",
 		swrast->FragProgSimdGroups,
 		swrast->FragProgSimdFragments,
 		swrast->FragProgSimdEligibleSpans,
@@ -864,7 +868,9 @@ _swrast_DestroyContext(GLcontext *ctx)
 		swrast->FragProgQuadGroups,
 		swrast->FragProgQuadFragments,
 		swrast->FragProgConstantSpans,
-		swrast->FragProgConstantFragments);
+		swrast->FragProgConstantFragments,
+		swrast->FragProgDirectSpans,
+		swrast->FragProgDirectFragments);
     }
 
     free(swrast->SpanArrays);

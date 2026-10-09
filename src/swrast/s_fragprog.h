@@ -44,7 +44,7 @@ extern GLboolean
 _swrast_fragment_tiles_supported(GLcontext *ctx);
 
 extern GLboolean
-_swrast_shade_constant_span(GLcontext *ctx, SWspan *span);
+_swrast_shade_kernel_span(GLcontext *ctx, SWspan *span);
 
 extern void
 _swrast_begin_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows);

@@ -240,6 +240,7 @@ typedef struct {
     GLboolean FragProgStatsEnabled;
     GLboolean FragProgTilesDisabled;
     GLboolean FragProgConstantDisabled;
+    GLboolean FragProgDirectDisabled;
     unsigned long long FragProgSimdGroups;
     unsigned long long FragProgSimdFragments;
     unsigned long long FragProgSimdEligibleSpans;
@@ -253,6 +254,8 @@ typedef struct {
     unsigned long long FragProgQuadFragments;
     unsigned long long FragProgConstantSpans;
     unsigned long long FragProgConstantFragments;
+    unsigned long long FragProgDirectSpans;
+    unsigned long long FragProgDirectFragments;
 
 } SWcontext;
 

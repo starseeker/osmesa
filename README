@@ -86,6 +86,13 @@ interpolation overflow reject the proof. Other spans retain packet
 execution. Set
 OSMESA_DISABLE_CONSTANT_SPANS=1 for comparisons; OSMESA_FRAGMENT_STATS=1
 also reports constant_spans and constant_fragments.
+Other eligible triangle spans interpolate live generic and texture
+coordinate components directly into kernel scratch, sharing perspective
+reciprocals and derivative inputs. Exactly invariant components remain in
+scratch after their first evaluation. Set OSMESA_DISABLE_DIRECT_SPANS=1
+for comparisons; the fragment counters include direct_spans and
+direct_fragments. Built-in color/fog/window inputs and computed
+derivatives keep their existing adapters.
 Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
 Other SSE2 packets transpose grouped live inputs and complete output
@@ -182,8 +189,8 @@ a five-run comparison against the vertex-copy stage now gives
 signed zero, subnormals, non-finite values and large integral floats;
 boundary-value tests compare all three executors with the C math result.
 
-Validation now passes all twenty CTests with the JIT build and all
-fifteen with the JIT disabled at build time. Compiler tests compare
+Validation now passes all twenty-three CTests with the JIT build and all
+seventeen with the JIT disabled at build time. Compiler tests compare
 portable, SSE2 and native arithmetic, including register spills, divergent
 returns, signed zero, infinities and NaNs; direct tests also passed ASan
 and UBSan.
@@ -277,8 +284,8 @@ from 24.11/27.27 to 39.26/41.99 ns/pixel on large triangles. The one-pixel
 grid also regressed from 607.11/601.22 to 647.49/649.90 ns/pixel. That
 routing was not retained. Ordinary shaders have no duplicate helper-row
 work to remove, and the current tile adapter adds per-pixel interpolation
-and staging overhead. They retain the horizontal packet path while a more
-direct interpolation-to-kernel interface is developed.
+and staging overhead. They retain horizontal packet execution; eligible
+long spans now feed live interpolants directly into kernel scratch.
 
 Spatial quads now load live components through the same attribute groups
 as horizontal packets, transposing each group once in SSE2. Mixed analytic
@@ -292,7 +299,7 @@ Span-invariant shading bypasses full attribute-array interpolation and
 repeated kernel evaluation. It retains float precision where subsequent
 operations need it and preserves alpha, depth, stencil and blending. The
 proof runs only for spans of at least sixteen fragments; short spans do
-not pay for input analysis. Twenty-two comparisons with the optimization
+not pay for input analysis. Twenty-four comparisons with the optimization
 disabled cover byte/float buffers, varying and perspective inputs, affine
 derivatives, signed zero, large interpolants, alpha boundaries, masks,
 blending, shader depth and discard. Depth, stencil and query counts must
@@ -346,8 +353,34 @@ The varying-normal baseline (`fragment_bench --mode normal
 --varying-normals --frames 12 --warmup 3`) has three-run medians of
 97.25 ns/pixel for the existing interpreter, 126.39 for portable SSA,
 61.79 for SSE2 SSA and 30.11 for native kernels. All four hashes match,
-and diagnostics confirm that no spans use constant-result reuse. Full
-attribute interpolation followed by packet gathering remains in this path.
+and diagnostics confirm that no spans use constant-result reuse. This
+baseline uses full attribute interpolation followed by packet gathering.
+
+Direct span interpolation now bypasses those intermediate arrays for pure
+color kernels using generic varyings, texture coordinates or front-facing
+state. It interpolates only live components, shares each numerator between
+its value and analytic derivatives, and divides by reciprocal W once per
+packet. Constant reciprocal W and component planes are reused only after
+bitwise checks account for signed zero. Repeated additions preserve the
+ordinary interpolator's rounding, including masked fragments. Entirely
+masked packets skip shader execution; partial packets store only live
+colors. Spans shorter than sixteen fragments retain the existing path.
+
+The same twenty-four byte/float scenes compare direct interpolation with
+the original packet adapter on all three executors. New cases exercise
+perspective texture coordinates and a component used as both a value and
+two derivatives. Shader depth/discard, other built-in input contracts and
+spatial quads retain their established adapters.
+
+Five alternating, unpinned runs of the varying-normal benchmark with
+thirty frames and four warm-up draws reduce portable C from 83.67 to
+75.97 ns/pixel, SSE2 from 42.41 to 32.25, and native execution from 24.11
+to 18.00. All hashes match. The constant-normal controls remain near
+1.35/1.0/0.87 ns/pixel respectively. A repeat pinned to one CPU was
+noisier but retained the improvement; absolute timings are sensitive to
+CPU placement. These measure this shader and geometry, not application
+throughput. All six constant/direct span sanitizer tests pass. Obol again
+passes 474 tests with six skips on the existing, SSE2 and native backends.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
@@ -360,9 +393,9 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching and render-batch uniform preludes are now
   implemented; one-pixel spans still execute arithmetic for four lanes.
-* Extend the span-invariance proof to more input contracts. Fuse remaining
-  live-component interpolation with packet loading before
-  moving ordinary arithmetic shaders to tiles. Extend computed derivatives
+* Extend the span-invariance proof and direct interpolation to more input
+  contracts. Evaluate persistent interpolation plans before moving ordinary
+  arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
 * Extend packet execution to texture sampling and structured loops before
