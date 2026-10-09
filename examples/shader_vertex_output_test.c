@@ -113,6 +113,7 @@ int main(int argc, char **argv)
     int failed = 1, arg;
     for (arg = 1; arg < argc; ++arg) {
         if (!strcmp(argv[arg], "--emit")) disable = "OSMESA_DISABLE_CONSTANT_VERTEX_EMIT";
+        else if (!strcmp(argv[arg], "--stores")) disable = "OSMESA_DISABLE_VERTEX_STORE_PLANS";
         else if (!strcmp(argv[arg], "--snapshot") && arg + 1 < argc && !trace) {
             trace = fopen(argv[++arg], "wb");
             if (!trace) goto cleanup;

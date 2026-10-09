@@ -465,6 +465,18 @@ foreach (variant portable sse2 native)
     COMMAND shader_vertex_output_test --emit)
   set_tests_properties(osmesa_shader_constant_emit_${variant} PROPERTIES
     ENVIRONMENT "${output_environment}")
+  add_test(NAME osmesa_shader_vertex_stores_arrays_${variant}
+    COMMAND shader_vertex_input_test --stores)
+  set_tests_properties(osmesa_shader_vertex_stores_arrays_${variant} PROPERTIES
+    ENVIRONMENT "${output_environment}")
+  add_test(NAME osmesa_shader_vertex_stores_partial_${variant}
+    COMMAND shader_vertex_input_test --stores --partial)
+  set_tests_properties(osmesa_shader_vertex_stores_partial_${variant} PROPERTIES
+    ENVIRONMENT "${output_environment}")
+  add_test(NAME osmesa_shader_vertex_stores_${variant}
+    COMMAND shader_vertex_output_test --stores)
+  set_tests_properties(osmesa_shader_vertex_stores_${variant} PROPERTIES
+    ENVIRONMENT "${output_environment}")
 endforeach ()
 
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)

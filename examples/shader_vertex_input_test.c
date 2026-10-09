@@ -3,6 +3,8 @@
  * Reuse a shared program while array formats, current values and uniform
  * input demand change. Check exact colors/depth and independent coverage.
  * With --outputs, compare constant-output storage instead of input plans.
+ * --stores checks packet output bindings, including partial vector outputs
+ * with --partial. Point size stays disabled, so coverage is independent.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -24,7 +26,7 @@ struct snapshot {
 };
 
 static GLuint
-make_program(void)
+make_program(GLboolean partial)
 {
     const char *sources[] = {
         "#version 110\nattribute vec4 a, b; uniform float choice, gain, fixedPosition;"
@@ -35,14 +37,17 @@ make_program(void)
         "if (choice<1.0) q=a; else if (choice<2.0) q=b;"
         "else if (choice<3.0) q=a*0.5+b*0.25;"
         "v=q*gain+gl_Color*0.125;"
-        "if (q.x==0.0 && 1.0/q.x<0.0) v.z=0.875; }",
+        "if (q.x==0.0 && 1.0/q.x<0.0) v.z=0.875;",
         "#version 110\nvarying vec4 v; void main() { gl_FragColor=v; }"
     };
     GLuint program = glCreateProgram(), i;
     GLint ok;
     for (i = 0; i < 2; ++i) {
         GLuint shader = glCreateShader(i ? GL_FRAGMENT_SHADER : GL_VERTEX_SHADER);
-        glShaderSource(shader, 1, sources + i, NULL);
+        const char *vertex[] = {sources[0], partial ?
+            "gl_PointSize=gl_Vertex.w*gain+1.0; gl_FogFragCoord=a.x*gain;"
+            "gl_TexCoord[7].x=a.x*gain; }" : "}"};
+        glShaderSource(shader, i ? 1 : 2, i ? sources + i : vertex, NULL);
         glCompileShader(shader);
         glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
         if (!ok) {
@@ -102,12 +107,17 @@ int main(int argc, char **argv)
     FILE *trace = NULL;
     unsigned config, batch, enabled, i, c, draws = 0;
     int failed = 1;
+    GLboolean partial = GL_FALSE;
     const char *disable = "OSMESA_DISABLE_VERTEX_INPUT_PLANS";
     for (i = 1; i < (unsigned) argc; ++i) {
         if (!strcmp(argv[i], "--outputs"))
             disable = "OSMESA_DISABLE_VERTEX_OUTPUT_PLANS";
         else if (!strcmp(argv[i], "--emit"))
             disable = "OSMESA_DISABLE_CONSTANT_VERTEX_EMIT";
+        else if (!strcmp(argv[i], "--stores"))
+            disable = "OSMESA_DISABLE_VERTEX_STORE_PLANS";
+        else if (!strcmp(argv[i], "--partial"))
+            partial = GL_TRUE;
         else if (!strcmp(argv[i], "--snapshot") && i + 1 < (unsigned) argc && !trace) {
             trace = fopen(argv[++i], "wb");
             if (!trace) goto cleanup;
@@ -131,7 +141,7 @@ int main(int argc, char **argv)
         glEnableClientState(GL_VERTEX_ARRAY);
         glClearColor(0, 0, 0, 0);
     }
-    program = make_program();
+    program = make_program(partial);
     if (!program) goto cleanup;
     for (config = 0; config < 16; ++config) {
         const unsigned mode = config % 4;

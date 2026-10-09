@@ -200,6 +200,10 @@ Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
 Other SSE2 packets transpose grouped live inputs and complete output
 vectors; short vertex attributes retain their OpenGL component defaults.
+Complete varying vertex outputs bind scratch addresses and destinations
+once per batch. OSMESA_DISABLE_VERTEX_STORE_PLANS=1 restores per-packet
+resolution. Partial outputs keep the general stores, preserving unwritten
+components; scalar tails and copy-only programs retain their existing paths.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance, live value counts
 and the number of surviving texture samples.
 The backend is opt-in while its execution and compilation costs are being
@@ -3375,6 +3379,76 @@ three-repeat same-binary pilot likewise reduces dense C/native/classic
 instructions by 8.5%/11.0%/12.4%, with all 48 hashes and eight image pairs
 matching. Packing constants benefits both pipelines; closing the remaining
 GLSL gap still requires reducing shader-specific setup and data movement.
+
+Vertex packet output bindings
+
+The kernel vertex adapter now binds complete varying outputs once per
+batch. Each binding holds its four scratch addresses, destination and
+stride, removing repeated output-index resolution and component checks
+from the four-vertex loop. SIMD stores keep the same transpose, and C
+stores keep the same lane/component order. Bindings live on the stack and
+retain no context or array pointers across calls. Constant output storage,
+copy-only programs and scalar tails retain their existing paths. If any
+varying output has unwritten components, the batch keeps the general
+stores. OSMESA_DISABLE_VERTEX_STORE_PLANS=1 disables the new bindings.
+
+Separate profiles after constant packing put vertex kernel batching at
+6.4% of dense unlit samples and 9.3% of dense normal samples. The unlit
+adapter repeatedly resolves output indices, scratch addresses and complete
+component masks inside that loop. These bindings remove that repeated
+work without changing shader arithmetic or the native code generator.
+
+The public vertex fixtures add --stores comparisons across portable C,
+SSE2 and native executors. A --partial variant includes a texture output
+with only X written, alongside replicated scalar point-size/fog outputs.
+It checks the general-store fallback while leaving point size disabled
+for independent coverage checks. Debugger probes confirm both bound vector
+stores and the partial-output fallback with the option enabled. The latter
+is necessary because this frontend expands scalar output assignments into
+four copies, so a scalar declaration alone does not exercise partial stores.
+
+All 154 JIT and 114 non-JIT tests pass. Twenty-eight targeted ASan/UBSan
+checks pass; after refining the partial fixture, all 15 affected JIT and
+sanitizer checks and ten non-JIT checks pass again. Forty-two parent/current
+trace pairs match across five executors, including disabled input plans,
+disabled constant-output plans and scalar-only vertices. Full and partial
+point fixtures pass Valgrind without errors or leaks. Clang compiles the
+changed production C unit and both fixtures; exports remain unchanged at
+1,007. Obol passes 474 rendering tests with six skips under reference,
+decoded and native requests, and all 80 consumer images match ebdf0a3.
+
+Six alternating repetitions compare ebdf0a3 with output bindings on CPU 2
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. Every build, validation and debugger process finishes before timing.
+All 144 hashes and twelve saved image pairs match. Warm-frame milliseconds,
+as medians of run medians (small/dense means 2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.23 /  2.19         39.67 / 39.68
+GLSL unlit / default decoded VM        5.38 /  5.48         73.95 / 73.45
+GLSL unlit / portable C kernel         2.26 /  2.29         57.44 / 56.11
+GLSL unlit / native kernel             2.34 /  2.22         45.23 / 45.36
+GLSL normal / portable C kernel       17.31 / 17.44        133.38 /128.63
+GLSL normal / native kernel            5.96 /  5.87         70.11 / 68.59
+
+Dense portable C improves 2.3% for unlit and 3.6% for normal, with
+2.6%/4.8% fewer process instructions and 2.0%/3.5% fewer cycles. Dense native
+normal improves 2.2%, with 3.1% fewer instructions and 2.3% fewer cycles;
+its six current run medians are below all six parent medians. Dense native
+unlit executes 1.1% fewer instructions and 1.0% fewer cycles, but its wall
+median rises 0.3%, so this run establishes no unlit native wall-time gain.
+Classic and decoded controls retain instruction counts within 0.01%.
+
+Small-scene instruction reductions stay below 0.06%, with mixed wall times
+and overlapping ranges. Native unlit is about 2%/14% behind classic within
+this run, but the small-scene variation does not establish a narrower gap.
+Its cold frames take 26.10/71.62 ms versus classic's 7.03/46.66 ms. A
+three-repeat same-binary pilot likewise reduces dense unlit/normal
+instructions by 2.7%/5.0% in C and 1.3%/3.3% natively, with all 48 hashes
+and eight image pairs matching; native shaded wall times are mixed across
+the pilot and final run. Further gains still need less packet I/O and
+invocation setup, beyond resolving these output bindings once.
 
 The next stages should address the costs the measurements leave exposed:
 

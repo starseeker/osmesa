@@ -533,6 +533,7 @@ struct gl_program_fast {
     GLboolean batchSupported;
     GLboolean kernelVertexInputs;
     GLboolean kernelVertexOutputs;
+    GLboolean kernelVertexStores;
     GLboolean fragmentSimdSupported;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
@@ -1055,6 +1056,9 @@ compile_kernel:
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_VERTEX_OUTPUT_PLANS");
                 fast->kernelVertexOutputs =
+                    !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_VERTEX_STORE_PLANS");
+                fast->kernelVertexStores =
                     !(disable && disable[0] && disable[0] != '0');
             } else {
                 disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
@@ -2132,6 +2136,55 @@ fast_load_vertex_inputs(const struct gl_program_fast *program,
     }
 }
 
+/* Resolve complete varying outputs once per batch. Their scratch addresses
+ * stay fixed while the kernel replaces values; no program or context keeps
+ * pointers into these caller-owned result arrays. Partial outputs retain
+ * the general stores so unwritten components remain untouched. */
+struct fast_vertex_output {
+    const GLfloat *value[4];
+    GLubyte *data;
+    GLuint stride;
+};
+
+static void
+fast_store_vertex_outputs(const struct fast_vertex_output *plan, GLuint count,
+                          GLuint base, GLboolean simd)
+{
+    GLuint i, lane;
+#if MESA_FAST_PROGRAM_SIMD
+    if (simd) {
+        for (i = 0; i < count; ++i) {
+            const struct fast_vertex_output *out = plan + i;
+            const size_t stride = out->stride;
+            GLubyte *dest = out->data + (size_t) base * stride;
+            __m128 x = _mm_loadu_ps(out->value[0]);
+            __m128 y = _mm_loadu_ps(out->value[1]);
+            __m128 z = _mm_loadu_ps(out->value[2]);
+            __m128 w = _mm_loadu_ps(out->value[3]);
+            _MM_TRANSPOSE4_PS(x, y, z, w);
+            _mm_storeu_ps((GLfloat *) dest, x);
+            _mm_storeu_ps((GLfloat *) (dest + stride), y);
+            _mm_storeu_ps((GLfloat *) (dest + 2 * stride), z);
+            _mm_storeu_ps((GLfloat *) (dest + 3 * stride), w);
+        }
+        return;
+    }
+#else
+    (void) simd;
+#endif
+    for (i = 0; i < count; ++i) {
+        const struct fast_vertex_output *out = plan + i;
+        for (lane = 0; lane < 4; ++lane) {
+            GLfloat *dest = (GLfloat *) (out->data +
+                (size_t) (base + lane) * out->stride);
+            dest[0] = out->value[0][lane];
+            dest[1] = out->value[1][lane];
+            dest[2] = out->value[2][lane];
+            dest[3] = out->value[3][lane];
+        }
+    }
+}
+
 static GLuint
 fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
                   GLuint numInputs, const GLuint *inputAttributes,
@@ -2145,7 +2198,9 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
     GLuint binding[VERT_ATTRIB_MAX], base, i, lane, step;
     GLuint varyingOutputs[MESA_KERNEL_OUTPUTS], numVaryingOutputs = 0;
     struct fast_vertex_input inputPlan[VERT_ATTRIB_MAX];
+    struct fast_vertex_output outputPlan[MESA_KERNEL_OUTPUTS];
     GLuint plannedInputs = MESA_KERNEL_NONE;
+    GLboolean plannedOutputs = program->kernelVertexStores;
     const GLuint batchCount = count - count % 4;
     if (!program->batchSupported || !count || numOutputs > MESA_KERNEL_OUTPUTS ||
         (numInputs && (!inputAttributes || !inputSizes ||
@@ -2173,6 +2228,19 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
     if (batchCount && program->kernelVertexInputs)
         plannedInputs = fast_prepare_vertex_inputs(program, binding, inputSizes,
                                                    inputStrides, inputData, inputPlan);
+    if (batchCount && plannedOutputs)
+        for (step = 0; step < numVaryingOutputs; ++step) {
+            struct fast_vertex_output *out = outputPlan + step;
+            const GLuint output = varyingOutputs[step];
+            const GLuint *values = k->output[outputAttributes[output]];
+            out->data = outputData[output];
+            out->stride = outputStrides[output];
+            for (i = 0; i < 4; ++i) {
+                if (values[i] == MESA_KERNEL_NONE) { plannedOutputs = GL_FALSE; break; }
+                out->value[i] = program->kernelValues[values[i]];
+            }
+            if (!plannedOutputs) break;
+        }
     for (base = 0; base < batchCount; base += 4) {
         /* The final element need not have trailing stride padding. Do not
          * form a cursor past its containing array after the last packet. */
@@ -2201,7 +2269,9 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
             }
         }
         _mesa_kernel_execute(k, program->kernelValues);
-        for (step = 0; step < numVaryingOutputs; ++step) {
+        if (plannedOutputs)
+            fast_store_vertex_outputs(outputPlan, numVaryingOutputs, base, k->simd);
+        else for (step = 0; step < numVaryingOutputs; ++step) {
             i = varyingOutputs[step];
             fast_kernel_store_packet(program, k->output[outputAttributes[i]],
                 outputData[i] + base * outputStrides[i], outputStrides[i]);
