@@ -114,6 +114,18 @@ draw_and_check(const GLfloat *tint, const GLfloat *ambient, int alternate,
     return 1;
 }
 
+static int
+check_arb_source(GLenum target, const char *expected)
+{
+    char source[256];
+    GLint length;
+    glGetProgramivARB(target, GL_PROGRAM_LENGTH_ARB, &length);
+    if (length < 0 || length >= (GLint) sizeof(source) ||
+        length != (GLint) strlen(expected)) return 0;
+    glGetProgramStringARB(target, GL_PROGRAM_STRING_ARB, source);
+    return glGetError() == GL_NO_ERROR && !memcmp(source, expected, length);
+}
+
 int
 main(void)
 {
@@ -293,29 +305,48 @@ main(void)
         }
     }
     {
-        const char *source[2] = {
-            "!!ARBfp1.0\nMOV result.color, program.env[0];\nEND\n",
-            "!!ARBfp1.0\nMOV result.color, program.local[0];\nEND\n"
+        const GLenum targets[2] = {GL_FRAGMENT_PROGRAM_ARB, GL_VERTEX_PROGRAM_ARB};
+        const char *source[2][2] = {
+            {"!!ARBfp1.0\nMOV result.color, program.env[0];\nEND\n",
+             "!!ARBfp1.0\nMOV result.color, program.local[0];\nEND\n"},
+            {"!!ARBvp1.0\nMOV result.position, vertex.position;\nEND\n",
+             "!!ARBvp1.0\nTEMP p;\nMOV p, vertex.position;\nMOV result.position, p;\nEND\n"}
+        };
+        const char *invalid[2] = {
+            "!!ARBfp1.0\ninvalid;\nEND\n", "!!ARBvp1.0\ninvalid;\nEND\n"
         };
         const GLfloat colors[2][4] = {{.2f, .4f, .6f, 1}, {.7f, .3f, .1f, 1}};
         const GLfloat white[4] = {1, 1, 1, 1};
-        GLuint arb;
-        int ok = 1;
+        GLuint arb[2];
+        int ok = 1, stage;
         glUseProgram(0);
-        glGenProgramsARB(1, &arb);
-        glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, arb);
-        glEnable(GL_FRAGMENT_PROGRAM_ARB);
+        glGenProgramsARB(2, arb);
+        for (stage = 0; stage < 2; ++stage) {
+            glBindProgramARB(targets[stage], arb[stage]);
+            glEnable(targets[stage]);
+        }
         glProgramEnvParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 0, colors[0]);
         glProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 0, colors[1]);
         for (pass = 0; pass < 8 && ok; ++pass) {
             int version = pass % 2;
-            glProgramStringARB(GL_FRAGMENT_PROGRAM_ARB,
-                GL_PROGRAM_FORMAT_ASCII_ARB, (GLsizei) strlen(source[version]),
-                source[version]);
-            ok = draw_and_check(colors[version], white, 0, 0);
+            for (stage = 0; stage < 2 && ok; ++stage) {
+                GLint error;
+                const char *text = source[stage][version];
+                glProgramStringARB(targets[stage], GL_PROGRAM_FORMAT_ASCII_ARB,
+                                   (GLsizei) strlen(text), text);
+                ok = check_arb_source(targets[stage], text);
+                /* Replacing a bound program retires its previous source.
+                 * A syntax failure preserves both that source and rendering. */
+                glProgramStringARB(targets[stage], GL_PROGRAM_FORMAT_ASCII_ARB,
+                                   (GLsizei) strlen(invalid[stage]), invalid[stage]);
+                ok &= glGetError() == GL_INVALID_OPERATION;
+                glGetIntegerv(GL_PROGRAM_ERROR_POSITION_ARB, &error);
+                ok &= error >= 0 && check_arb_source(targets[stage], text);
+            }
+            ok = ok && draw_and_check(colors[version], white, 0, 0);
         }
-        glDisable(GL_FRAGMENT_PROGRAM_ARB);
-        glDeleteProgramsARB(1, &arb);
+        for (stage = 0; stage < 2; ++stage) glDisable(targets[stage]);
+        glDeleteProgramsARB(2, arb);
         if (!ok) goto cleanup;
     }
     failed = 0;

@@ -4007,6 +4007,21 @@ it does not promise a win for every tiny, one-use program. Cheaper copy
 compilation and earlier rejection remain opportunities, and explicit zero
 retains the previous startup/execution tradeoff.
 
+ARB program source ownership
+
+The source-string leak found while validating automatic selection is now
+fixed in both ARB vertex and fragment program replacement. A successful
+parse owns a fresh source copy; the previous string is released before
+that copy is installed. Failed parsing keeps the old source and executable.
+
+The lifecycle fixture now replaces both bound stages eight times, queries
+each installed source, then submits an invalid replacement and checks
+that the source and rendered result survive. With the expanded fixture,
+Valgrind reports the two source-string leak sites in 3f3b510 and no errors
+or leaks after the fix. Seventeen JIT and fifteen non-JIT GLSL/lifecycle
+checks pass, along with five ASan/UBSan lifecycle variants. Clang compiles
+both changed files and the 1,007 exported symbols remain unchanged.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

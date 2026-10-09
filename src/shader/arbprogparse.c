@@ -3843,8 +3843,10 @@ _mesa_parse_arb_fragment_program(GLcontext* ctx, GLenum target,
     }
 
     /* Copy the relevant contents of the arb_program struct into the
-     * fragment_program struct.
+     * fragment_program struct. Parsing has succeeded and owns a new copy
+     * of the source, so release the old string only at this point.
      */
+    free(program->Base.String);
     program->Base.String          = ap.Base.String;
     program->Base.NumInstructions = ap.Base.NumInstructions;
     program->Base.NumTemporaries  = ap.Base.NumTemporaries;
@@ -3905,8 +3907,10 @@ _mesa_parse_arb_vertex_program(GLcontext *ctx, GLenum target,
     }
 
     /* Copy the relevant contents of the arb_program struct into the
-     * vertex_program struct.
+     * vertex_program struct. Failed replacements must retain the old
+     * source along with its executable; successful ones retire it here.
      */
+    free(program->Base.String);
     program->Base.String          = ap.Base.String;
     program->Base.NumInstructions = ap.Base.NumInstructions;
     program->Base.NumTemporaries  = ap.Base.NumTemporaries;
