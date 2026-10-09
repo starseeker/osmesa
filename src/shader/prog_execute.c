@@ -1133,6 +1133,9 @@ fast_span_four(GLfloat *current, GLfloat step, GLuint lanes, GLfloat value[4])
     for (; lane < 4; ++lane) value[lane] = value[lanes - 1];
 }
 
+static INLINE void
+fast_kernel_execute_fragment(const struct gl_program_fast *program, GLuint mask);
+
 GLboolean
 _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
     const struct gl_fragment_span_inputs *span, const GLubyte *mask,
@@ -1144,7 +1147,7 @@ _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
     GLuint inputCount = 0, group, c, base, lane;
     GLfloat q, dq, reciprocal[4] = {0.0f};
     GLboolean fixedQ, firstPacket = GL_TRUE;
-    if (!k || k->quad || k->texture_count || k->output_count != 1 ||
+    if (!k || !program->kernelFragmentBatch || k->quad || k->output_count != 1 ||
         k->output_attributes[0] != FRAG_RESULT_COLR ||
         (k->inputs & ~span->available))
         return GL_FALSE;
@@ -1273,7 +1276,9 @@ _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
             inputCount = varying;
             firstPacket = GL_FALSE;
         }
-        _mesa_kernel_execute(k, program->kernelValues);
+        /* Texture stages share the same interpolated leaves. Pass actual
+         * coverage so rejected fragments and padded tails never sample. */
+        fast_kernel_execute_fragment(program, bits);
         if (bits == 15) {
             fast_kernel_store_packet(program, k->output[FRAG_RESULT_COLR],
                 (GLubyte *) (colors + base), sizeof(colors[0]));

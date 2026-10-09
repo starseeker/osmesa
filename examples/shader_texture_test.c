@@ -15,7 +15,7 @@
 #define WIDTH 67
 #define HEIGHT 43
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 27
+#define CASES 29
 #define DRAWS 5
 
 static const GLenum targets[] = {
@@ -107,7 +107,16 @@ program(int test)
         "float b = mod(floor(gl_FragCoord.x),2.0)*4.0-1.25;"
         "vec4 c = texture3D(tex0, v.xyz, b);",
         "float b = mod(floor(gl_FragCoord.x),2.0)*4.0-1.25;"
-        "vec4 c = textureCube(tex0, vec3(v.xy-0.7, v.z-0.2), b);"
+        "vec4 c = textureCube(tex0, vec3(v.xy-0.7, v.z-0.2), b);",
+        /* Generic inputs also permit direct span interpolation. Exercise
+         * nonmonotonic bias and branch masks without gl_FragCoord. */
+        "float x = floor(v.x*31.0); float b = mod(x,2.0)*4.0-1.25;"
+        "vec4 c = vec4(0.2); if (mod(x,3.0) != 1.0)"
+        "c = texture2D(tex0, v.xy, b);",
+        /* Share each numerator between an input and an analytic derivative
+         * before sampling, then use the input again after the callback. */
+        "vec2 p = v.xy + vec2(dFdx(v.x),dFdy(v.y));"
+        "vec4 c = texture2D(tex0, p)*0.75 + vec4(v.xy, v.yx)*0.05;"
     };
     char fragment[2000];
     GLuint vs, fs, p;
@@ -372,8 +381,9 @@ int main(int argc, char **argv)
     void *framebuffer = malloc(PIXELS*4*sizeof(GLfloat));
     int floating, enabled, test, draw, failures = 0;
     int scalar = argc == 2 && !strcmp(argv[1], "--scalar");
-    if (argc != 1 && !scalar) {
-        fprintf(stderr, "usage: %s [--scalar]\n", argv[0]);
+    int direct = argc == 2 && !strcmp(argv[1], "--direct");
+    if (argc != 1 && !scalar && !direct) {
+        fprintf(stderr, "usage: %s [--scalar|--direct]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -390,9 +400,11 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            _putenv_s("OSMESA_SHADER_KERNEL", enabled ? "1" : "0");
+            _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
+            if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
 #else
-            setenv("OSMESA_SHADER_KERNEL", enabled ? "1" : "0", 1);
+            setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
+            if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer,

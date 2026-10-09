@@ -34,7 +34,8 @@ make_program(int alternate)
 {
     const char *vertex =
         "#version 110\n"
-        "void main() { gl_Position = gl_Vertex; gl_FrontColor = gl_Color; }\n";
+        "varying vec4 v; void main() { gl_Position = gl_Vertex;"
+        "gl_FrontColor = gl_Color; v = gl_Color; }\n";
     const char *fragment[3] = {
         "#version 110\n"
         "uniform vec4 tint;\n"
@@ -42,8 +43,8 @@ make_program(int alternate)
         "#version 110\n"
         "uniform vec4 tint;\n"
         "void main() { gl_FragColor = gl_Color * tint.bgra * gl_LightModel.ambient; }\n",
-        "#version 110\nuniform vec4 tint; uniform sampler2D tex;\n"
-        "void main() { vec4 c = texture2D(tex, gl_Color.xy*0.25+0.1);"
+        "#version 110\nuniform vec4 tint; uniform sampler2D tex; varying vec4 v;\n"
+        "void main() { vec4 c = texture2D(tex, v.xy*0.25+0.1);"
         "gl_FragColor = c*tint*gl_LightModel.ambient; }\n"
     };
     GLuint vs = compile(GL_VERTEX_SHADER, vertex);
@@ -179,7 +180,8 @@ main(void)
     }
     /* One cached textured kernel serves both contexts, but their texture
      * bindings and ambient state differ. Relinking releases the cache's
-     * reference while both adapters can still retain compiled code. */
+     * reference while both adapters can still retain compiled code. Generic
+     * coordinates let long spans use the direct interpolation adapter too. */
     programs[2] = make_program(2);
     if (!programs[2]) goto cleanup;
     {

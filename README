@@ -119,7 +119,10 @@ reciprocals and derivative inputs. Exactly invariant components remain in
 scratch after their first evaluation. Set OSMESA_DISABLE_DIRECT_SPANS=1
 for comparisons; the fragment counters include direct_spans and
 direct_fragments. Built-in color/fog/window inputs and computed
-derivatives and texture-sampling kernels keep their existing adapters.
+derivatives keep their existing adapters. Eligible texture shaders use
+the same direct interpolation path, passing actual coverage to sampler
+stages and initializing their callbacks and derivative planes once per
+span. OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1 also disables direct packets.
 Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
 Other SSE2 packets transpose grouped live inputs and complete output
@@ -445,7 +448,7 @@ That small wire workload showed no material end-to-end speedup. The PoP
 vertex result above is a focused shader benchmark, not an application
 throughput claim.
 
-Texture packet validation compares twenty-seven shader cases across byte
+Texture packet validation compares twenty-nine shader cases across byte
 and float framebuffers, including 1D/2D/3D, cube-map and shadow textures,
 dependent samples, branch masks, sampler changes, subimage updates,
 projection, alternating mipmap bias, depth, alpha, blending and stencil
@@ -453,7 +456,7 @@ state. Five draw configurations include different minification and
 magnification filters under full packets, spatial quads and branch masks.
 Points and lines exercise scalar adapters; finite differences independently
 check derivatives of sampled colors. Discard and loops retain the old VM.
-All 32 JIT-build and 24 non-JIT CTests pass. Obol passes 474 tests with six
+All 35 JIT-build and 26 non-JIT CTests pass. Obol passes 474 tests with six
 skips on the existing, SSA and native-requested backends; its four CAD/SG RGB
 outputs remain byte-identical across them.
 
@@ -561,6 +564,55 @@ All 32 JIT and 24 non-JIT CTests pass, together with nine focused ASan/UBSan
 compiler, texture and lifecycle tests. Obol passes 474 tests with six
 existing skips per backend. Its four CAD/SG perspective/orthographic
 images are byte-identical across the existing VM, SSE2 and native modes.
+
+Direct interpolation for texture kernels, 2026-10-09
+
+Eligible color-only texture shaders now interpolate live components
+straight into kernel scratch. Sampler stages consume those values using
+the existing packet scheduler, with coverage excluding rejected fragments
+and padded tail lanes. The span adapter initializes current sampler
+callbacks and legacy derivative planes once per span. Sampling still runs
+for each packet, including constant-coordinate shaders; no texture value
+is promoted into the uniform or span-invariant arithmetic prelude.
+
+The texture fixture now has twenty-nine cases. Its --direct mode compares
+direct interpolation with the same kernel using ordinary attribute
+arrays, while the default mode compares against the older interpreter.
+New cases exercise alternating bias under branch masks and coordinates
+that share inputs with analytic derivatives. The shared-context texture
+test also uses generic coordinates to cover direct spans during sampler
+changes and relinking.
+
+Three alternating repetitions use the previous texture benchmark commands
+with OSMESA_DISABLE_DIRECT_SPANS=1 selecting the ordinary adapter. With
+two large triangles, one lookup drops from 6.289 to 5.567 billion retired
+process instructions (11.5%). The arithmetic workload drops from 13.192
+to 12.507 billion in SSE2 (5.2%), and from 10.912 to 10.221 billion in
+native code (6.3%). All framebuffer hashes match within each workload.
+Native-requested elapsed medians in ns/pixel are:
+
+Workload / grid                     Ordinary arrays   Direct interpolation
+--------------------------------   ---------------   --------------------
+One linear lookup / 1                         82.32                  68.96
+Two lookups plus arithmetic / 1               145.54                 143.86
+Classic texture replace / 1                    22.71                  21.70
+One linear lookup / 32                        97.00                  94.30
+Two lookups plus arithmetic / 32              169.16                 170.41
+Classic texture replace / 32                   26.28                  29.62
+
+The smaller-triangle comparison adds --grid 32 --frames 6 --warmup 2.
+Native instruction counts fall by 7.8% for one lookup and 5.1% for texture
+arithmetic on that grid. Timing remains variable, including a reversed
+arithmetic median. These results establish less executed work, with a
+clear remaining gap to the simpler classic control. A cycle profile of
+the direct one-lookup workload attributes over half its samples to
+bilinear filtering and texel fetches, pointing to sampler internals as
+the next texture bottleneck.
+
+All 35 JIT and 26 non-JIT CTests pass, along with fifteen focused
+ASan/UBSan compiler, interpolation, texture and lifecycle tests. Obol
+passes 474 tests with six existing skips on each backend. The four
+CAD/SG perspective/orthographic RGB outputs remain byte-identical.
 
 The next stages should address the costs the measurements leave exposed:
 

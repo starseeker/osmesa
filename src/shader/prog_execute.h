@@ -136,6 +136,9 @@ struct gl_fragment_span_inputs {
     GLfloat facing;
 };
 
+/* Execute color-only kernels directly from planes, including texture stages.
+ * The caller initializes the associated machine's sampler callbacks and
+ * derivative planes for this span. Rejection leaves colors untouched. */
 extern GLboolean
 _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
     const struct gl_fragment_span_inputs *span, const GLubyte *mask,

@@ -564,6 +564,11 @@ _swrast_shade_kernel_span(GLcontext *ctx, SWspan *span)
                 planes.available |= 1u << i;
         if (span->interpMask & SPAN_TEXTURE)
             planes.available |= ctx->Texture._EnabledCoordUnits << FRAG_ATTRIB_TEX0;
+        /* Direct texture stages need current sampler callbacks and the
+         * original derivative planes, but no interpolated attribute arrays.
+         * Initialize once per span instead of once per gathered packet. */
+        init_machine(ctx, &swrast->FragProgMachine,
+                     ctx->FragmentProgram._Current, span, 0);
         if (!_mesa_execute_interpolated_fragment_span(program, &planes,
                 span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]))
             return GL_FALSE;

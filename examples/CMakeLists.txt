@@ -117,9 +117,16 @@ set_tests_properties(osmesa_shader_texture_portable PROPERTIES
 add_test(NAME osmesa_shader_texture_unbatched COMMAND shader_texture_test)
 set_tests_properties(osmesa_shader_texture_unbatched PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_TEXTURE_BATCH=1")
+add_test(NAME osmesa_shader_texture_direct COMMAND shader_texture_test --direct)
+add_test(NAME osmesa_shader_texture_direct_portable COMMAND shader_texture_test --direct)
+set_tests_properties(osmesa_shader_texture_direct_portable PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_KERNEL_SIMD=1")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_texture_native COMMAND shader_texture_test)
   set_tests_properties(osmesa_shader_texture_native PROPERTIES
+    ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_shader_texture_direct_native COMMAND shader_texture_test --direct)
+  set_tests_properties(osmesa_shader_texture_direct_native PROPERTIES
     ENVIRONMENT "OSMESA_KERNEL_JIT=1")
 endif ()
 
