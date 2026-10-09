@@ -35,13 +35,16 @@ make_program(int alternate)
     const char *vertex =
         "#version 110\n"
         "void main() { gl_Position = gl_Vertex; gl_FrontColor = gl_Color; }\n";
-    const char *fragment[2] = {
+    const char *fragment[3] = {
         "#version 110\n"
         "uniform vec4 tint;\n"
         "void main() { gl_FragColor = gl_Color * tint * gl_LightModel.ambient; }\n",
         "#version 110\n"
         "uniform vec4 tint;\n"
-        "void main() { gl_FragColor = gl_Color * tint.bgra * gl_LightModel.ambient; }\n"
+        "void main() { gl_FragColor = gl_Color * tint.bgra * gl_LightModel.ambient; }\n",
+        "#version 110\nuniform vec4 tint; uniform sampler2D tex;\n"
+        "void main() { vec4 c = texture2D(tex, gl_Color.xy*0.25+0.1);"
+        "gl_FragColor = c*tint*gl_LightModel.ambient; }\n"
     };
     GLuint vs = compile(GL_VERTEX_SHADER, vertex);
     GLuint fs = compile(GL_FRAGMENT_SHADER, fragment[alternate]);
@@ -102,7 +105,7 @@ main(void)
 {
     OSMesaContext contexts[2] = {NULL, NULL};
     GLubyte buffers[2][WIDTH * HEIGHT * 4];
-    GLuint programs[2] = {0, 0};
+    GLuint programs[3] = {0, 0, 0}, textures[2] = {0, 0};
     const GLfloat ambient[2][4] = {{1, .5f, .25f, 1}, {.25f, 1, .5f, 1}};
     GLfloat tint[4] = {.8f, .4f, .2f, 1};
     int ctx, pass, failed = 1;
@@ -157,17 +160,69 @@ main(void)
      * the old instruction or program addresses. */
     for (pass = 0; pass < 4; ++pass) {
         GLint linked;
+        const GLfloat zero[4] = {0, 0, 0, 0};
         glLinkProgram(programs[1]);
         glGetProgramiv(programs[1], GL_LINK_STATUS, &linked);
         if (!linked) goto cleanup;
+        /* A successful relink of the current program takes effect on
+         * the next draw, without MakeCurrent or another UseProgram. */
+        if (!draw_and_check(zero, ambient[0], 1, 0)) goto cleanup;
         for (ctx = 1; ctx >= 0; --ctx) {
             if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
                                    GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
-            glUseProgram(0);
+            if (pass & 1) glUseProgram(0);
             glUseProgram(programs[1]);
             if (ctx == 1)
                 glUniform4fv(glGetUniformLocation(programs[1], "tint"), 1, tint);
             if (!draw_and_check(tint, ambient[ctx], 1, 0)) goto cleanup;
+        }
+    }
+    /* One cached textured kernel serves both contexts, but their texture
+     * bindings and ambient state differ. Relinking releases the cache's
+     * reference while both adapters can still retain compiled code. */
+    programs[2] = make_program(2);
+    if (!programs[2]) goto cleanup;
+    {
+        const GLubyte texels[2][4] = {{128,64,192,255}, {32,192,96,255}};
+        int unit;
+        glGenTextures(2, textures);
+        for (unit = 0; unit < 2; ++unit) {
+            glBindTexture(GL_TEXTURE_2D, textures[unit]);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0,
+                         GL_RGBA, GL_UNSIGNED_BYTE, texels[unit]);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        }
+        for (ctx = 1; ctx >= 0; --ctx) {
+            if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
+                                   GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
+            for (unit = 0; unit < 2; ++unit) {
+                glActiveTexture(GL_TEXTURE0 + unit);
+                glBindTexture(GL_TEXTURE_2D, textures[ctx ^ unit]);
+            }
+            glActiveTexture(GL_TEXTURE0);
+        }
+        for (pass = 0; pass < 6; ++pass) {
+            if (pass == 3) {
+                GLint linked;
+                glLinkProgram(programs[2]);
+                glGetProgramiv(programs[2], GL_LINK_STATUS, &linked);
+                if (!linked) goto cleanup;
+            }
+            for (ctx = 1; ctx >= 0; --ctx) {
+                GLfloat expected[4];
+                int c;
+                if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
+                                       GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
+                if (pass == 3) glUseProgram(0);
+                glUseProgram(programs[2]);
+                if (ctx == 1) {
+                    glUniform1i(glGetUniformLocation(programs[2], "tex"), pass & 1);
+                    glUniform4fv(glGetUniformLocation(programs[2], "tint"), 1, tint);
+                }
+                for (c = 0; c < 4; ++c)
+                    expected[c] = tint[c]*(texels[ctx ^ (pass & 1)][c]/255.0f);
+                if (!draw_and_check(expected, ambient[ctx], 0, 0)) goto cleanup;
+            }
         }
     }
     {
@@ -202,10 +257,12 @@ cleanup:
         glUseProgram(0);
         glDeleteProgram(programs[0]);
         glDeleteProgram(programs[1]);
+        glDeleteProgram(programs[2]);
+        glDeleteTextures(2, textures);
     }
     OSMesaMakeCurrent(NULL, NULL, 0, 0, 0);
     if (contexts[1]) OSMesaDestroyContext(contexts[1]);
     if (contexts[0]) OSMesaDestroyContext(contexts[0]);
-    if (!failed) puts("Shared shader uniforms, state, programs and pixel draws passed");
+    if (!failed) puts("Shared shader uniforms, textures, state, programs and pixel draws passed");
     return failed;
 }

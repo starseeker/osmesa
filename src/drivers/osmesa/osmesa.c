@@ -1664,7 +1664,11 @@ osmesa_make_current_buffers(OSMesaContext osmesa,
 
     read_framebuffer = separate ? osmesa->read_buffer : osmesa->gl_buffer;
 
-    osmesa_update_state(&osmesa->mesa, 0);
+    /* A sharing context may have relinked the bound shader since this
+     * context last ran. Its derived stage pointers can then be stale.
+     * Let core state validation refresh them before driver invalidation
+     * inspects program inputs; MakeCurrent already dirties buffer state. */
+    osmesa->mesa.NewState |= _NEW_PROGRAM;
 
     /* Call this periodically to detect when the user has begun using
      * GL rendering from multiple threads.

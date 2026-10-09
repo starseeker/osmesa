@@ -1181,6 +1181,9 @@ _mesa_link_program(GLcontext *ctx, GLuint program)
 	return;
     }
 
+    /* Complete queued draws before the linker releases their executable,
+     * then refresh derived stage pointers before the next driver update. */
+    FLUSH_VERTICES(ctx, _NEW_PROGRAM);
     _slang_link(ctx, program, shProg);
 }
 
