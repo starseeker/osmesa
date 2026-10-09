@@ -383,8 +383,9 @@ int main(int argc, char **argv)
     int scalar = argc == 2 && !strcmp(argv[1], "--scalar");
     int direct = argc == 2 && !strcmp(argv[1], "--direct");
     int sampler = argc == 2 && !strcmp(argv[1], "--sampler");
-    if (argc != 1 && !scalar && !direct && !sampler) {
-        fprintf(stderr, "usage: %s [--scalar|--direct|--sampler]\n", argv[0]);
+    int filter = argc == 2 && !strcmp(argv[1], "--filter");
+    if (argc != 1 && !scalar && !direct && !sampler && !filter) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--sampler|--filter]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -401,13 +402,15 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            if (!sampler) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
+            if (!sampler && !filter) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
             if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
             if (sampler) _putenv_s("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1");
+            if (filter) _putenv_s("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1");
 #else
-            if (!sampler) setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
+            if (!sampler && !filter) setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
             if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
             if (sampler) setenv("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1", 1);
+            if (filter) setenv("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer,

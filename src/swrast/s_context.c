@@ -786,6 +786,7 @@ _swrast_CreateContext(GLcontext *ctx)
 	const char *setup = getenv("OSMESA_DISABLE_SHADER_SETUP");
 	const char *textureBatch = getenv("OSMESA_DISABLE_TEXTURE_BATCH");
 	const char *directTexels = getenv("OSMESA_DISABLE_DIRECT_TEXELS");
+	const char *textureSimd = getenv("OSMESA_DISABLE_TEXTURE_SIMD");
 	swrast->FragProgStatsEnabled =
 	    stats && stats[0] != '\0' && stats[0] != '0';
 	swrast->FragProgTilesDisabled =
@@ -800,6 +801,8 @@ _swrast_CreateContext(GLcontext *ctx)
 	    textureBatch && textureBatch[0] != '\0' && textureBatch[0] != '0';
 	swrast->TextureDirectDisabled =
 	    directTexels && directTexels[0] != '\0' && directTexels[0] != '0';
+	swrast->TextureSimdDisabled =
+	    textureSimd && textureSimd[0] != '\0' && textureSimd[0] != '0';
     }
 
     /* Optimized Accum buffer */

@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * Compare raw RGBA reads with the callback sampler, including layouts that
- * public texture uploads normally hide (row padding and fetch overrides).
+ * Compare raw RGBA reads and SIMD filtering with the scalar callback sampler,
+ * including layouts that public uploads hide (padding and fetch overrides).
  * Compile the real sampler privately; no internal library symbols escape.
  */
 #include "glheader.h"
@@ -79,24 +79,31 @@ compare(GLcontext *ctx, struct gl_texture_object *obj, texture_sample_func sampl
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     GLchan reference[SAMPLES+2][4], actual[SAMPLES+2][4];
     unsigned long long expectedFetches;
+    unsigned mode;
     memset(reference, 0x5a, sizeof(reference));
     memset(actual, 0x5a, sizeof(actual));
     swrast->TextureDirectDisabled = GL_TRUE;
+    swrast->TextureSimdDisabled = GL_TRUE;
     fetches = 0;
     sample(ctx, obj, count, coords, lod, reference + 1);
     expectedFetches = fetches;
     if (count == SAMPLES) CHECK(expectedFetches > 0);
-    swrast->TextureDirectDisabled = GL_FALSE;
-    fetches = 0;
-    sample(ctx, obj, count, coords, lod, actual + 1);
-    CHECK(memcmp(reference, actual, sizeof(reference)) == 0);
-    /* A matching image alone could hide a silently unused optimization.
-     * Overrides must still execute, including at individual mip levels. */
-    if (variant == 0) CHECK(fetches == 0);
-    else if (variant == 1 || variant == 2) CHECK(fetches == expectedFetches);
-    else CHECK(fetches <= expectedFetches);
-    CHECK(((const GLubyte *) actual)[0] == 0x5a);
-    CHECK(((const GLubyte *) (actual + count + 1))[0] == 0x5a);
+    /* Compare scalar raw reads, SIMD raw reads, and SIMD callbacks with
+     * the original scalar callback path. All three share exact rounding. */
+    for (mode = 0; mode < 3; ++mode) {
+        swrast->TextureDirectDisabled = mode == 2;
+        swrast->TextureSimdDisabled = mode == 0;
+        fetches = 0;
+        sample(ctx, obj, count, coords, lod, actual + 1);
+        CHECK(memcmp(reference, actual, sizeof(reference)) == 0);
+        /* A matching image alone could hide a silently unused optimization.
+         * Overrides must still execute, including at individual mip levels. */
+        if (mode == 2 || variant == 1 || variant == 2) CHECK(fetches == expectedFetches);
+        else if (variant == 0) CHECK(fetches == 0);
+        else CHECK(fetches <= expectedFetches);
+        CHECK(((const GLubyte *) actual)[0] == 0x5a);
+        CHECK(((const GLubyte *) (actual + count + 1))[0] == 0x5a);
+    }
     return 0;
 }
 
@@ -242,6 +249,95 @@ float_border(GLcontext *ctx)
     return 0;
 }
 
+#if CHAN_BITS == 8
+/* An independent reference uses nonnegative weighted sums and division,
+ * rather than the sampler's signed differences and high-word products. */
+static unsigned
+weighted_channel(unsigned a, unsigned b, unsigned weight)
+{
+    return ((65536u - weight)*a + weight*b) / 65536u;
+}
+
+static GLfloat
+weight_coordinate(unsigned weight)
+{
+    /* Keep 65536 just inside the cell: rounding the fractional weight
+     * reaches the endpoint without selecting the next texel pair. */
+    return weight == 65536 ? nextafterf(.75f, 0.0f) :
+                            (.5f + (GLfloat) weight / 65536.0f) * .5f;
+}
+
+static int
+integer_weights(GLcontext *ctx)
+{
+    static const unsigned anchors[] = {0, 1, 32767, 32768, 65535, 65536};
+    static const GLchan texels[16] = {
+        0,255,17,231, 255,0,199,7, 254,1,243,13, 1,254,9,251
+    };
+    struct gl_texture_object obj;
+    struct gl_texture_image img;
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    texture_sample_func sample;
+    GLfloat coords[SAMPLES][4], lod[SAMPLES] = {0};
+    GLchan expected[SAMPLES][4];
+    GLubyte *storage = (GLubyte *) malloc(sizeof(texels) + 1);
+    GLubyte *output = (GLubyte *) malloc(SAMPLES*4 + 2);
+    GLchan (*actual)[4];
+    unsigned axis, anchor, start, i, c, mode;
+    CHECK(storage && output);
+    actual = (GLchan (*)[4]) (output + 1);
+    memset(&obj, 0, sizeof(obj));
+    memset(&img, 0, sizeof(img));
+    memcpy(storage + 1, texels, sizeof(texels));
+    obj.Complete = GL_TRUE;
+    obj.Target = GL_TEXTURE_2D;
+    obj.MinFilter = obj.MagFilter = GL_LINEAR;
+    obj.WrapS = obj.WrapT = GL_CLAMP_TO_EDGE;
+    obj.Image[0][0] = &img;
+    img.Width = img.Height = img.Width2 = img.Height2 = img.RowStride = 2;
+    img._IsPowerOfTwo = GL_TRUE;
+    img.TexFormat = &_mesa_texformat_rgba;
+    img.FetchTexelc = fetch_rgba;
+    /* Unaligned input ends at the allocation boundary, so sanitizers
+     * detect any load wider than the final four-byte texel. */
+    img.Data = storage + 1;
+    sample = _swrast_choose_texture_sample_func(ctx, &obj);
+    for (axis = 0; axis < 2; ++axis)
+        for (anchor = 0; anchor < sizeof(anchors)/sizeof(anchors[0]); ++anchor)
+            for (start = 0; start <= 65536; start += SAMPLES) {
+                const unsigned count = MIN2(SAMPLES, 65537u - start);
+                for (i = 0; i < count; ++i) {
+                    unsigned a = axis ? anchors[anchor] : start + i;
+                    unsigned b = axis ? start + i : anchors[anchor];
+                    coords[i][0] = weight_coordinate(a);
+                    coords[i][1] = weight_coordinate(b);
+                    coords[i][2] = 0;
+                    coords[i][3] = 1;
+                    for (c = 0; c < 4; ++c) {
+                        unsigned top = weighted_channel(texels[c], texels[4+c], a);
+                        unsigned bottom = weighted_channel(texels[8+c], texels[12+c], a);
+                        expected[i][c] = (GLchan) weighted_channel(top, bottom, b);
+                    }
+                }
+                for (mode = 0; mode < 4; ++mode) {
+                    swrast->TextureDirectDisabled = (mode & 1) != 0;
+                    swrast->TextureSimdDisabled = (mode & 2) != 0;
+                    memset(output, 0x5a, SAMPLES*4 + 2);
+                    sample(ctx, &obj, count, coords, lod, actual);
+                    if (memcmp(expected, actual, count*4) != 0) {
+                        fprintf(stderr, "Integer weights: axis=%u anchor=%u start=%u mode=%u\n",
+                                axis, anchors[anchor], start, mode);
+                        return 1;
+                    }
+                    CHECK(output[0] == 0x5a && output[count*4+1] == 0x5a);
+                }
+            }
+    free(output);
+    free(storage);
+    return 0;
+}
+#endif
+
 int
 main(void)
 {
@@ -253,6 +349,9 @@ main(void)
     CHECK(ctx && swrast);
     ctx->swrast_context = swrast;
     CHECK(!float_border(ctx));
+#if CHAN_BITS == 8
+    CHECK(!integer_weights(ctx));
+#endif
     for (size = 0; size < sizeof(sizes)/sizeof(sizes[0]); ++size)
         for (border = 0; border < 2; ++border)
             for (padding = 0; padding < 2; ++padding)

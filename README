@@ -99,6 +99,10 @@ when their standard fetch function is active, retaining row strides,
 wrap modes, borders and mipmap interpolation. Custom fetch functions and
 other storage formats use the generic callbacks. Set
 OSMESA_DISABLE_DIRECT_TEXELS=1 to compare this optimization with callbacks.
+On SSE2 builds, 8-bit bilinear filtering also interpolates RGBA channels
+together with the same integer rounding as the C implementation. Set
+OSMESA_DISABLE_TEXTURE_SIMD=1 to compare filtering arithmetic while keeping
+direct texel reads. Other channel layouts and architectures retain C.
 Computed derivatives of texture results use the spatial quad path.
 Implicit LOD retains the old VM's limitations: direct legacy texture
 inputs can supply plane derivatives; generic or computed coordinates
@@ -673,6 +677,60 @@ six existing skips on each backend; its four CAD/SG RGB images remain
 byte-identical. A fresh one-lookup cycle profile places 52% in bilinear
 sampling and 11% in output color conversion, making filtering arithmetic
 the next major texture optimization target.
+
+Exact SSE2 bilinear filtering, 2026-10-09
+
+On SSE2 builds with 8-bit channels, bilinear filtering now interpolates
+the four RGBA channels together. Both horizontal rows share one vector;
+the vertical interpolation consumes their separately rounded results.
+Signed high-word multiplication plus an upper-half weight correction
+reproduces the C fixed-point arithmetic, including a rounded weight of
+65536. Four-byte memcpy loads/stores permit unaligned texels without
+aliasing violations or reads beyond the last texel. Callback-based formats
+use the same arithmetic after fetching their channels. Other channel
+layouts and non-SSE2 builds retain the original C implementation.
+
+OSMESA_DISABLE_TEXTURE_SIMD=1 selects scalar filtering without disabling
+direct RGBA reads. The repeat-wrap helper remains inline: allowing GCC to
+move it out of the span loop erased the initial arithmetic savings. A
+separate build of the preceding commit is therefore the performance
+control, in addition to the runtime diagnostic switch.
+
+The internal fixture compares scalar raw reads, SIMD raw reads and SIMD
+callbacks against scalar callbacks for its existing 147,456 cases per
+channel layout. An independent nonnegative weighted-sum reference also
+checks all 65,537 weights in each axis against six adversarial weights in
+the other axis, through all four sampler combinations. This covers
+3,145,776 sample comparisons per 8-bit test, including unaligned input and
+output and the allocation's final texel. A separate target compiles out
+the SIMD implementation. Public --filter comparisons exercise the VM,
+SSE2 kernel and native backend with byte and float framebuffers.
+
+Three alternating repetitions pinned to CPU 2 use the same workloads as
+above, with 24 timed frames and four warm-ups for grid 1, and twelve timed
+frames and three warm-ups for grid 32. Median ns/pixel results compare
+the preceding commit with this implementation:
+
+Workload / grid                  SSE2 before/after    Native before/after
+-----------------------------    ----------------    -------------------
+One linear lookup / 1                  54.98/54.13            55.94/52.93
+Two lookups plus arithmetic / 1       146.68/136.22           99.86/101.54
+One linear lookup / 32                 62.17/65.41            73.63/70.41
+Two lookups plus arithmetic / 32      159.80/160.96          129.96/123.80
+
+Native process instruction counts fall by 6.0% and 6.6% for the large
+lookup/arithmetic cases, and 4.9% and 5.8% for grid 32. Hashes match across
+all settings. Elapsed gains remain modest and workload-dependent; fewer
+instructions do not guarantee a faster draw. Separate unpinned runs also
+show mixed timing changes. This does not close the gap to the simpler
+classic texture control or establish an improvement on every SSE2 CPU.
+
+All 45 JIT and 34 non-JIT CTests pass, as do 22 focused ASan/UBSan tests.
+The 8-bit internal fixture also passes a standalone Clang C99 build.
+Obol passes 474 tests with six existing skips on each of the VM, SSE2 and
+native backends; its four CAD/SG RGB images remain byte-identical across
+them. Exported library symbols are unchanged. Windows execution remains
+untested locally.
 
 The next stages should address the costs the measurements leave exposed:
 

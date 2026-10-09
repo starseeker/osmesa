@@ -222,6 +222,7 @@ typedef struct {
     texture_sample_func TextureSample[MAX_TEXTURE_IMAGE_UNITS];
     texture_sample_func_f TextureSampleF[MAX_TEXTURE_IMAGE_UNITS]; /**< Float-output texture sampler */
     GLboolean TextureDirectDisabled;
+    GLboolean TextureSimdDisabled;
 
     /** Buffer for saving the sampled texture colors.
      * Needed for GL_ARB_texture_env_crossbar implementation.

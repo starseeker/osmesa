@@ -32,6 +32,15 @@
 #include "s_context.h"
 #include "s_texfilter.h"
 
+#if CHAN_BITS == 8 && !defined(MESA_TEXTURE_SCALAR) && \
+    (defined(__SSE2__) || defined(_M_X64) || \
+     (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define MESA_TEXTURE_SSE2 1
+#else
+#define MESA_TEXTURE_SSE2 0
+#endif
+
 
 /**
  * Constants for integer linear interpolation.
@@ -176,6 +185,58 @@ lerp_rgba_2d(GLchan result[4], GLfloat a, GLfloat b,
 #endif
 }
 
+
+#if MESA_TEXTURE_SSE2
+static INLINE __m128i
+lerp_channels_sse2(__m128i left, __m128i right, GLint weight)
+{
+    const GLint upper = weight >= 32768;
+    const __m128i delta = _mm_sub_epi16(right, left);
+    /* Signed high multiply gives floor(delta * signedWeight / 65536).
+     * For upper-half weights, signedWeight = weight - 65536; adding
+     * delta restores the original product. This also covers weight 65536,
+     * which rounded fractions just below a texel boundary can produce. */
+    const __m128i fraction = _mm_set1_epi16((short) (weight - upper * 65536));
+    const __m128i correction = _mm_and_si128(delta, _mm_set1_epi16((short) -upper));
+    return _mm_add_epi16(left, _mm_add_epi16(_mm_mulhi_epi16(delta, fraction), correction));
+}
+#endif
+
+static INLINE void
+lerp_rgba_2d_sample(GLcontext *ctx, GLchan result[4], GLfloat a, GLfloat b,
+                   const GLchan t00[4], const GLchan t10[4],
+                   const GLchan t01[4], const GLchan t11[4])
+{
+#if MESA_TEXTURE_SSE2
+    if (!SWRAST_CONTEXT(ctx)->TextureSimdDisabled) {
+        const GLint ia = IROUND_POS(a * ILERP_SCALE);
+        const GLint ib = IROUND_POS(b * ILERP_SCALE);
+        GLint p00, p10, p01, p11, packed;
+        __m128i left, right, horizontal, vertical;
+        /* Each source can be unaligned or the final texel of an image.
+         * Load exactly four bytes, without aliasing casts or overreads. */
+        memcpy(&p00, t00, sizeof(p00));
+        memcpy(&p10, t10, sizeof(p10));
+        memcpy(&p01, t01, sizeof(p01));
+        memcpy(&p11, t11, sizeof(p11));
+        left = _mm_unpacklo_epi32(_mm_cvtsi32_si128(p00), _mm_cvtsi32_si128(p01));
+        right = _mm_unpacklo_epi32(_mm_cvtsi32_si128(p10), _mm_cvtsi32_si128(p11));
+        left = _mm_unpacklo_epi8(left, _mm_setzero_si128());
+        right = _mm_unpacklo_epi8(right, _mm_setzero_si128());
+        /* Round each horizontal row before the vertical interpolation,
+         * just as the scalar fixed-point lerp does. All values stay in
+         * [0,255], so signed 16-bit intermediates cannot overflow. */
+        horizontal = lerp_channels_sse2(left, right, ia);
+        vertical = lerp_channels_sse2(horizontal, _mm_srli_si128(horizontal, 8), ib);
+        packed = _mm_cvtsi128_si32(_mm_packus_epi16(vertical, vertical));
+        memcpy(result, &packed, sizeof(packed));
+        return;
+    }
+#else
+    (void) ctx;
+#endif
+    lerp_rgba_2d(result, a, b, t00, t10, t01, t11);
+}
 
 static INLINE void
 lerp_rgba_f(GLfloat result[4], GLfloat t,
@@ -1094,7 +1155,7 @@ sample_2d_linear_texels(GLcontext *ctx,
             data + 4 * ((ptrdiff_t) img->RowStride * j1 + i0);
         const GLchan *p11 = (useBorderColor & (I1BIT | J1BIT)) ? tObj->_BorderChan :
             data + 4 * ((ptrdiff_t) img->RowStride * j1 + i1);
-        lerp_rgba_2d(rgba, FRAC(u), FRAC(v), p00, p10, p01, p11);
+        lerp_rgba_2d_sample(ctx, rgba, FRAC(u), FRAC(v), p00, p10, p01, p11);
         return;
     }
 
@@ -1122,7 +1183,7 @@ sample_2d_linear_texels(GLcontext *ctx,
 
     a = FRAC(u);
     b = FRAC(v);
-    lerp_rgba_2d(rgba, a, b, t00, t10, t01, t11);
+    lerp_rgba_2d_sample(ctx, rgba, a, b, t00, t10, t01, t11);
 }
 
 static INLINE void
@@ -1137,8 +1198,16 @@ sample_2d_linear(GLcontext *ctx, const struct gl_texture_object *tObj,
 /*
  * As above, but we know WRAP_S == REPEAT and WRAP_T == REPEAT.
  * We don't have to worry about the texture border.
+ * Keep this helper in the span loop even with both filtering paths;
+ * otherwise per-sample calls can cost more than SIMD arithmetic saves.
  */
+#if MESA_TEXTURE_SSE2 && (defined(__GNUC__) || defined(__clang__))
+static __inline__ __attribute__((always_inline)) void
+#elif MESA_TEXTURE_SSE2 && defined(_MSC_VER)
+static __forceinline void
+#else
 static INLINE void
+#endif
 sample_2d_linear_repeat_texels(GLcontext *ctx,
 			const struct gl_texture_object *tObj,
 			const struct gl_texture_image *img,
@@ -1167,7 +1236,7 @@ sample_2d_linear_repeat_texels(GLcontext *ctx,
     if (data) {
         const GLchan *row0 = data + 4 * (ptrdiff_t) img->RowStride * j0;
         const GLchan *row1 = data + 4 * (ptrdiff_t) img->RowStride * j1;
-        lerp_rgba_2d(rgba, FRAC(u), FRAC(v), row0 + 4*i0, row0 + 4*i1,
+        lerp_rgba_2d_sample(ctx, rgba, FRAC(u), FRAC(v), row0 + 4*i0, row0 + 4*i1,
                      row1 + 4*i0, row1 + 4*i1);
         return;
     }
@@ -1179,7 +1248,7 @@ sample_2d_linear_repeat_texels(GLcontext *ctx,
 
     a = FRAC(u);
     b = FRAC(v);
-    lerp_rgba_2d(rgba, a, b, t00, t10, t01, t11);
+    lerp_rgba_2d_sample(ctx, rgba, a, b, t00, t10, t01, t11);
 }
 
 static INLINE void

@@ -43,13 +43,19 @@ target_link_libraries(kernel_test ${M_LIBRARY} Threads::Threads)
 add_test(NAME osmesa_kernel COMMAND kernel_test)
 
 # Exercise the real C sampler with padded rows and driver fetch overrides
-# without exposing private library symbols. Cover all GLchan layouts.
-foreach (bits 8 16 32)
+# without exposing private library symbols. Cover all GLchan layouts and
+# compile the 8-bit fallback without any SIMD intrinsics.
+foreach (bits 8 16 32 scalar)
   add_executable(texture_filter_test_${bits}
     texture_filter_test.c ../src/swrast/s_texfilter.c)
   target_include_directories(texture_filter_test_${bits} PRIVATE
     ../src/main ../src/glapi ../src/shader)
-  target_compile_definitions(texture_filter_test_${bits} PRIVATE CHAN_BITS=${bits})
+  if (bits STREQUAL "scalar")
+    target_compile_definitions(texture_filter_test_${bits} PRIVATE
+      CHAN_BITS=8 MESA_TEXTURE_SCALAR=1)
+  else ()
+    target_compile_definitions(texture_filter_test_${bits} PRIVATE CHAN_BITS=${bits})
+  endif ()
   target_link_libraries(texture_filter_test_${bits} ${M_LIBRARY})
   add_test(NAME osmesa_texture_filter_${bits} COMMAND texture_filter_test_${bits})
 endforeach ()
@@ -137,6 +143,10 @@ add_test(NAME osmesa_texture_sampler COMMAND shader_texture_test --sampler)
 set_tests_properties(osmesa_texture_sampler PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_texture_sampler_kernel COMMAND shader_texture_test --sampler)
 set_tests_properties(osmesa_texture_sampler_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_texture_simd COMMAND shader_texture_test --filter)
+set_tests_properties(osmesa_texture_simd PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+add_test(NAME osmesa_texture_simd_kernel COMMAND shader_texture_test --filter)
+set_tests_properties(osmesa_texture_simd_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_texture_native COMMAND shader_texture_test)
   set_tests_properties(osmesa_shader_texture_native PROPERTIES
@@ -146,6 +156,9 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_texture_sampler_native COMMAND shader_texture_test --sampler)
   set_tests_properties(osmesa_texture_sampler_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_texture_simd_native COMMAND shader_texture_test --filter)
+  set_tests_properties(osmesa_texture_simd_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
