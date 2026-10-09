@@ -123,6 +123,55 @@ cache_threads(const struct gl_program *p, const struct mesa_kernel *k)
     return ok && started == 4;
 }
 
+/* Exercise values near the limits of float and integer representations,
+ * including subnormals and the point where every float is integral. */
+static int
+floor_vectors(void)
+{
+    static const GLuint bits[] = {
+        0x00000000, 0x80000000, 0x00000001, 0x80000001,
+        0x4affffff, 0xcaffffff, 0x4b000000, 0xcb000000,
+        0x4f000000, 0xcf000000, 0x7f7fffff, 0xff7fffff,
+        0x7f800000, 0xff800000, 0x7fc00000, 0xbf800001,
+        0x3f7fffff, 0xbf7fffff, 0x3f800001, 0x4afffffd
+    };
+    GLfloat samples[sizeof(bits) / sizeof(bits[0])];
+    struct gl_program p;
+    struct prog_instruction inst[2];
+    struct mesa_kernel *k;
+    GLfloat (*values)[4];
+    GLuint step, i, lane, c;
+    memset(&p, 0, sizeof(p));
+    memcpy(samples, bits, sizeof(samples));
+    p.Target = GL_VERTEX_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.NumInstructions = 2;
+    instruction(inst, OPCODE_FLR, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+    instruction(inst + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    k = _mesa_kernel_create(&p);
+    CHECK(k);
+    values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+    CHECK(values);
+    _mesa_kernel_prepare(k, &p, NULL, values);
+    for (step = 0; step < sizeof(samples) / sizeof(samples[0]); step += 4) {
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                for (lane = 0; lane < 4; ++lane)
+                    values[i][lane] = samples[step + lane];
+        _mesa_kernel_execute(k, values);
+        for (c = 0; c < 4; ++c)
+            for (lane = 0; lane < 4; ++lane) {
+                GLfloat expected = (GLfloat) floor(samples[step + lane]);
+                GLfloat actual = values[k->output[0][c]][lane];
+                CHECK((actual != actual && expected != expected) ||
+                      memcmp(&actual, &expected, sizeof(actual)) == 0);
+            }
+    }
+    free(values);
+    _mesa_kernel_destroy(k);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -130,6 +179,7 @@ int main(void)
     struct mesa_kernel *k;
     GLfloat (*values)[4];
     GLuint i, lane;
+    CHECK(floor_vectors() == 0);
     memset(&p, 0, sizeof(p));
     p.Target = GL_VERTEX_PROGRAM_ARB;
     p.Instructions = inst;

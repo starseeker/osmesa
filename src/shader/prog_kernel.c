@@ -729,10 +729,20 @@ _mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
         case MESA_K_NEG: result = _mm_xor_ps(a, sign); break;
         case MESA_K_ABS: result = _mm_andnot_ps(sign, a); break;
         case MESA_K_FLOOR: {
-            GLuint lane;
-            for (lane = 0; lane < 4; ++lane)
-                values[i][lane] = (GLfloat) floor(values[n->src[0]][lane]);
-            continue;
+            /* Floats with magnitude >= 2^23 are already integral.
+             * Mask them (and non-finite values) before integer conversion
+             * so the conversion only sees representable small values. */
+            __m128 small = _mm_cmplt_ps(_mm_andnot_ps(sign, a),
+                                        _mm_set1_ps(8388608.0f));
+            __m128 trunc = _mm_cvtepi32_ps(
+                _mm_cvttps_epi32(_mm_and_ps(small, a)));
+            __m128 rounded = _mm_sub_ps(trunc,
+                _mm_and_ps(_mm_cmplt_ps(a, trunc), one));
+            /* Conversion loses the sign of zero; preserve it explicitly. */
+            rounded = _mm_or_ps(rounded, _mm_and_ps(sign, a));
+            result = _mm_or_ps(_mm_and_ps(small, rounded),
+                               _mm_andnot_ps(small, a));
+            break;
         }
         case MESA_K_RCP: result = _mm_div_ps(one, a); break;
         case MESA_K_RSQ:

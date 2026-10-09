@@ -154,10 +154,13 @@ normal/face medians to 22.80/26.05 ns/pixel and the grid medians to
 561.05/565.42, with all framebuffer hashes still matching. An alternating
 five-run comparison against the vertex-copy stage (20 frames, three
 warm-up frames) gives native PoP/original-Obol/optimized-Obol vertex costs
-of 11.27/24.42/13.74 versus 12.40/26.04/15.32 ns/vertex. The same change
-regresses these SSE2-interpreter cases by about 5-9%; that overhead still
-needs attention. Moving the new metadata or retaining scalar input
-gathers for the interpreter did not remove the regression.
+of 11.27/24.42/13.74 versus 12.40/26.04/15.32 ns/vertex. These cases initially
+regressed about 5-9% under the SSE2 interpreter. Replacing its per-lane
+floor calculations with packed SSE2 arithmetic removes the net slowdown:
+a five-run comparison against the vertex-copy stage now gives
+28.00/106.28/47.57 versus 36.15/125.00/59.48 ns/vertex. Floor preserves
+signed zero, subnormals, non-finite values and large integral floats;
+boundary-value tests compare all three executors with the C math result.
 
 Validation now passes all eleven CTests with the JIT build and all nine with the
 JIT disabled at build time. Compiler tests compare portable, SSE2 and
@@ -175,8 +178,8 @@ with both the existing and native backends:
 Subsequent built-in uniform-structure fixes restore the shadow scene.
 The authored-wire assertion also requires OBOL_TEST_RENDER_BACKEND=swrast
 in the test environment even when swrast is already the selected renderer.
-With that setting, current runs pass 474 tests and skip six with both the
-existing and native backends; there are no failures. Cache tests add
+With that setting, current runs pass 474 tests and skip six with the
+existing, SSA and native backends; there are no failures. Cache tests add
 concurrent execution with private scratch, retained code across
 replacement/deletion, shared-context relinking and ARB source replacement.
 Focused short-input packet and perspective-derivative checks pass ASan
