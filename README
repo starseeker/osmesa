@@ -51,6 +51,14 @@ timing for fixed-function, pass-through, normal, and derivative face-normal
 shaders.  `gl2_ext_test` exercises the scalar tail, batched vertex execution,
 fragment derivatives, front-facing state, and other GLSL contracts.
 
+GLSL triangles whose fragment programs do not read legacy color or fog
+inputs can omit those interpolation planes during setup. Depth, reciprocal
+W, generic varyings and texture coordinates retain the same edge walker
+and span pipeline. The invocation-provided gl_FrontFacing boolean needs
+no fog plane; uncertain component reads retain full setup. This applies
+to the existing VM as well as shader kernels; set
+OSMESA_DISABLE_SHADER_SETUP=1 to compare with full setup.
+
 Useful diagnostic controls are:
 
 * `OSMESA_DISABLE_FAST_PROGRAM_VM=1`
@@ -189,8 +197,8 @@ a five-run comparison against the vertex-copy stage now gives
 signed zero, subnormals, non-finite values and large integral floats;
 boundary-value tests compare all three executors with the C math result.
 
-Validation now passes all twenty-three CTests with the JIT build and all
-seventeen with the JIT disabled at build time. Compiler tests compare
+Validation now passes all twenty-seven CTests with the JIT build and all
+twenty with the JIT disabled at build time. Compiler tests compare
 portable, SSE2 and native arithmetic, including register spills, divergent
 returns, signed zero, infinities and NaNs; direct tests also passed ASan
 and UBSan.
@@ -299,7 +307,7 @@ Span-invariant shading bypasses full attribute-array interpolation and
 repeated kernel evaluation. It retains float precision where subsequent
 operations need it and preserves alpha, depth, stencil and blending. The
 proof runs only for spans of at least sixteen fragments; short spans do
-not pay for input analysis. Twenty-four comparisons with the optimization
+not pay for input analysis. Twenty-seven comparisons with the optimization
 disabled cover byte/float buffers, varying and perspective inputs, affine
 derivatives, signed zero, large interpolants, alpha boundaries, masks,
 blending, shader depth and discard. Depth, stencil and query counts must
@@ -366,7 +374,7 @@ ordinary interpolator's rounding, including masked fragments. Entirely
 masked packets skip shader execution; partial packets store only live
 colors. Spans shorter than sixteen fragments retain the existing path.
 
-The same twenty-four byte/float scenes compare direct interpolation with
+The same twenty-seven byte/float scenes compare direct interpolation with
 the original packet adapter on all three executors. New cases exercise
 perspective texture coordinates and a component used as both a value and
 two derivatives. Shader depth/discard, other built-in input contracts and
@@ -381,6 +389,29 @@ noisier but retained the improvement; absolute timings are sensitive to
 CPU placement. These measure this shader and geometry, not application
 throughput. All six constant/direct span sanitizer tests pass. Obol again
 passes 474 tests with six skips on the existing, SSE2 and native backends.
+
+A profile of the 512-by-512 triangle grid placed about 31% of sampled
+cycles in general triangle setup. GLSL shaders now use a smaller instance
+of the same edge-walking template when they need no legacy color or fog
+planes. A conservative source-component scan distinguishes gl_FrontFacing
+from gl_FogFragCoord in their shared input register. The normal span
+pipeline still handles depth, alpha, stencil, discard and framebuffer
+operations. Setup comparisons cover twenty-seven byte/float scenes on
+the existing VM, portable C, SSE2 and native kernels; all four focused
+ASan/UBSan tests pass. Legacy color/fog reads and spatial quads retain
+their previous setup.
+
+Five alternating runs (`--grid 512 --frames 6 --warmup 2`) reduce retired
+process instructions for native normal shading from 19.32 to 16.37 billion
+and face-normal shading from 19.59 to 16.77 billion. SSE2 normal shading
+falls from 26.33 to 23.38 billion instructions. Counts include process
+setup and warm-up draws; all framebuffer hashes match. Native elapsed
+medians are 370.96/378.68 ns/pixel for normal and 397.21/307.12 for face
+(full/reduced setup). The unchanged fixed-function control also varies
+from 182.67 to 163.86, and a one-second sample after the benchmark exits
+shows 73-83% busy time on every logical CPU. These results establish less
+executed work, but do not establish a stable native throughput gain under
+that host load. The large varying-normal control retains identical output.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.

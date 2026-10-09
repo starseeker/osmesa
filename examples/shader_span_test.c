@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * Compare invariant or direct-interpolation shading with the ordinary
- * packet adapter. Read colors as floats too, so framebuffer quantization
- * cannot hide errors.
+ * Compare invariant shading, direct interpolation or reduced triangle
+ * setup with the ordinary adapter. Read colors as floats too, so
+ * framebuffer quantization cannot hide errors.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -16,7 +16,7 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 24
+#define CASES 27
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -27,7 +27,8 @@ static const char *names[CASES] = {
     "observable zero sign", "face normal", "four ambiguous zeros",
     "five ambiguous zeros", "zero sign in float output",
     "observable four-zero combination", "texture-coordinate planes",
-    "shared value and derivative input"
+    "shared value and derivative input", "secondary color", "fog input",
+    "fragment data output"
 };
 
 struct snapshot {
@@ -62,7 +63,10 @@ program(int test)
         "void main() { gl_Position = gl_Vertex; v = gl_MultiTexCoord0;"
         "uv = gl_MultiTexCoord1.xy; gl_FrontColor = gl_Color;"
         "gl_BackColor = gl_Color; gl_TexCoord[0] = gl_MultiTexCoord0;"
-        "gl_TexCoord[1] = gl_MultiTexCoord1; }";
+        "gl_TexCoord[1] = gl_MultiTexCoord1;"
+        "gl_FrontSecondaryColor = gl_Color*0.5;"
+        "gl_BackSecondaryColor = gl_Color*0.5;"
+        "gl_FogFragCoord = gl_MultiTexCoord0.x; }";
     const char *expression =
         "vec3 n = normalize(v.xyz);"
         "vec4 c = vec4(v.rgb*(0.2 + dot(n, vec3(0.2, 0.3, 0.4))), v.a);"
@@ -115,12 +119,17 @@ program(int test)
         expression =
             "vec4 c = vec4(0.2 + uv.x*0.2 + dFdx(uv.x)*8.0,"
             "              0.3 + dFdy(uv.x)*8.0, 0.4, v.a);";
+    else if (test == 24)
+        expression = "vec4 c = vec4(gl_SecondaryColor.rgb, v.a);";
+    else if (test == 25)
+        expression = "vec4 c = vec4(gl_FogFragCoord, v.yzw);";
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
-        "void main() { %s %s gl_FragColor = vec4(c.rgb*gain, c.a); %s }",
+        "void main() { %s %s %s = vec4(c.rgb*gain, c.a); %s }",
         expression,
         test == 1 || test == 3 || test == 4 ?
             "c.rg += vec2(dFdx(uv.x), dFdy(uv.y))*8.0;" : "",
+        test == 26 ? "gl_FragData[0]" : "gl_FragColor",
         test == 8 ? "gl_FragDepth = 0.2 + 0.5*uv.x;" :
         test == 9 ? "if (uv.x > 0.45) discard;" : "");
     vs = compile(GL_VERTEX_SHADER, vert);
@@ -171,7 +180,7 @@ vertex(int test, GLfloat x, GLfloat y, int seed)
 }
 
 static int
-render(GLuint p, int test, struct snapshot *result)
+render(GLuint p, int test, struct snapshot *result, int require_zero_branches)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
@@ -247,7 +256,10 @@ render(GLuint p, int test, struct snapshot *result)
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_FLOAT, result->rgba);
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, result->depth);
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, result->stencil);
-    if (test == 16 || test == 19 || test == 21) {
+    /* These reachability assertions exercise the SSA zero-sign proof.
+     * Setup comparisons also run the older VM, whose zero-sign behavior
+     * differs; those runs still require identical colors and zero bits. */
+    if (require_zero_branches && (test == 16 || test == 19 || test == 21)) {
         unsigned signs = 0;
         for (i = 0; i < PIXELS; ++i)
             if (result->rgba[i][3] > .4f)
@@ -270,8 +282,9 @@ int main(int argc, char **argv)
     void *framebuffer = malloc(PIXELS * 4 * sizeof(GLfloat));
     int floating, enabled, test, failures = 0;
     const int direct = argc == 2 && !strcmp(argv[1], "--direct");
-    if (argc > 2 || (argc == 2 && !direct)) {
-        fprintf(stderr, "usage: %s [--direct]\n", argv[0]);
+    const int setup = argc == 2 && !strcmp(argv[1], "--setup");
+    if (argc > 2 || (argc == 2 && !direct && !setup)) {
+        fprintf(stderr, "usage: %s [--direct|--setup]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -280,11 +293,13 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", direct && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", direct && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer,
@@ -298,7 +313,7 @@ int main(int argc, char **argv)
                 GLfloat maxDelta = 0;
                 struct snapshot *r = reference + test;
                 if (!p) return 1;
-                failures += render(p, test, enabled ? actual : r);
+                failures += render(p, test, enabled ? actual : r, !setup);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;

@@ -34,6 +34,7 @@
 #include "colormac.h"
 #include "imports.h"
 #include "macros.h"
+#include "prog_instruction.h"
 #include "texformat.h"
 
 #include "s_aatriangle.h"
@@ -866,6 +867,18 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #include "s_tritemp.h"
 
 
+/* GLSL programs without legacy color/fog inputs need only depth, W and
+ * generic/texture coordinate planes. Keep the same edge walker and span
+ * pipeline; the shader itself will supply the pending RGBA output. */
+#define NAME shader_triangle
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE span.interpMask |= SPAN_RGBA;
+#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#include "s_tritemp.h"
+
+
 /* Reuse the edge walker's coverage and row interpolation setup. Adjacent
  * even/odd rows share spatial shader quads and flush before this returns. */
 #define NAME quad_triangle
@@ -1015,6 +1028,36 @@ do {						\
 #endif
 
 
+/* GLSL stores gl_FrontFacing in FOGC.y; invocation setup supplies that
+ * boolean without a fog plane. Inspect all swizzle components, including
+ * unused ones, so uncertain or indirect reads conservatively retain the
+ * general setup. This scan runs at triangle-function selection, not once
+ * per primitive. */
+static GLboolean
+shader_needs_legacy_inputs(const struct gl_program *program)
+{
+    GLuint i, source, c;
+    if (program->InputsRead & (FRAG_BIT_COL0 | FRAG_BIT_COL1))
+        return GL_TRUE;
+    if (!(program->InputsRead & FRAG_BIT_FOGC))
+        return GL_FALSE;
+    for (i = 0; i < program->NumInstructions; ++i) {
+        const struct prog_instruction *inst = program->Instructions + i;
+        for (source = 0; source < _mesa_num_inst_src_regs(inst->Opcode); ++source) {
+            const struct prog_src_register *src = inst->SrcReg + source;
+            if (src->File != PROGRAM_INPUT) continue;
+            if (src->RelAddr) return GL_TRUE;
+            if (src->Index != FRAG_ATTRIB_FOGC) continue;
+            if (inst->Opcode == OPCODE_DDX || inst->Opcode == OPCODE_DDY)
+                return GL_TRUE;
+            for (c = 0; c < 4; ++c)
+                if (GET_SWZ(src->Swizzle, c) != SWIZZLE_Y) return GL_TRUE;
+        }
+    }
+    return GL_FALSE;
+}
+
+
 
 
 /*
@@ -1069,6 +1112,15 @@ _swrast_choose_triangle(GLcontext *ctx)
 
         if (_swrast_fragment_tiles_supported(ctx)) {
             USE(quad_triangle);
+            return;
+        }
+
+        if (ctx->Shader.CurrentProgram && ctx->FragmentProgram._Current &&
+            !swrast->_FogEnabled && !swrast->FragProgSetupDisabled &&
+            !shader_needs_legacy_inputs(&ctx->FragmentProgram._Current->Base) &&
+            (ctx->FragmentProgram._Current->Base.OutputsWritten &
+             ((1u << FRAG_RESULT_COLR) | (~0u << FRAG_RESULT_DATA0)))) {
+            USE(shader_triangle);
             return;
         }
 

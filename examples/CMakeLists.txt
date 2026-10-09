@@ -87,12 +87,22 @@ set_tests_properties(osmesa_shader_direct PROPERTIES
 add_test(NAME osmesa_shader_direct_portable COMMAND shader_span_test --direct)
 set_tests_properties(osmesa_shader_direct_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+add_test(NAME osmesa_shader_setup COMMAND shader_span_test --setup)
+add_test(NAME osmesa_shader_setup_kernel COMMAND shader_span_test --setup)
+set_tests_properties(osmesa_shader_setup_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_setup_portable COMMAND shader_span_test --setup)
+set_tests_properties(osmesa_shader_setup_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_spans_native COMMAND shader_span_test)
   set_tests_properties(osmesa_shader_spans_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_direct_native COMMAND shader_span_test --direct)
   set_tests_properties(osmesa_shader_direct_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_shader_setup_native COMMAND shader_span_test --setup)
+  set_tests_properties(osmesa_shader_setup_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
