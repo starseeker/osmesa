@@ -5,6 +5,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <fenv.h>
+#include <float.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,6 +26,7 @@
 
 GLfloat _mesa_ubyte_to_float_color_tab[256];
 static int nextRounding = -1;
+static int exceptionalPosition;
 #if TEST_SSE_ROUNDING
 static unsigned nextSseRounding = ~0u;
 #endif
@@ -78,6 +80,9 @@ compare(GLcontext *ctx[2], GLuint attributes, GLuint count, GLuint layout,
     GLuint j, n, c, side;
     tnl_emit_func oldEmit;
     int ok = 0;
+#if defined(FE_ALL_EXCEPT)
+    int exceptions[2] = {0};
+#endif
     GLboolean eligible = positionSize == 4 && layout < 2;
     if (attributes == 1) eligible = positionSize == 4;
     viewport[0] = 32.75f; viewport[5] = -12.5f; viewport[10] = .125f;
@@ -120,7 +125,18 @@ compare(GLcontext *ctx[2], GLuint attributes, GLuint count, GLuint layout,
         for (n = 0; n < (stride && count ? count : 1); ++n) {
             GLfloat *v = (GLfloat *) (source[j] + n * stride);
             for (c = 0; c < size; ++c) {
-                if (!j) v[c] = ((int) ((n + c) % 13) - 6) / 7.0f;
+                if (!j && exceptionalPosition && (exceptionalPosition == 1 || c == 3)) {
+                    uint32_t bits = values[(n + c) % ARRAY_SIZE(values)];
+                    /* Extended-float C loads can quiet signaling NaNs even
+                     * for copies. That path retains its existing semantics;
+                     * the new packed path must preserve W without a load
+                     * through wider floating-point precision. */
+#if !defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0
+                    if ((n + c) % (2 * ARRAY_SIZE(values)) == 6) bits = 0x7f812345;
+#endif
+                    memcpy(v + c, &bits, sizeof(GLfloat));
+                }
+                else if (!j) v[c] = ((int) ((n + c) % 13) - 6) / 7.0f;
                 else if (format >= EMIT_1UB_1F) v[c] = .013f + ((n + c) % 17) / 17.0f;
                 else memcpy(v + c, values + (n + j + c) % ARRAY_SIZE(values), sizeof(GLfloat));
             }
@@ -173,6 +189,20 @@ compare(GLcontext *ctx[2], GLuint attributes, GLuint count, GLuint layout,
     /* Assert selection for the converted-color layout independently of
      * image equality, so a disabled optimization cannot pass vacuously. */
     if (counted && (GET_VERTEX_STATE(ctx[1]))->emit == oldEmit) goto cleanup;
+#if !defined(MESA_VERTEX_EMIT_SCALAR) && \
+    (!defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0) && \
+    (defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+    if (!alias && attributes == 4 && !layout && positionSize == 4 && !strideMode) {
+        tnl_emit_func batchEmit = (GET_VERTEX_STATE(ctx[1]))->emit;
+        disable_option("OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT", 1);
+        _tnl_generate_hardwired_emit(ctx[1]);
+        if ((GET_VERTEX_STATE(ctx[1]))->emit == batchEmit) goto cleanup;
+        disable_option("OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT", 0);
+        _tnl_generate_hardwired_emit(ctx[1]);
+        if ((GET_VERTEX_STATE(ctx[1]))->emit != batchEmit) goto cleanup;
+    }
+#endif
     for (side = 0; side < 2; ++side) {
         struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx[side]);
         tnl_emit_func emit = side && vtx->emit ? vtx->emit : _tnl_generic_emit;
@@ -180,6 +210,9 @@ compare(GLcontext *ctx[2], GLuint attributes, GLuint count, GLuint layout,
         if (savedRounding != -1) fesetround(savedRounding);
 #if TEST_SSE_ROUNDING
         _mm_setcsr(savedSse);
+#endif
+#if defined(FE_ALL_EXCEPT)
+        if (exceptionalPosition == 2) feclearexcept(FE_ALL_EXCEPT);
 #endif
         conversions = 0;
         if (counted) {
@@ -204,6 +237,9 @@ compare(GLcontext *ctx[2], GLuint attributes, GLuint count, GLuint layout,
             _mm_setcsr((_mm_getcsr() & ~_MM_ROUND_MASK) | nextSseRounding);
 #endif
         emit(ctx[side], count - first, buffers[side] + outputOffset + first * vertexSize);
+#if defined(FE_ALL_EXCEPT)
+        if (exceptionalPosition == 2) exceptions[side] = fetestexcept(FE_ALL_EXCEPT);
+#endif
         viewport[12] = .1f;
         if (counted) {
             vtx->attr[1].emit = countedInsert;
@@ -218,6 +254,9 @@ compare(GLcontext *ctx[2], GLuint attributes, GLuint count, GLuint layout,
         }
     }
     ok = memcmp(buffers[0], buffers[1], bytes) == 0;
+#if defined(FE_ALL_EXCEPT)
+    if (exceptionalPosition == 2 && exceptions[0] != exceptions[1]) ok = 0;
+#endif
 cleanup:
     if (savedRounding != -1) fesetround(savedRounding);
 #if TEST_SSE_ROUNDING
@@ -244,6 +283,7 @@ int main(void)
         if (!ctx[side]->swtnl_context) return 1;
     }
     for (n = 0; n < 256; ++n) _mesa_ubyte_to_float_color_tab[n] = n / 255.0f;
+    disable_option("OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT", 0);
     for (a = 0; a < ARRAY_SIZE(attributes); ++a)
         for (n = 0; n < ARRAY_SIZE(counts); ++n)
             for (layout = 0; layout < 5; ++layout)
@@ -278,6 +318,24 @@ int main(void)
                         ++comparisons;
                     }
         nextRounding = -1;
+        if (saved != -1) fesetround(saved);
+    }
+    /* Packed XYZ arithmetic must preserve the scalar rounding results;
+     * copying W must retain signed zero and both quiet/signaling NaNs. */
+    {
+        const int rounds[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+        const int saved = fegetround();
+        GLuint r;
+        for (exceptionalPosition = 1; exceptionalPosition <= 2; ++exceptionalPosition)
+        for (r = 0; r < ARRAY_SIZE(rounds); ++r)
+            for (a = 2; a <= 5; ++a)
+                for (layout = 0; layout <= 3; layout += 3)
+                    for (size = 3; size <= 4; ++size) {
+                        if (fesetround(rounds[r])) return 1;
+                        ok &= compare(ctx, a, 37, layout, layout ? 3 : 0, size, 0);
+                        ++comparisons;
+                    }
+        exceptionalPosition = 0;
         if (saved != -1) fesetround(saved);
     }
 #endif

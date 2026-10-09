@@ -68,6 +68,12 @@ single-loop specialization for viewport position plus constant color.
 Input/output aliases retain the established write order through fallback;
 packed values are never cached across calls. This benefits both classic
 and GLSL rendering. OSMESA_DISABLE_CONSTANT_VERTEX_EMIT=1 disables it.
+On SSE2 targets, common vector and position-plus-constant layouts bind
+their viewport and source cursors once per call and transform XYZ with
+packed arithmetic. W retains its original bits without arithmetic.
+OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT=1 restores scalar viewport emission;
+other architectures retain the portable C emitters.
+Builds using extended intermediate float precision retain scalar arithmetic.
 
 The shared triangle edge walker rejects empty single-row triangles before
 interpolation setup, using its existing rounded endpoints to preserve
@@ -3558,6 +3564,100 @@ fragment invocation overhead remain opportunities. Matching classic's work
 is still necessary when comparing shaded pipelines: per-pixel GLSL lighting
 and classic per-vertex lighting do not have equivalent arithmetic costs.
 
+Packed viewport vertex emission
+
+Profiles after native vertex batching put output packing at 7.7% of dense
+unlit samples and 12.6% of dense normal samples. The common emitters reload
+viewport matrix elements and attribute metadata inside the vertex loop,
+and perform three separate scalar multiply/add pairs per position.
+
+SSE2 builds now prepare packed viewport scale and translation once per
+emitter call. Common layouts with one to four complete float vectors, or
+a position followed by a constant 4/8/16-byte field, bind source cursors,
+strides and offsets before their loop. XYZ uses a packed multiply followed
+by a packed add. W is masked before arithmetic and copied back bitwise,
+preserving signed zero and signaling NaNs without extra exceptions. A
+three-component position reads only twelve bytes and supplies W=1.
+
+The existing alias check now also verifies that all output fields fit
+inside each vertex record. Overlapping inputs or viewport matrices, short
+batches and unsupported layouts retain the existing emitter. Writes remain
+in vertex/attribute order, including overlapping output fields. No padding
+is copied, and the source cursors retain their established advancement.
+Prepared state never survives a call; viewport, current attributes and
+rounding-mode changes are observed on the next call. The shared code helps
+classic and GLSL rendering. OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT=1 selects
+the previous emitters. Builds without SSE2 or with extended intermediate
+float precision retain portable C arithmetic.
+
+The direct fixture adds exceptional position values under all four
+rounding modes, including separate W-only cases that compare exception
+flags as well as output bytes. It asserts that the opt-out changes emitter
+selection. Each of the 8/16/32-bit color variants and a forced scalar
+build checks 7,668 exact vertex layouts, covering aliases, output canaries,
+source cursors, viewport updates and current-value changes. Public point
+and clipped/two-sided triangle fixtures add --viewport comparisons.
+
+All 164 JIT and 119 non-JIT tests pass, with 43 targeted ASan/UBSan checks.
+After adding the extended-precision guard, all ten affected JIT/sanitizer
+checks and eight non-JIT checks pass again. The x64 library's executable
+code and read-only data are byte-identical across that guard change.
+An explicit GCC -mfpmath=387 build passes the 7,668 layout comparisons
+using the scalar fallback. Signaling-NaN tests apply to ordinary float
+evaluation; extended-precision C loads can quiet those values on a copy.
+Valgrind reports no errors or leaks in the direct fixture. Clang compiles
+the changed C files, and all 1,007 exports are unchanged. Forty-two
+parent/current traces match across five executors. Obol passes 474 tests
+with six skips under reference, decoded and native requests; all 80
+consumer images match ae20684. Fresh profiles confirm the packed emitters
+run in Obol's unlit, classic and shaded modes; they account for 4.5% of
+dense unlit samples and 10.0% of dense normal samples.
+
+Six alternating repetitions compare ae20684 with packed viewport emission
+on CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven
+timed frames. All build, validation and profiling processes finish before
+timing. All 192 hashes and sixteen saved image pairs match. Warm-frame
+milliseconds, as medians of run medians (small/dense means
+2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.17 /  2.17         40.19 / 38.61
+GLSL unlit / default decoded VM        5.62 /  5.60         71.54 / 71.28
+GLSL normal / default decoded VM      17.12 / 17.76        129.39 /128.71
+GLSL face / default decoded VM        42.31 / 42.28        135.98 /132.44
+GLSL unlit / portable C kernel         2.31 /  2.31         56.95 / 55.40
+GLSL unlit / native kernel             2.27 /  2.22         43.86 / 42.25
+GLSL normal / portable C kernel       17.56 / 17.60        130.12 /127.02
+GLSL normal / native kernel            5.92 /  5.96         66.57 / 63.49
+
+Dense native unlit/normal improve 3.7%/4.6%, with 1.9%/2.7% fewer process
+instructions and 3.1%/5.2% fewer cycles. All six current native normal run
+medians are below all six parent medians. Dense portable C unlit/normal
+improve 2.7%/2.4%, and dense classic improves 3.9%. Default decoded face
+improves 2.6%, with 1.4% fewer instructions; decoded unlit/normal instruction
+counts remain within 0.001%. A three-repeat same-binary pilot likewise
+reduces dense native unlit/normal instructions by 1.9%/2.7%, with 1.8%/3.9%
+lower frame medians. Its 48 hashes and eight saved image pairs match.
+
+Small-scene instruction reductions stay below 0.05%, and wall times are
+mixed. Small decoded normal is 3.8% slower in the broad comparison despite
+unchanged instruction counts; a four-repeat follow-up still measures a
+2.1% slowdown (17.04/17.40 ms). Dense decoded normal stays within 0.2% in
+that follow-up. A further six-repeat same-binary opt-out comparison gives
+17.22/17.17 ms for small decoded normal, with instruction counts within
+0.001%. Disabling the emitter does not recover the between-build difference;
+its cause remains unresolved. All 24 follow-up hashes and three image
+pairs, plus twelve opt-out hashes and one image pair, match. Retain this
+decoded-VM limitation when assessing the change; the native improvements
+do not establish an improvement for every execution path.
+
+Dense native unlit remains about 9% behind the improved classic control.
+Cold native unlit frames take 26.17/67.97 ms for small/dense scenes versus
+classic's 6.92/45.37 ms. Viewport preparation and SIMD packing reduce shared
+vertex overhead; they do not remove shader compilation or the remaining
+vertex copying, triangle setup and fragment dispatch costs.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -3567,8 +3667,9 @@ The next stages should address the costs the measurements leave exposed:
   changes; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
   unused generic exports, and proven constant outputs retain zero stride.
-  Constant attributes are packed once per emitter call. Component-level
-  liveness and more compact vertex layouts remain opportunities. Preserve
+  Constant attributes and common viewport transforms are prepared once
+  per emitter call. Component-level liveness and more compact vertex
+  layouts remain opportunities. Preserve
   built-in outputs and potentially read inputs when relative addressing is
   present.
 * Reduce legacy-VM branch and fetch overhead. Its generated code remains

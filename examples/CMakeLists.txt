@@ -114,12 +114,17 @@ endforeach ()
 
 # Compare private vertex emitters directly, including float defaults,
 # overlapping records and the color conversions retained by the fallback.
-foreach (bits 8 16 32)
+foreach (bits 8 16 32 scalar)
   add_executable(vertex_emit_test_${bits}
     vertex_emit_test.c ../src/tnl/t_vertex_generic.c)
   target_include_directories(vertex_emit_test_${bits} PRIVATE
     ../src/main ../src/glapi ../src/tnl)
-  target_compile_definitions(vertex_emit_test_${bits} PRIVATE CHAN_BITS=${bits})
+  if (bits STREQUAL "scalar")
+    target_compile_definitions(vertex_emit_test_${bits} PRIVATE
+      CHAN_BITS=8 MESA_VERTEX_EMIT_SCALAR=1)
+  else ()
+    target_compile_definitions(vertex_emit_test_${bits} PRIVATE CHAN_BITS=${bits})
+  endif ()
   target_link_libraries(vertex_emit_test_${bits} ${M_LIBRARY})
   add_test(NAME osmesa_vertex_emit_${bits} COMMAND vertex_emit_test_${bits})
 endforeach ()
@@ -464,6 +469,13 @@ foreach (variant portable sse2 native)
   add_test(NAME osmesa_shader_constant_emit_${variant}
     COMMAND shader_vertex_output_test --emit)
   set_tests_properties(osmesa_shader_constant_emit_${variant} PROPERTIES
+    ENVIRONMENT "${output_environment}")
+  add_test(NAME osmesa_shader_viewport_emit_arrays_${variant}
+    COMMAND shader_vertex_input_test --viewport)
+  add_test(NAME osmesa_shader_viewport_emit_${variant}
+    COMMAND shader_vertex_output_test --viewport)
+  set_tests_properties(osmesa_shader_viewport_emit_arrays_${variant}
+    osmesa_shader_viewport_emit_${variant} PROPERTIES
     ENVIRONMENT "${output_environment}")
   add_test(NAME osmesa_shader_vertex_stores_arrays_${variant}
     COMMAND shader_vertex_input_test --stores)

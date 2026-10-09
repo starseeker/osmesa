@@ -32,7 +32,19 @@
 #include "t_context.h"
 #include "t_vertex.h"
 #include "simple_list.h"
+#include <float.h>
 
+/* x87 float expressions may retain extended intermediates. Keep their
+ * scalar arithmetic rather than introducing SSE rounding at each step. */
+#if !defined(MESA_VERTEX_EMIT_SCALAR) && \
+    (!defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0) && \
+    (defined(__SSE2__) || defined(_M_X64) || \
+    (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define MESA_VERTEX_EMIT_SIMD 1
+#else
+#define MESA_VERTEX_EMIT_SIMD 0
+#endif
 
 
 /*
@@ -987,9 +999,9 @@ emit_float_attributes(GLcontext *ctx, GLuint count, GLubyte *v)
 }
 
 
-/* A constant field can be packed once only if emission cannot overwrite an
- * input or viewport matrix. Integer differences avoid overflowing range-end
- * addresses. The generic path preserves the original order for aliases. */
+/* Batch preparation requires that emission cannot overwrite an input or
+ * viewport matrix. Integer differences avoid overflowing range-end addresses.
+ * The generic path preserves the original order for aliases. */
 static GLboolean
 emit_ranges_overlap(const void *a, size_t asize, const void *b, size_t bsize)
 {
@@ -998,8 +1010,8 @@ emit_ranges_overlap(const void *a, size_t asize, const void *b, size_t bsize)
 }
 
 static GLboolean
-emit_constant_unaliased(const struct tnl_clipspace *vtx, GLuint count,
-                       const GLubyte *dest)
+emit_inputs_unaliased(const struct tnl_clipspace *vtx, GLuint count,
+                      const GLubyte *dest)
 {
     const size_t limit = (size_t) -1;
     size_t outputBytes;
@@ -1009,6 +1021,9 @@ emit_constant_unaliased(const struct tnl_clipspace *vtx, GLuint count,
     for (j = 0; j < vtx->attr_count; ++j) {
         const struct tnl_clipspace_attr *a = vtx->attr + j;
         size_t inputBytes = a->inputsize * sizeof(GLfloat);
+        if (a->vertoffset > vtx->vertex_size ||
+            a->vertattrsize > vtx->vertex_size - a->vertoffset)
+            return GL_FALSE;
         if (a->inputstride && count - 1 > (limit - inputBytes) / a->inputstride)
             return GL_FALSE;
         inputBytes += (size_t) (count - 1) * a->inputstride;
@@ -1088,7 +1103,7 @@ emit_constant_attributes(GLcontext *ctx, GLuint count, GLubyte *v)
         const GLubyte *input;
     } plan[_TNL_ATTRIB_MAX];
     GLuint i, j;
-    if (count < 2 || !emit_constant_unaliased(vtx, count, v)) {
+    if (count < 2 || !emit_inputs_unaliased(vtx, count, v)) {
         _tnl_generic_emit(ctx, count, v);
         return;
     }
@@ -1121,7 +1136,7 @@ static void NAME(GLcontext *ctx, GLuint count, GLubyte *v) \
     struct tnl_clipspace_attr *a = vtx->attr; \
     union emit_packed_value packed; \
     GLuint i; \
-    if (count < 2 || !emit_constant_unaliased(vtx, count, v)) { \
+    if (count < 2 || !emit_inputs_unaliased(vtx, count, v)) { \
         _tnl_generic_emit(ctx, count, v); \
         return; \
     } \
@@ -1140,6 +1155,79 @@ EMIT_CONSTANT_POSITION(insert_4f_viewport_4, 8, emit_viewport4_constant8)
 EMIT_CONSTANT_POSITION(insert_4f_viewport_4, 16, emit_viewport4_constant16)
 #undef EMIT_CONSTANT_POSITION
 
+#if MESA_VERTEX_EMIT_SIMD
+/* Prepare the viewport once per call, then transform XYZ together. Mask W
+ * before arithmetic and copy its original bits afterward: multiplying W by
+ * one or adding zero would change signed zero or a NaN payload. The scalar
+ * emitter remains the fallback for aliases and short/converted layouts. */
+static INLINE __m128
+emit_viewport_position(const GLfloat *in, GLuint size,
+                       __m128 scale, __m128 bias, __m128 xyz)
+{
+    __m128 value, result;
+    if (size == 4)
+        value = _mm_loadu_ps(in);
+    else {
+        const __m128 xy = _mm_castsi128_ps(_mm_loadl_epi64((const __m128i *) in));
+        const __m128 zw = _mm_unpacklo_ps(_mm_load_ss(in + 2), _mm_set_ss(1.0f));
+        value = _mm_movelh_ps(xy, zw);
+    }
+    result = _mm_add_ps(_mm_mul_ps(scale, _mm_and_ps(value, xyz)), bias);
+    return _mm_or_ps(_mm_and_ps(result, xyz), _mm_andnot_ps(xyz, value));
+}
+
+/* NR and PACKED are compile-time layout choices. Keep one vertex-major
+ * loop, including overlapping output fields, and copy no record padding.
+ * Bind source cursors, strides and destinations after any color converter
+ * has run. None of these values survives a call or viewport/state change. */
+#define EMIT_VIEWPORT_BATCH(NR, PACKED, SIZE, NAME) \
+static void NAME(GLcontext *ctx, GLuint count, GLubyte *v) \
+{ \
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx); \
+    struct tnl_clipspace_attr *a = vtx->attr; \
+    const GLubyte *input[NR]; \
+    GLuint strides[NR], offsets[NR], i, j; \
+    const GLuint stride = vtx->vertex_size; \
+    union emit_packed_value packed; \
+    __m128 scale, bias; \
+    const __m128 xyz = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)); \
+    if (count < 2 || !emit_inputs_unaliased(vtx, count, v)) { \
+        _tnl_generic_emit(ctx, count, v); \
+        return; \
+    } \
+    if (PACKED) a[1].emit(a + 1, packed.bytes, (const GLfloat *) a[1].inputptr); \
+    for (j = 0; j < NR; ++j) { \
+        input[j] = a[j].inputptr; \
+        strides[j] = a[j].inputstride; \
+        offsets[j] = a[j].vertoffset; \
+    } \
+    scale = _mm_set_ps(0, a[0].vp[10], a[0].vp[5], a[0].vp[0]); \
+    bias = _mm_set_ps(0, a[0].vp[14], a[0].vp[13], a[0].vp[12]); \
+    for (i = 0; i < count; ++i, v += stride) { \
+        const __m128 position = emit_viewport_position((const GLfloat *) input[0], \
+                                                       SIZE, scale, bias, xyz); \
+        _mm_storeu_ps((GLfloat *) (v + offsets[0]), position); \
+        for (j = 1; j < NR; ++j) { \
+            if (PACKED) memcpy(v + offsets[j], packed.bytes, PACKED); \
+            else memcpy(v + offsets[j], input[j], 16); \
+        } \
+        for (j = 0; j < NR; ++j) input[j] += strides[j]; \
+    } \
+    for (j = 0; j < NR; ++j) a[j].inputptr = (GLubyte *) input[j]; \
+}
+EMIT_VIEWPORT_BATCH(2, 0, 4, emit_viewport_batch_float1)
+EMIT_VIEWPORT_BATCH(3, 0, 4, emit_viewport_batch_float2)
+EMIT_VIEWPORT_BATCH(4, 0, 4, emit_viewport_batch_float3)
+EMIT_VIEWPORT_BATCH(5, 0, 4, emit_viewport_batch_float4)
+EMIT_VIEWPORT_BATCH(2, 4, 3, emit_viewport_batch3_constant4)
+EMIT_VIEWPORT_BATCH(2, 8, 3, emit_viewport_batch3_constant8)
+EMIT_VIEWPORT_BATCH(2, 16, 3, emit_viewport_batch3_constant16)
+EMIT_VIEWPORT_BATCH(2, 4, 4, emit_viewport_batch4_constant4)
+EMIT_VIEWPORT_BATCH(2, 8, 4, emit_viewport_batch4_constant8)
+EMIT_VIEWPORT_BATCH(2, 16, 4, emit_viewport_batch4_constant16)
+#undef EMIT_VIEWPORT_BATCH
+#endif
+
 /* Use the codegen paths to select one of a number of hardwired
  * fastpaths.
  */
@@ -1148,6 +1236,11 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
     struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
     tnl_emit_func func = NULL;
     GLboolean floatLayout = GL_FALSE;
+#if MESA_VERTEX_EMIT_SIMD
+    const char *disableViewport = getenv("OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT");
+    const GLboolean viewportSimd =
+        !(disableViewport && disableViewport[0] && disableViewport[0] != '0');
+#endif
 
     /* Does it fit a hardwired fastpath?  Help! this is growing out of
      * control!
@@ -1214,6 +1307,15 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
                     emit_viewport4_float4_float4_float4_float4
                 };
                 func = emitters[vtx->attr_count - 2];
+#if MESA_VERTEX_EMIT_SIMD
+                if (viewportSimd) {
+                    static const tnl_emit_func batches[] = {
+                        emit_viewport_batch_float1, emit_viewport_batch_float2,
+                        emit_viewport_batch_float3, emit_viewport_batch_float4
+                    };
+                    func = batches[vtx->attr_count - 2];
+                }
+#endif
             }
         }
     }
@@ -1233,9 +1335,22 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
                     {emit_viewport4_constant4, emit_viewport4_constant8, emit_viewport4_constant16}
                 };
                 const GLuint size = vtx->attr[1].vertattrsize;
-                if (size == 4 || size == 8 || size == 16)
+                if (size == 4 || size == 8 || size == 16) {
                     func = emitters[vtx->attr[0].emit == insert_4f_viewport_4]
                                    [size == 4 ? 0 : size == 8 ? 1 : 2];
+#if MESA_VERTEX_EMIT_SIMD
+                    if (viewportSimd) {
+                        static const tnl_emit_func batches[2][3] = {
+                            {emit_viewport_batch3_constant4, emit_viewport_batch3_constant8,
+                             emit_viewport_batch3_constant16},
+                            {emit_viewport_batch4_constant4, emit_viewport_batch4_constant8,
+                             emit_viewport_batch4_constant16}
+                        };
+                        func = batches[vtx->attr[0].emit == insert_4f_viewport_4]
+                                      [size == 4 ? 0 : size == 8 ? 1 : 2];
+                    }
+#endif
+                }
             }
         }
     }
