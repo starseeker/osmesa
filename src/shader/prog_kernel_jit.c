@@ -130,6 +130,9 @@ cleanup:
 void
 _mesa_kernel_native_create(struct mesa_kernel *k)
 {
+    /* Sampling remains with the C packet scheduler. Native arithmetic
+     * ranges can be added without embedding mutable sampler state. */
+    if (k->texture_count) return;
 #ifdef KERNEL_NATIVE_X64
     const char *enable = getenv("OSMESA_KERNEL_JIT");
     if (k->count > k->uniform_count + k->input_count &&

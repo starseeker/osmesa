@@ -106,6 +106,20 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
+add_executable(shader_texture_test shader_texture_test.c)
+target_link_libraries(shader_texture_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_texture_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_texture COMMAND shader_texture_test)
+add_test(NAME osmesa_shader_texture_scalar COMMAND shader_texture_test --scalar)
+add_test(NAME osmesa_shader_texture_portable COMMAND shader_texture_test)
+set_tests_properties(osmesa_shader_texture_portable PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_KERNEL_SIMD=1")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_texture_native COMMAND shader_texture_test)
+  set_tests_properties(osmesa_shader_texture_native PROPERTIES
+    ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+endif ()
+
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)
 target_link_libraries(shader_lifecycle_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_lifecycle_test PRIVATE GL_DLL_IMPORTS)

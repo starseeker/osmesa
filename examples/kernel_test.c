@@ -234,6 +234,108 @@ quad_derivatives(void)
     return 0;
 }
 
+struct sample_check {
+    GLuint calls, masks[2], pc[2];
+};
+
+static void
+test_sample(void *data, GLuint pc, GLuint mask,
+            const GLfloat coords[4][4], GLfloat colors[4][4])
+{
+    struct sample_check *check = (struct sample_check *) data;
+    GLuint lane, c;
+    if (check->calls < 2) {
+        check->masks[check->calls] = mask;
+        check->pc[check->calls] = pc;
+    }
+    ++check->calls;
+    for (lane = 0; lane < 4; ++lane)
+        if (mask & (1u << lane))
+            for (c = 0; c < 4; ++c)
+                colors[lane][c] = coords[lane][c] + 10.0f;
+}
+
+static int
+texture_packets(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[6];
+    GLuint variant;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+    p.Instructions = inst;
+    p.NumInstructions = 6;
+    instruction(inst, OPCODE_TEX, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+    inst[0].SrcReg[0].Index = FRAG_ATTRIB_VAR0;
+    instruction(inst + 1, OPCODE_ADD, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+    inst[1].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[1].SrcReg[1].File = PROGRAM_TEMPORARY;
+    instruction(inst + 2, OPCODE_TEX, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+    inst[2].SrcReg[0].File = PROGRAM_TEMPORARY;
+    instruction(inst + 3, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[3].SrcReg[0].File = PROGRAM_TEMPORARY;
+    /* A wholly dead third sample must vanish, including its callback. */
+    instruction(inst + 4, OPCODE_TEX, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    instruction(inst + 5, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    for (variant = 0; variant < 3; ++variant) {
+        struct mesa_kernel *k = _mesa_kernel_create(&p);
+        struct sample_check check = {0};
+        GLfloat (*values)[4];
+        GLuint i, lane, c;
+        CHECK(k && k->texture_count == 2 && !k->native);
+        if (!variant) k->simd = GL_FALSE;
+        values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+        CHECK(values);
+        _mesa_kernel_prepare(k, &p, NULL, values);
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                for (lane = 0; lane < 4; ++lane)
+                    values[i][lane] = 4.0f * lane + k->nodes[i].component;
+        _mesa_kernel_execute_textured(k, values, 5, test_sample, &check);
+        CHECK(check.calls == 2 && check.pc[0] == 0 && check.pc[1] == 2);
+        CHECK(check.masks[0] == 5 && check.masks[1] == 5);
+        for (c = 0; c < 4; ++c)
+            if (k->output[FRAG_RESULT_COLR][c] != MESA_KERNEL_NONE)
+                for (lane = 0; lane < 4; ++lane)
+                    CHECK(values[k->output[FRAG_RESULT_COLR][c]][lane] ==
+                        (lane % 2 ? 0.0f : 30.0f + 8.0f * lane + 2.0f * c));
+        free(values);
+        _mesa_kernel_destroy(k);
+        /* Exercise a sample whose first live channel is not red. */
+        if (variant == 1) inst[3].DstReg.WriteMask = WRITEMASK_W;
+    }
+    instruction(inst, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+    inst[0].CondUpdate = 1;
+    instruction(inst + 1, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+    inst[1].SrcReg[0].File = PROGRAM_UNDEFINED;
+    inst[1].DstReg.CondMask = COND_GT;
+    inst[1].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    inst[1].BranchTarget = 3;
+    instruction(inst + 2, OPCODE_TEX, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    instruction(inst + 3, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    instruction(inst + 4, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    p.NumInstructions = 5;
+    {
+        struct mesa_kernel *k = _mesa_kernel_create(&p);
+        struct sample_check check = {0};
+        GLfloat (*values)[4];
+        GLuint i, lane;
+        CHECK(k && k->texture_count == 1);
+        values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+        CHECK(values);
+        _mesa_kernel_prepare(k, &p, NULL, values);
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                for (lane = 0; lane < 4; ++lane) values[i][lane] = (GLfloat) lane - 1;
+        _mesa_kernel_execute_textured(k, values, 5, test_sample, &check);
+        CHECK(check.calls == 1 && check.masks[0] == 4 && check.pc[0] == 2);
+        free(values);
+        _mesa_kernel_destroy(k);
+    }
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -561,6 +663,7 @@ int main(void)
         CHECK(a && old && cache_value(old, &p, 3.0f));
         _mesa_kernel_cache_release(a);
     }
+    CHECK(texture_packets() == 0);
     puts("Kernel compiler, cache lifetimes, portable and SIMD execution passed");
     return 0;
 }

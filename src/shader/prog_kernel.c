@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  *
  * Lower the existing Mesa instruction stream to component SSA. This is
- * intentionally a bounded arithmetic compiler: rejection is atomic and
+ * intentionally a bounded arithmetic/texture compiler: rejection is atomic and
  * callers keep the established interpreter for unsupported programs.
  */
 #include "glheader.h"
@@ -30,6 +30,7 @@ struct kernel_builder {
     GLuint capacity;
     GLboolean failed;
     GLuint condition[4];
+    GLuint texture_serial;
 };
 
 static GLuint
@@ -38,6 +39,7 @@ kernel_arity(enum mesa_kernel_op op)
     if (op <= MESA_K_PARAM) return 0;
     if (op <= MESA_K_RSQ) return 1;
     if (op == MESA_K_SELECT) return 3;
+    if (op == MESA_K_TEXTURE) return 5;
     return 2;
 }
 
@@ -75,7 +77,8 @@ kernel_intern(struct kernel_builder *b, struct mesa_kernel_node node)
 
     if (b->failed) return MESA_KERNEL_NONE;
     node.uniform = node.op != MESA_K_INPUT &&
-        node.op != MESA_K_DDX && node.op != MESA_K_DDY;
+        node.op != MESA_K_DDX && node.op != MESA_K_DDY &&
+        node.op != MESA_K_TEXTURE;
     for (i = 0; i < arity; ++i) {
         if (node.src[i] >= k->count) {
             b->failed = GL_TRUE;
@@ -321,6 +324,32 @@ kernel_component(struct kernel_builder *b,
     return kernel_op(b, op, a, c, 0);
 }
 
+static void
+kernel_texture(struct kernel_builder *b, const struct prog_instruction *inst,
+               GLuint pc, GLuint active, GLuint value[4])
+{
+    struct mesa_kernel_node n;
+    GLuint c;
+    if (b->source->Target != GL_FRAGMENT_PROGRAM_ARB ||
+        inst->TexSrcUnit >= MAX_TEXTURE_IMAGE_UNITS) {
+        b->failed = GL_TRUE;
+        return;
+    }
+    memset(&n, 0, sizeof(n));
+    n.op = MESA_K_TEXTURE;
+    n.file = pc;
+    n.index = b->texture_serial++;
+    /* Resolve all coordinates before publishing any destination channel:
+     * texture instructions can overwrite their own coordinate register. */
+    for (c = 0; c < 4; ++c) n.src[c] = kernel_source(b, inst->SrcReg, c);
+    n.src[4] = active;
+    for (c = 0; c < 4; ++c)
+        if (inst->DstReg.WriteMask & (1u << c)) {
+            n.component = c;
+            value[c] = kernel_intern(b, n);
+        }
+}
+
 static GLboolean
 kernel_opcode_supported(gl_inst_opcode op)
 {
@@ -332,6 +361,7 @@ kernel_opcode_supported(gl_inst_opcode op)
     case OPCODE_SNE: case OPCODE_SLT: case OPCODE_SLE: case OPCODE_SGT:
     case OPCODE_SGE:
     case OPCODE_DDX: case OPCODE_DDY:
+    case OPCODE_TEX: case OPCODE_TXP: case OPCODE_TXB:
         return GL_TRUE;
     default:
         return GL_FALSE;
@@ -390,6 +420,70 @@ kernel_group_inputs(struct mesa_kernel *k)
     return GL_TRUE;
 }
 
+/* Compact surviving samples and partition the schedule around them. All
+ * channels of a sample are adjacent: coordinates were resolved once before
+ * constructing its channel nodes. A dead sample allocates no runtime state. */
+static GLboolean
+kernel_texture_stages(struct mesa_kernel *k)
+{
+    GLuint i, c, serial = MESA_KERNEL_NONE, first;
+    for (i = 0; i < k->count; ++i) {
+        const struct mesa_kernel_node *n = k->nodes + i;
+        if (n->op == MESA_K_TEXTURE && n->index != serial) {
+            serial = n->index;
+            ++k->texture_count;
+        }
+    }
+    if (!k->texture_count) return GL_TRUE;
+    k->textures = (struct mesa_kernel_texture *)
+        calloc(k->texture_count, sizeof(*k->textures));
+    k->stages = (struct mesa_kernel_stage *)
+        calloc(2 * k->texture_count + 1, sizeof(*k->stages));
+    if (!k->textures || !k->stages) return GL_FALSE;
+    serial = MESA_KERNEL_NONE;
+    c = 0;
+    for (i = 0; i < k->count; ++i) {
+        struct mesa_kernel_node *n = k->nodes + i;
+        struct mesa_kernel_texture *t;
+        if (n->op != MESA_K_TEXTURE) continue;
+        if (n->index != serial) {
+            serial = n->index;
+            t = k->textures + c++;
+            t->instruction = n->file;
+            t->first = i;
+            memcpy(t->source, n->src, sizeof(t->source));
+            memset(t->result, 0xff, sizeof(t->result));
+        }
+        n->index = c - 1;
+        k->textures[n->index].result[n->component] = i;
+    }
+    first = k->uniform_count + k->input_count;
+    for (i = first; i < k->count; ++i) {
+        const GLuint id = k->schedule[i];
+        const struct mesa_kernel_node *n = k->nodes + id;
+        struct mesa_kernel_stage *stage;
+        if (n->op != MESA_K_TEXTURE) continue;
+        if (first < i) {
+            stage = k->stages + k->stage_count++;
+            stage->first = first;
+            stage->end = i;
+            stage->texture = MESA_KERNEL_NONE;
+        }
+        if (k->textures[n->index].first == id) {
+            stage = k->stages + k->stage_count++;
+            stage->texture = n->index;
+        }
+        first = i + 1;
+    }
+    if (first < k->count) {
+        struct mesa_kernel_stage *stage = k->stages + k->stage_count++;
+        stage->first = first;
+        stage->end = k->count;
+        stage->texture = MESA_KERNEL_NONE;
+    }
+    return GL_TRUE;
+}
+
 /* Mark from observable outputs, then compact in topological order.
  * Unused components and intermediate moves disappear before execution. */
 static GLboolean
@@ -444,7 +538,7 @@ kernel_compact(struct mesa_kernel *k)
     for (i = 0; i < k->count; ++i)
         if (!k->nodes[i].uniform && k->nodes[i].op > MESA_K_PARAM)
             k->schedule[count++] = i;
-    return kernel_group_inputs(k);
+    return kernel_group_inputs(k) && kernel_texture_stages(k);
 }
 
 struct mesa_kernel *
@@ -586,9 +680,14 @@ _mesa_kernel_create(const struct gl_program *program)
             destination = k->output[inst->DstReg.Index];
         else break;
         /* Fetch before publishing: a swizzled write may alias its source. */
-        for (c = 0; c < 4; ++c)
-            if (inst->DstReg.WriteMask & (1u << c))
-                value[c] = kernel_component(b, inst, c);
+        if (inst->Opcode == OPCODE_TEX || inst->Opcode == OPCODE_TXP ||
+            inst->Opcode == OPCODE_TXB)
+            kernel_texture(b, inst, pc, active, value);
+        else
+            for (c = 0; c < 4; ++c)
+                if (inst->DstReg.WriteMask & (1u << c))
+                    value[c] = kernel_component(b, inst, c);
+        if (b->failed) break;
         for (c = 0; c < 4; ++c)
             if (inst->DstReg.WriteMask & (1u << c)) {
                 /* An unwritten component is undefined in the source
@@ -638,11 +737,12 @@ _mesa_kernel_create(const struct gl_program *program)
         if (stats && stats[0] && stats[0] != '0')
             fprintf(stderr, "OSMesa kernel: stage=%s instructions=%u "
                     "values=%u uniform=%u inputs=%u accepted=%u pc=%u "
-                    "native_bytes=%lu\n",
+                    "textures=%u native_bytes=%lu\n",
                 program->Target == GL_VERTEX_PROGRAM_ARB ? "vertex" :
                 "fragment", program->NumInstructions, k ? k->count : 0,
                 k ? k->uniform_count : 0, k ? k->input_count : 0,
-                k != NULL, pc, (unsigned long) (k ? k->native_size : 0));
+                k != NULL, pc, k ? k->texture_count : 0,
+                (unsigned long) (k ? k->native_size : 0));
     }
     free(b->hash);
     free(b);
@@ -657,6 +757,8 @@ _mesa_kernel_destroy(struct mesa_kernel *kernel)
     free(kernel->nodes);
     free(kernel->schedule);
     free(kernel->input_groups);
+    free(kernel->textures);
+    free(kernel->stages);
     free(kernel);
 }
 
@@ -690,12 +792,12 @@ _mesa_kernel_prepare(const struct mesa_kernel *k,
     }
 }
 
-void
-_mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
+static void
+kernel_run_range(const struct mesa_kernel *k, GLfloat (*values)[4],
+                 GLuint first, GLuint end)
 {
     GLuint step, lane;
-    for (step = k->uniform_count + k->input_count;
-         step < k->count; ++step) {
+    for (step = first; step < end; ++step) {
         GLuint i = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + i;
         GLuint arity = kernel_arity(n->op);
@@ -717,18 +819,23 @@ _mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
 }
 
 void
-_mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
+_mesa_kernel_run(const struct mesa_kernel *k, GLfloat (*values)[4])
 {
-    if (k->count == k->uniform_count + k->input_count) return;
-    if (k->native) { k->native(values); return; }
+    ASSERT(!k->texture_count);
+    kernel_run_range(k, values, k->uniform_count + k->input_count, k->count);
+}
+
+static void
+kernel_execute_range(const struct mesa_kernel *k, GLfloat (*values)[4],
+                     GLuint first, GLuint end)
+{
 #if KERNEL_SSE2
     GLuint step;
     const __m128 zero = _mm_setzero_ps();
     const __m128 one = _mm_set1_ps(1.0f);
     const __m128 sign = _mm_set1_ps(-0.0f);
-    if (!k->simd) { _mesa_kernel_run(k, values); return; }
-    for (step = k->uniform_count + k->input_count;
-         step < k->count; ++step) {
+    if (!k->simd) { kernel_run_range(k, values, first, end); return; }
+    for (step = first; step < end; ++step) {
         GLuint i = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + i;
         __m128 a, b = zero, c, result;
@@ -789,6 +896,46 @@ _mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
         _mm_storeu_ps(values[i], result);
     }
 #else
-    _mesa_kernel_run(k, values);
+    kernel_run_range(k, values, first, end);
 #endif
+}
+
+void
+_mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
+{
+    ASSERT(!k->texture_count);
+    if (k->count == k->uniform_count + k->input_count) return;
+    if (k->native) { k->native(values); return; }
+    kernel_execute_range(k, values, k->uniform_count + k->input_count, k->count);
+}
+
+void
+_mesa_kernel_execute_textured(const struct mesa_kernel *k, GLfloat (*values)[4],
+    GLuint mask, mesa_kernel_sample_func sample, void *data)
+{
+    GLuint step, c, lane;
+    ASSERT(k->texture_count && sample);
+    for (step = 0; step < k->stage_count; ++step) {
+        const struct mesa_kernel_stage *stage = k->stages + step;
+        if (stage->texture == MESA_KERNEL_NONE) {
+            kernel_execute_range(k, values, stage->first, stage->end);
+        } else {
+            const struct mesa_kernel_texture *t = k->textures + stage->texture;
+            GLfloat coords[4][4], colors[4][4] = {{0}};
+            GLuint active = 0;
+            for (lane = 0; lane < 4; ++lane) {
+                if ((mask & (1u << lane)) && values[t->source[4]][lane] != 0.0f)
+                    active |= 1u << lane;
+                for (c = 0; c < 4; ++c)
+                    coords[lane][c] = values[t->source[c]][lane];
+            }
+            /* Predicated-out lanes must never reach a sampler: their
+             * coordinates may be invalid even when the final SELECT is safe. */
+            if (active) sample(data, t->instruction, active, coords, colors);
+            for (c = 0; c < 4; ++c)
+                if (t->result[c] != MESA_KERNEL_NONE)
+                    for (lane = 0; lane < 4; ++lane)
+                        values[t->result[c]][lane] = colors[lane][c];
+        }
+    }
 }

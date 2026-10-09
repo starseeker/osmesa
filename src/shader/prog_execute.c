@@ -515,6 +515,7 @@ struct gl_program_fast {
     struct mesa_kernel_cache_entry *kernelCache;
     GLfloat (*kernelValues)[4];
     GLboolean kernelFragmentBatch;
+    GLcontext *ctx;
 };
 
 static GLboolean
@@ -691,8 +692,8 @@ _mesa_create_fast_program(GLcontext *ctx,
 {
     struct gl_program_fast *fast;
     GLuint i;
+    GLboolean legacySupported = GL_TRUE;
 
-    (void) ctx;
     if (!program || !machine || !program->NumInstructions)
 	return NULL;
     {
@@ -718,6 +719,7 @@ _mesa_create_fast_program(GLcontext *ctx,
     }
     fast->count = program->NumInstructions;
     fast->machine = machine;
+    fast->ctx = ctx;
     /* NV vertex programs define invocation register initialization
      * differently.  Keep them on the scalar VM; GLSL and ARB vertex
      * programs use the ARB target and are safe candidates for lockstep
@@ -837,6 +839,7 @@ _mesa_create_fast_program(GLcontext *ctx,
 	    }
 	}
     }
+compile_kernel:
     {
         const char *enable = getenv("OSMESA_SHADER_KERNEL");
         const char *disable;
@@ -861,11 +864,18 @@ _mesa_create_fast_program(GLcontext *ctx,
             }
         }
     }
+    if (!legacySupported && !fast->kernel) {
+        _mesa_destroy_fast_program(fast);
+        return NULL;
+    }
     return fast;
 
 unsupported:
-    _mesa_destroy_fast_program(fast);
-    return NULL;
+    free(fast->instructions);
+    fast->instructions = NULL;
+    fast->batchSupported = fast->fragmentSimdSupported = GL_FALSE;
+    legacySupported = GL_FALSE;
+    goto compile_kernel;
 }
 
 void
@@ -928,7 +938,7 @@ _mesa_execute_constant_fragment(const struct gl_program_fast *program,
     const struct mesa_kernel *k = program ? program->kernel : NULL;
     GLuint group, c, lane, base;
     GLuint zeroInputs[4], zeroCount = 0;
-    if (!k || k->quad || k->output_count != 1 ||
+    if (!k || k->quad || k->texture_count || k->output_count != 1 ||
         k->output_attributes[0] != FRAG_RESULT_COLR)
         return GL_FALSE;
     for (c = 0; c < 4; ++c)
@@ -1134,7 +1144,7 @@ _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
     GLuint inputCount = 0, group, c, base, lane;
     GLfloat q, dq, reciprocal[4] = {0.0f};
     GLboolean fixedQ, firstPacket = GL_TRUE;
-    if (!k || k->quad || k->output_count != 1 ||
+    if (!k || k->quad || k->texture_count || k->output_count != 1 ||
         k->output_attributes[0] != FRAG_RESULT_COLR ||
         (k->inputs & ~span->available))
         return GL_FALSE;
@@ -1278,6 +1288,45 @@ _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
     return GL_TRUE;
 }
 
+/* Keep the existing sampler/LOD contract while packetizing surrounding
+ * arithmetic. Sampler uniforms rewrite TexSrcUnit in place, so fetch the
+ * current instruction instead of caching its resolved unit in the kernel. */
+static void
+fast_kernel_sample(void *data, GLuint pc, GLuint mask,
+                   const GLfloat coords[4][4], GLfloat colors[4][4])
+{
+    const struct gl_program_fast *program = (const struct gl_program_fast *) data;
+    const struct gl_program_machine *machine = program->machine;
+    const struct prog_instruction *inst = machine->CurProgram->Instructions + pc;
+    GLuint lane;
+    for (lane = 0; lane < 4; ++lane) {
+        GLfloat coord[4], bias = 0.0f;
+        if (!(mask & (1u << lane))) continue;
+        COPY_4V(coord, coords[lane]);
+        if (inst->Opcode == OPCODE_TXP && coord[3] != 0.0f) {
+            coord[0] /= coord[3];
+            coord[1] /= coord[3];
+            coord[2] /= coord[3];
+        } else if (inst->Opcode == OPCODE_TXB) {
+            const struct gl_texture_unit *unit =
+                program->ctx->Texture.Unit + inst->TexSrcUnit;
+            bias = unit->LodBias + coord[3];
+            if (unit->_Current) bias += unit->_Current->LodBias;
+        }
+        fetch_texel(program->ctx, machine, inst, coord, bias, colors[lane]);
+    }
+}
+
+static INLINE void
+fast_kernel_execute_fragment(const struct gl_program_fast *program, GLuint mask)
+{
+    if (program->kernel->texture_count)
+        _mesa_kernel_execute_textured(program->kernel, program->kernelValues,
+            mask, fast_kernel_sample, (void *) program);
+    else
+        _mesa_kernel_execute(program->kernel, program->kernelValues);
+}
+
 static void
 fast_kernel_fragment(const struct gl_program_fast *program,
                      const GLuint columns[4], GLboolean single)
@@ -1288,7 +1337,7 @@ fast_kernel_fragment(const struct gl_program_fast *program,
 #if MESA_FAST_PROGRAM_SIMD
     if (k->simd && !single) {
         fast_kernel_fragment_inputs(program, columns);
-        _mesa_kernel_execute(k, program->kernelValues);
+        fast_kernel_execute_fragment(program, 15);
         return;
     }
 #endif
@@ -1316,7 +1365,7 @@ fast_kernel_fragment(const struct gl_program_fast *program,
             for (lane = 1; lane < 4; ++lane)
                 program->kernelValues[i][lane] = program->kernelValues[i][0];
     }
-    _mesa_kernel_execute(k, program->kernelValues);
+    fast_kernel_execute_fragment(program, single ? 1 : 15);
 }
 
 GLbitfield
@@ -1405,7 +1454,7 @@ _mesa_execute_fast_fragment_quad(const struct gl_program_fast *program,
             }
         }
     }
-    _mesa_kernel_execute(k, program->kernelValues);
+    fast_kernel_execute_fragment(program, 15);
     for (step = 0; step < k->output_count; ++step) {
         GLuint attr = k->output_attributes[step];
         GLuint c;
@@ -1688,6 +1737,10 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
         fast_kernel_single(program);
         return GL_TRUE;
     }
+    /* Kernel-only programs can still reach points/lines or other adapters
+     * without spatial helper lanes. Retain the complete VM for that case. */
+    if (!program->instructions)
+        return _mesa_execute_program(program->ctx, machine->CurProgram, machine);
 
     for (pc = 0; pc < program->count; ++pc) {
 	const struct gl_fast_instruction *instruction =

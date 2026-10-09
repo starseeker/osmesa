@@ -17,12 +17,12 @@ enum mesa_kernel_op {
     MESA_K_NEG, MESA_K_ABS, MESA_K_FLOOR, MESA_K_RCP, MESA_K_RSQ,
     MESA_K_ADD, MESA_K_SUB, MESA_K_MUL, MESA_K_MIN, MESA_K_MAX,
     MESA_K_EQ, MESA_K_NE, MESA_K_LT, MESA_K_LE, MESA_K_GT, MESA_K_GE,
-    MESA_K_SELECT
+    MESA_K_SELECT, MESA_K_TEXTURE
 };
 
 struct mesa_kernel_node {
     enum mesa_kernel_op op;
-    GLuint src[3];
+    GLuint src[5]; /* texture coordinates xyzw and the branch predicate */
     GLuint file, index, component;
     GLfloat literal;
     GLboolean uniform;
@@ -36,6 +36,21 @@ struct mesa_kernel_input {
     GLuint attribute;
     GLuint value[4];
 };
+
+/* A sample produces all live channels in one callback. Instruction indices
+ * identify sampler state in the current program, never in a cached context. */
+struct mesa_kernel_texture {
+    GLuint instruction, first;
+    GLuint source[5], result[4];
+};
+
+struct mesa_kernel_stage {
+    GLuint first, end;
+    GLuint texture; /* MESA_KERNEL_NONE for an arithmetic range */
+};
+
+typedef void (*mesa_kernel_sample_func)(void *data, GLuint instruction,
+    GLuint mask, const GLfloat coords[4][4], GLfloat colors[4][4]);
 
 struct mesa_kernel {
     struct mesa_kernel_node *nodes;
@@ -61,6 +76,10 @@ struct mesa_kernel {
     /* Cross-lane operations require a spatial quad: (0,0), (1,0),
      * (0,1), (1,1). Coverage suppresses stores, never helper evaluation. */
     GLboolean quad;
+    struct mesa_kernel_texture *textures;
+    GLuint texture_count;
+    struct mesa_kernel_stage *stages;
+    GLuint stage_count;
 };
 
 extern struct mesa_kernel *
@@ -82,6 +101,12 @@ _mesa_kernel_run(const struct mesa_kernel *kernel, GLfloat (*values)[4]);
 extern void
 _mesa_kernel_execute(const struct mesa_kernel *kernel,
                      GLfloat (*values)[4]);
+
+/* Texture state and coverage belong to the invocation, not the shared
+ * compiled object. Spatial quads pass all helper lanes in mask. */
+extern void
+_mesa_kernel_execute_textured(const struct mesa_kernel *kernel,
+    GLfloat (*values)[4], GLuint mask, mesa_kernel_sample_func sample, void *data);
 
 extern void _mesa_kernel_native_create(struct mesa_kernel *kernel);
 extern void _mesa_kernel_native_destroy(struct mesa_kernel *kernel);

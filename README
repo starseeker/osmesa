@@ -83,6 +83,19 @@ depth and multiple render-target outputs. Points, lines and pixel
 rectangles still use the previous path for computed derivatives.
 Bounded, nonrecursive subroutines are inlined, including per-lane early
 returns. Loops and indirect register addressing still use the older VM.
+Fragment TEX, TXP and TXB instructions now divide the packet schedule
+into arithmetic ranges and texture callbacks. Live sample channels share
+one callback; dead samples disappear and inactive branch lanes never
+reach the sampler. The existing C samplers handle projection, bias,
+filtering and texture formats. Callbacks resolve sampler units and texture
+state from the current invocation, including sampler uniforms changed
+after compilation. Constant-coordinate samples still run per invocation.
+Computed derivatives of texture results use the spatial quad path.
+Implicit LOD retains the old VM's limitations: direct legacy texture
+inputs can supply plane derivatives; generic or computed coordinates
+otherwise use its LOD/bias callback. Native requests currently execute
+textured kernels with C/SSE2 arithmetic ranges and C sampling. Generating
+native arithmetic ranges around those callbacks is a separate next step.
 Complete uniform-color and pass-through fragment programs can copy span
 colors directly, retaining the normal depth, stencil and blend pipeline.
 Long triangle spans can also reuse a pure color kernel result when its
@@ -100,12 +113,13 @@ reciprocals and derivative inputs. Exactly invariant components remain in
 scratch after their first evaluation. Set OSMESA_DISABLE_DIRECT_SPANS=1
 for comparisons; the fragment counters include direct_spans and
 direct_fragments. Built-in color/fog/window inputs and computed
-derivatives keep their existing adapters.
+derivatives and texture-sampling kernels keep their existing adapters.
 Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
 Other SSE2 packets transpose grouped live inputs and complete output
 vectors; short vertex attributes retain their OpenGL component defaults.
-`OSMESA_KERNEL_STATS=1` reports compilation acceptance and live value counts.
+`OSMESA_KERNEL_STATS=1` reports compilation acceptance, live value counts
+and the number of surviving texture samples.
 The backend is opt-in while its execution and compilation costs are being
 evaluated. Unsupported programs keep the established interpreter paths.
 Immutable kernels are cached by program version and backend options and
@@ -419,6 +433,17 @@ That small wire workload showed no material end-to-end speedup. The PoP
 vertex result above is a focused shader benchmark, not an application
 throughput claim.
 
+Texture packet validation compares twenty-one shader cases across byte
+and float framebuffers, including 1D/2D/3D, cube-map and shadow textures,
+dependent samples, branch masks, sampler changes, subimage updates,
+projection, mipmap bias, depth, alpha, blending and stencil state. Points
+and lines exercise scalar adapters; finite differences independently
+check derivatives of sampled colors. Discard and loops retain the old VM.
+All 31 JIT-build and 23 non-JIT CTests pass, as do the six focused
+ASan/UBSan compiler/texture tests. Obol passes 474 tests with six skips
+on the existing, SSA and native-requested backends; its four CAD/SG RGB
+outputs remain byte-identical across them.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
@@ -429,9 +454,10 @@ The next stages should address the costs the measurements leave exposed:
   arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
-* Extend packet execution to texture sampling and structured loops before
-  treating the native path as a general GLSL backend. Keep unsupported
-  programs on the existing VM and validate each extension against it.
+* Extend native generation to arithmetic ranges around texture callbacks,
+  then measure packet sampler calls and implicit LOD for computed inputs.
+  Structured loops still need a bounded packet control-flow model. Keep
+  unsupported programs on the existing VM and validate each extension.
 * Add wider ISA variants and tile workers after the packet/raster contract
   is stable. Tile ownership must preserve primitive order for blending;
   worker state must use draw snapshots and private scratch.
@@ -440,8 +466,8 @@ The slang frontend, component IR, C executor and optional DynASM emitter
 provide a self-contained base for that work. A new frontend or an external
 compiler runtime is not required. Triangle spatial quads now share
 paired-row tiles with early tests; framebuffer operations still consume
-spans. Direct tile rasterization, texture/loop kernel support and parallel
-tile execution remain future stages.
+spans. Direct tile rasterization, native texture stages, structured loops
+and parallel tile execution remain future stages.
 
 
 --------------------------------------------------------------------------------
