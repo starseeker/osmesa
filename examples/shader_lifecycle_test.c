@@ -1,0 +1,165 @@
+/* Public domain. Exercise cached shaders across program/context changes. */
+#define GL_GLEXT_PROTOTYPES
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include <OSMesa/gl.h>
+#include <OSMesa/glext.h>
+#include <OSMesa/osmesa.h>
+
+#define WIDTH 33
+#define HEIGHT 17
+
+static GLuint
+compile(GLenum type, const char *text)
+{
+    GLuint shader = glCreateShader(type);
+    GLint ok;
+    glShaderSource(shader, 1, &text, NULL);
+    glCompileShader(shader);
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (!ok) {
+        char log[1024];
+        glGetShaderInfoLog(shader, sizeof(log), NULL, log);
+        fprintf(stderr, "compile: %s\n", log);
+        glDeleteShader(shader);
+        return 0;
+    }
+    return shader;
+}
+
+static GLuint
+make_program(int alternate)
+{
+    const char *vertex =
+        "#version 110\n"
+        "void main() { gl_Position = gl_Vertex; gl_FrontColor = gl_Color; }\n";
+    const char *fragment[2] = {
+        "#version 110\n"
+        "uniform vec4 tint;\n"
+        "void main() { gl_FragColor = gl_Color * tint * gl_LightModel.ambient; }\n",
+        "#version 110\n"
+        "uniform vec4 tint;\n"
+        "void main() { gl_FragColor = gl_Color * tint.bgra * gl_LightModel.ambient; }\n"
+    };
+    GLuint vs = compile(GL_VERTEX_SHADER, vertex);
+    GLuint fs = compile(GL_FRAGMENT_SHADER, fragment[alternate]);
+    GLuint program = glCreateProgram();
+    GLint ok;
+    if (vs && fs) {
+        glAttachShader(program, vs);
+        glAttachShader(program, fs);
+        glLinkProgram(program);
+    }
+    glDeleteShader(vs);
+    glDeleteShader(fs);
+    glGetProgramiv(program, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        fprintf(stderr, "link failed\n");
+        glDeleteProgram(program);
+        return 0;
+    }
+    return program;
+}
+
+static int
+draw_and_check(const GLfloat *tint, const GLfloat *ambient, int alternate,
+               int pixels)
+{
+    GLubyte image[WIDTH * HEIGHT * 4];
+    GLuint i, c;
+    glClearColor(0, 0, 0, 0);
+    glClear(GL_COLOR_BUFFER_BIT);
+    if (pixels) {
+        GLubyte white[WIDTH * HEIGHT * 4];
+        for (i = 0; i < sizeof(white); ++i) white[i] = 255;
+        glRasterPos2f(-1, -1);
+        glDrawPixels(WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, white);
+    } else {
+        glBegin(GL_QUADS);
+        glVertex2f(-1, -1); glVertex2f(1, -1);
+        glVertex2f(1, 1); glVertex2f(-1, 1);
+        glEnd();
+    }
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, image);
+    if (glGetError() != GL_NO_ERROR) return 0;
+    for (i = 0; i < WIDTH * HEIGHT; ++i)
+        for (c = 0; c < 4; ++c) {
+            GLuint source = alternate && (c == 0 || c == 2) ? 2 - c : c;
+            int want = (int) floor(255.0f * tint[source] * ambient[c] + 0.5f);
+            if (abs(image[4 * i + c] - want) > 1) {
+                fprintf(stderr, "pixel %u component %u: %u, expected %d\n",
+                        i, c, image[4 * i + c], want);
+                return 0;
+            }
+        }
+    return 1;
+}
+
+int
+main(void)
+{
+    OSMesaContext contexts[2] = {NULL, NULL};
+    GLubyte buffers[2][WIDTH * HEIGHT * 4];
+    GLuint programs[2] = {0, 0};
+    const GLfloat ambient[2][4] = {{1, .5f, .25f, 1}, {.25f, 1, .5f, 1}};
+    GLfloat tint[4] = {.8f, .4f, .2f, 1};
+    int ctx, pass, failed = 1;
+    contexts[0] = OSMesaCreateContextExt(OSMESA_RGBA, 0, 0, 0, NULL);
+    contexts[1] = OSMesaCreateContextExt(OSMESA_RGBA, 0, 0, 0, contexts[0]);
+    if (!contexts[0] || !contexts[1]) goto cleanup;
+    for (ctx = 0; ctx < 2; ++ctx) {
+        if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
+                               GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
+        glViewport(0, 0, WIDTH, HEIGHT);
+        glDisable(GL_DITHER);
+        glColor4f(1, 1, 1, 1);
+        glLightModelfv(GL_LIGHT_MODEL_AMBIENT, ambient[ctx]);
+    }
+    programs[0] = make_program(0);
+    programs[1] = make_program(1);
+    if (!programs[0] || !programs[1]) goto cleanup;
+
+    for (pass = 0; pass < 20; ++pass) {
+        int alternate = pass % 2;
+        /* Update a shared uniform in context 1. Context 0 must see it on
+         * its next draw, together with its own fixed-function state. */
+        tint[0] = .1f + .03f * pass;
+        for (ctx = 1; ctx >= 0; --ctx) {
+            if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
+                                   GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
+            glUseProgram(programs[alternate]);
+            if (ctx == 1)
+                glUniform4fv(glGetUniformLocation(programs[alternate], "tint"),
+                             1, tint);
+            if (!draw_and_check(tint, ambient[ctx], alternate, 0)) goto cleanup;
+        }
+    }
+    /* Keep a program bound while its shared uniform changes elsewhere.
+     * There is no glUseProgram state change when context 0 resumes. */
+    for (ctx = 1; ctx >= 0; --ctx) {
+        if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
+                               GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
+        if (ctx == 1) {
+            tint[1] = .75f;
+            glUniform4fv(glGetUniformLocation(programs[1], "tint"), 1, tint);
+        }
+        if (!draw_and_check(tint, ambient[ctx], 1, 0)) goto cleanup;
+    }
+    /* Pixel rectangles enter swrast without the TNL render-start hook. */
+    glUniform4f(glGetUniformLocation(programs[1], "tint"), .2f, .4f, .6f, 1);
+    tint[0] = .2f; tint[1] = .4f; tint[2] = .6f;
+    if (!draw_and_check(tint, ambient[0], 1, 1)) goto cleanup;
+    failed = 0;
+cleanup:
+    if (OSMesaGetCurrentContext()) {
+        glUseProgram(0);
+        glDeleteProgram(programs[0]);
+        glDeleteProgram(programs[1]);
+    }
+    OSMesaMakeCurrent(NULL, NULL, 0, 0, 0);
+    if (contexts[1]) OSMesaDestroyContext(contexts[1]);
+    if (contexts[0]) OSMesaDestroyContext(contexts[0]);
+    if (!failed) puts("Shared shader uniforms, state, programs and pixel draws passed");
+    return failed;
+}
