@@ -309,13 +309,18 @@ integer_weights(GLcontext *ctx)
     for (wrap = 0; wrap < 2; ++wrap) {
         obj.WrapS = obj.WrapT = wrap ? GL_REPEAT : GL_CLAMP_TO_EDGE;
         sample = _swrast_choose_texture_sample_func(ctx, &obj);
-        for (axis = 0; axis < 2; ++axis)
+        for (axis = 0; axis < 3; ++axis)
             for (anchor = 0; anchor < sizeof(anchors)/sizeof(anchors[0]); ++anchor)
                 for (start = 0; start <= 65536; start += SAMPLES) {
                     const unsigned count = MIN2(SAMPLES, 65537u - start);
                     for (i = 0; i < count; ++i) {
-                        unsigned a = axis ? anchors[anchor] : start + i;
-                        unsigned b = axis ? start + i : anchors[anchor];
+                        unsigned a = axis == 1 ? anchors[anchor] : start + i;
+                        /* The third sweep changes S and alternates T across
+                         * weight boundaries within each pixel pair, including
+                         * 32767/32768 and 65536/0. Each pixel must retain its
+                         * own coefficient in the packed vertical blend. */
+                        unsigned b = axis == 0 ? anchors[anchor] : axis == 1 ? start + i :
+                            anchors[(anchor + (i & 1)) % (sizeof(anchors)/sizeof(anchors[0]))];
                         coords[i][0] = weight_coordinate(a);
                         coords[i][1] = weight_coordinate(b);
                         coords[i][2] = 0;

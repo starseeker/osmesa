@@ -124,7 +124,8 @@ together with the same integer rounding as the C implementation. Set
 OSMESA_DISABLE_TEXTURE_SIMD=1 to compare filtering arithmetic while keeping
 direct texel reads. Other channel layouts and architectures retain C.
 For canonical RGBA8 repeat sampling, SSE2 also computes S/T coordinates and
-weights for two pixels together, retaining the existing integer filter.
+weights for two pixels together. Its vertical integer blend processes both
+pixels together with independent weights and the existing channel rounding.
 Odd tails, extended-precision and FMA-enabled builds retain the original
 coordinate loop. OSMESA_DISABLE_REPEAT_SAMPLER=1 restores generic repeat
 sampling for comparisons.
@@ -1359,6 +1360,73 @@ A separate 72-frame native texture-arithmetic profile attributes about
 53% of sampled cycles to the paired sampler, 11% to block execution, 7%
 to interpolation and 6% to the texture callback. Sampling remains the
 largest cost in this workload.
+
+Combine vertical texture filtering across pixels, 2026-10-09
+
+The repeat sampler now combines two independent vertical RGBA blends in
+one eight-word SSE2 vector. Both horizontal rows are still rounded first,
+using a shared helper also used by single-pixel sampling. Each pixel has
+its own vertical weight and upper-half correction. Weight replication
+preserves low bits and compares the original 32-bit value, including the
+rounded 65536 endpoint and legacy negative weights. The final byte pack
+clamps both results and writes exactly eight bytes. Texel loads remain
+four bytes each, and odd tails keep the single-pixel filter. The existing
+coordinate guards, formats, sampler state and portable fallbacks remain.
+
+The independent integer-weight oracle adds a sweep with varying S weights
+and alternating T weights within each pair, including 32767/32768 and
+65536/0. It now performs 9,437,328 sample comparisons across scalar/SIMD
+and direct/callback modes, using unaligned allocations and end guards.
+Existing mixed-coordinate, rounding-mode, border, stride, mipmap and
+driver-override comparisons still pass. Standalone GCC, Clang, x87, FMA,
+DEBUG, scalar-only and optimized ASan/UBSan builds pass. All 61 JIT and
+46 non-JIT CTests and seven targeted sanitizer fixtures pass. Obol passes
+474 tests with six existing skips per backend; four CAD/SG images match
+both the other backends and e2759f4. All 1,007 exports are unchanged.
+
+A three-run single-sample VM comparison has effectively unchanged process
+instruction counts and mixed draw-time changes within about 2%. Splitting
+the horizontal helper introduces no measured invocation overhead there.
+
+Six alternating parent/current repetitions compare the saved e2759f4
+library with this change on the same CPU 2/i7-8700K/GCC 13.3.0 setup.
+Native requests render 1024x768 for 24 timed frames after three warm-ups
+on grid 1 and twelve frames after two warm-ups on grids 32 and 128.
+Builds, correctness tests and profiles run separately. Median ns/pixel:
+
+Workload / grid                           Parent    Combined
+------------------------------------- ---------- ----------
+GLSL linear lookup / 1                      18.42      16.50
+GLSL two lookups plus arithmetic / 1        35.72      31.87
+Classic texture control / 1                 16.98      16.89
+GLSL varying normal lighting / 1            14.46      14.68
+GLSL linear lookup / 32                     26.59      24.81
+GLSL two lookups plus arithmetic / 32       52.50      48.01
+Classic texture control / 32                19.69      19.63
+GLSL varying normal lighting / 32           25.76      25.96
+GLSL linear lookup / 128                    57.44      56.39
+GLSL two lookups plus arithmetic / 128      86.30      82.88
+Classic texture control / 128               30.68      30.15
+GLSL varying normal lighting / 128          48.89      48.55
+
+Texture-heavy native draw times fall by 10-11% on large triangles, 7-9%
+on grid 32 and 2-4% on grid 128. Process instructions fall by 6-7%, 4% and
+2-3%, respectively. Controls change by less than 2%, including a 1.5%
+large-triangle lighting regression, so the smallest timing differences
+need caution. All per-mode/grid framebuffer hashes match. The simple
+GLSL lookup's throughput is close to the classic control here, but their
+different images still prevent treating that as an equivalent-work test.
+
+A separate three-repetition C/SSE2 comparison uses twelve timed frames on
+grid 1 and six on grids 32 and 128. Single-lookup costs fall from
+18.38/26.69/57.51 to 16.49/24.78/55.03 ns/pixel; texture-arithmetic costs
+fall from 47.29/65.62/103.43 to 45.27/62.54/101.30 ns/pixel. Hashes match.
+These local synthetic gains do not establish an application-wide speedup.
+
+A separate 72-frame native texture-arithmetic profile attributes about
+49% of sampled cycles to the sampler, 12% to block execution, 9% to
+interpolation and 7% to the texture callback. Both sampling and repeated
+span setup remain useful optimization targets.
 
 The next stages should address the costs the measurements leave exposed:
 

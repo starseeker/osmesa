@@ -203,13 +203,12 @@ lerp_channels_sse2(__m128i left, __m128i right, GLint weight)
 #endif
 
 #if MESA_TEXTURE_SSE2
-static INLINE void
-lerp_rgba_2d_weights_sse2(GLchan result[4], GLint ia, GLint ib,
-                         const GLchan t00[4], const GLchan t10[4],
-                         const GLchan t01[4], const GLchan t11[4])
+static INLINE __m128i
+lerp_rgba_rows_sse2(GLint weight, const GLchan t00[4], const GLchan t10[4],
+                    const GLchan t01[4], const GLchan t11[4])
 {
-    GLint p00, p10, p01, p11, packed;
-    __m128i left, right, horizontal, vertical;
+    GLint p00, p10, p01, p11;
+    __m128i left, right;
     /* Each source can be unaligned or the final texel of an image.
      * Load exactly four bytes, without aliasing casts or overreads. */
     memcpy(&p00, t00, sizeof(p00));
@@ -221,10 +220,19 @@ lerp_rgba_2d_weights_sse2(GLchan result[4], GLint ia, GLint ib,
     left = _mm_unpacklo_epi8(left, _mm_setzero_si128());
     right = _mm_unpacklo_epi8(right, _mm_setzero_si128());
     /* Round each horizontal row before the vertical interpolation,
-     * just as the scalar fixed-point lerp does. All values stay in
-     * [0,255], so signed 16-bit intermediates cannot overflow. */
-    horizontal = lerp_channels_sse2(left, right, ia);
-    vertical = lerp_channels_sse2(horizontal, _mm_srli_si128(horizontal, 8), ib);
+     * just as the scalar fixed-point lerp does. Keep signed intermediates:
+     * legacy extrapolating weights can leave [0,255] before the final pack. */
+    return lerp_channels_sse2(left, right, weight);
+}
+
+static INLINE void
+lerp_rgba_2d_weights_sse2(GLchan result[4], GLint ia, GLint ib,
+                         const GLchan t00[4], const GLchan t10[4],
+                         const GLchan t01[4], const GLchan t11[4])
+{
+    const __m128i horizontal = lerp_rgba_rows_sse2(ia, t00, t10, t01, t11);
+    const __m128i vertical = lerp_channels_sse2(horizontal, _mm_srli_si128(horizontal, 8), ib);
+    GLint packed;
     packed = _mm_cvtsi128_si32(_mm_packus_epi16(vertical, vertical));
     memcpy(result, &packed, sizeof(packed));
 }
@@ -1374,17 +1382,38 @@ sample_repeat_rgba_pair_sse2(const struct gl_texture_image *img, const GLchan *d
             _mm_and_ps(negative, _mm_set1_ps(-0.0f)));
         const __m128i first = _mm_and_si128(floor, mask);
         const __m128i second = _mm_and_si128(_mm_add_epi32(first, _mm_set1_epi32(1)), mask);
+        const __m128i packedWeights = _mm_cvttps_epi32(_mm_add_ps(scaled, bias));
+        __m128i horizontal[2];
         GLint low[4], high[4], weights[4];
         GLuint lane;
         _mm_storeu_si128((__m128i *) low, first);
         _mm_storeu_si128((__m128i *) high, second);
-        _mm_storeu_si128((__m128i *) weights, _mm_cvttps_epi32(_mm_add_ps(scaled, bias)));
+        _mm_storeu_si128((__m128i *) weights, packedWeights);
         for (lane = 0; lane < 2; ++lane) {
             const GLint i0 = low[2*lane], i1 = high[2*lane];
             const GLchan *row0 = data + stride * low[2*lane+1];
             const GLchan *row1 = data + stride * high[2*lane+1];
-            lerp_rgba_2d_weights_sse2(rgba[k+lane], weights[2*lane], weights[2*lane+1],
+            horizontal[lane] = lerp_rgba_rows_sse2(weights[2*lane],
                 row0 + 4*i0, row0 + 4*i1, row1 + 4*i0, row1 + 4*i1);
+        }
+        {
+            /* Use all eight words for two independent vertical RGBA blends.
+             * Replicate each pixel's T weight without saturating 65536 to
+             * 32767. Low words and the full-width upper-half comparison
+             * match lerp_channels_sse2, including legacy negative weights. */
+            const __m128i verticalWeights = _mm_shufflehi_epi16(
+                _mm_shufflelo_epi16(packedWeights, _MM_SHUFFLE(2,2,2,2)),
+                _MM_SHUFFLE(2,2,2,2));
+            const __m128i upper = _mm_shuffle_epi32(
+                _mm_cmpgt_epi32(packedWeights, _mm_set1_epi32(32767)),
+                _MM_SHUFFLE(3,3,1,1));
+            const __m128i top = _mm_unpacklo_epi64(horizontal[0], horizontal[1]);
+            const __m128i bottom = _mm_unpackhi_epi64(horizontal[0], horizontal[1]);
+            const __m128i delta = _mm_sub_epi16(bottom, top);
+            const __m128i vertical = _mm_add_epi16(top, _mm_add_epi16(
+                _mm_mulhi_epi16(delta, verticalWeights), _mm_and_si128(delta, upper)));
+            const __m128i packed = _mm_packus_epi16(vertical, vertical);
+            memcpy(rgba + k, &packed, 2 * sizeof(rgba[0]));
         }
     }
     if (k < count)
