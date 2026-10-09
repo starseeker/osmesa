@@ -92,6 +92,10 @@ state from the current invocation, including sampler uniforms changed
 after compilation. Constant-coordinate samples still run per invocation.
 Callbacks submit up to four active samples to the span samplers at once,
 splitting arbitrary LODs into monotonic runs to preserve filter selection.
+When minification and magnification use the same filter, the chosen sampler
+ignores LOD. Shader callbacks omit derivative-based LOD, clamping and run
+partitioning in that case. OSMESA_FORCE_TEXTURE_LOD=1 restores that work
+for comparisons. Filter and sampler changes take effect without relinking.
 Set OSMESA_DISABLE_TEXTURE_BATCH=1 to compare per-lane sampler calls with
 the same arithmetic schedule.
 The shared C bilinear sampler reads canonical GLchan RGBA images directly
@@ -170,6 +174,10 @@ compare hashes between GLSL executors for this workload. The default
 constant-normal benchmark is unchanged.
 Explicit `texture` and `texture-math` modes measure one linear-filtered
 lookup and two lookups with lighting arithmetic, respectively.
+`texture-deriv` uses an ARB fragment program with a direct texture input
+to exercise analytic LOD in the shared shader sampler. It is a separate
+adapter benchmark: GLSL lowering can insert a temporary before TEX and
+therefore use the older executor's LOD/bias path instead.
 `texture-fixed` provides a classic texture-replace throughput control.
 Its framebuffer differs from the GLSL texture mode, so compare hashes
 within each mode across backends. These workloads are separate from the
@@ -761,6 +769,54 @@ These kernel and native results require OSMESA_SHADER_KERNEL=1 and, for
 DynASM, OSMESA_KERNEL_JIT=1 in a JIT-enabled build. Unsupported programs
 retain the existing executor. Obol validates application compatibility;
 these synthetic speedups do not establish an application-wide speedup.
+
+Skip unused shader texture LOD, 2026-10-09
+
+The texture adapter now checks the currently bound object's minification
+and magnification filters. When they match, the sampler chooser selects
+a base-level sampler which ignores LOD. Scalar callbacks omit the unused
+clamp and derivative calculation; packet callbacks also avoid temporary
+LOD initialization and monotonic-run partitioning. Differing filters and
+mipmaps keep the original calculations, ordering and derivative contract.
+OSMESA_FORCE_TEXTURE_LOD=1 restores the previous work for comparisons.
+This is portable C and applies to the existing VM and kernel backends.
+
+The public --lod fixture compares both settings across seven successive
+draws without relinking, changing sampler units, bindings, filter modes,
+positive/negative LOD clamps, texture-object bias and texture-unit bias.
+It covers 29 GLSL cases plus direct-input ARB TEX, TXP and TXB programs.
+Assembly inputs are intentional: the tested GLSL shaders lower texture
+arguments through temporaries and therefore do not exercise the existing
+analytic-LOD callback. The texture-deriv benchmark uses a direct ARB input
+for the same reason; it measures the shared adapter, not GLSL lowering.
+
+Three alternating repetitions pinned to CPU 2 compare a separate build
+of commit 544a05c with this change. The native-requested runs use twelve
+timed frames and three warm-ups for grid 1, and six timed frames and two
+warm-ups for grid 32, at 1024x768. Median costs are in ns/pixel:
+
+Workload / grid                                 Before       After
+--------------------------------------------   --------     --------
+GLSL linear lookup / 1                            49.36        50.75
+GLSL two lookups plus arithmetic / 1              104.32        89.82
+GLSL linear lookup / 32                           70.59        61.38
+GLSL two lookups plus arithmetic / 32             124.66       114.91
+ARB lookup with analytic LOD / 1                  76.22        67.97
+ARB lookup with analytic LOD / 32                 93.85        72.59
+
+Process instruction counts fall by 5.6%/6.3% for the large GLSL lookup
+and arithmetic cases, and 4.4%/5.3% on grid 32. The direct ARB case removes
+more derivative work, reducing instructions by 16.7%/14.9%. All hashes
+match between the previous build, forced-LOD control and optimized path.
+The simple large-triangle lookup does not demonstrate an elapsed gain;
+the texture-arithmetic and analytic-LOD cases improve more clearly.
+These changes do not establish parity with classic texture throughput.
+
+All 49 JIT and 37 non-JIT CTests pass, including four LOD comparisons
+covering the VM, packet kernels, native requests and scalar sampler calls.
+Those four fixtures also pass ASan/UBSan with the direct ARB input cases.
+Obol passes 474 tests with six existing skips on each backend; its four
+CAD/SG output images remain byte-identical across backends.
 
 The next stages should address the costs the measurements leave exposed:
 

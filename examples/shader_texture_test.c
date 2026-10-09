@@ -16,7 +16,8 @@
 #define HEIGHT 43
 #define PIXELS (WIDTH * HEIGHT)
 #define CASES 29
-#define DRAWS 5
+#define ARB_CASES 3
+#define DRAWS 7
 
 static const GLenum targets[] = {
     GL_TEXTURE_2D, GL_TEXTURE_1D, GL_TEXTURE_3D, GL_TEXTURE_CUBE_MAP,
@@ -149,6 +150,29 @@ program(int test)
     return p;
 }
 
+/* GLSL lowering currently copies texture operands through temporaries.
+ * Direct assembly inputs ensure the analytic-LOD callbacks also run. */
+static GLuint
+analytic_program(int test)
+{
+    static const char *opcodes[ARB_CASES] = {"TEX", "TXP", "TXB"};
+    char source[160];
+    GLuint p;
+    snprintf(source, sizeof(source),
+        "!!ARBfp1.0\n%s result.color, fragment.texcoord[0], texture[0], 2D;\nEND\n",
+        opcodes[test]);
+    glGenProgramsARB(1, &p);
+    glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, p);
+    glProgramStringARB(GL_FRAGMENT_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB,
+                       strlen(source), source);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "ARB texture program: %s\n", glGetString(GL_PROGRAM_ERROR_STRING_ARB));
+        glDeleteProgramsARB(1, &p);
+        return 0;
+    }
+    return p;
+}
+
 static void
 textures(GLuint objects[2], int floating, GLenum target, int shadow)
 {
@@ -213,10 +237,19 @@ vertex(GLfloat x, GLfloat y, int perspective)
 
 static int
 render(GLuint p, const GLuint objects[2], GLenum target, int shadow,
-       int draw, struct snapshot *out)
+       int draw, int arb, struct snapshot *out)
 {
     GLuint query, i;
     GLubyte stipple[128];
+    static const GLenum minFilter[DRAWS] = {
+        GL_NEAREST, GL_LINEAR, GL_LINEAR_MIPMAP_LINEAR, GL_LINEAR_MIPMAP_LINEAR,
+        GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR, GL_NEAREST
+    };
+    static const GLenum magFilter[DRAWS] = {
+        GL_NEAREST, GL_LINEAR, GL_LINEAR, GL_LINEAR, GL_LINEAR, GL_NEAREST, GL_NEAREST
+    };
+    static const GLfloat minLod[DRAWS] = {3.75f, -3, -.5f, 1.3f, 0, -2, 4};
+    static const GLfloat maxLod[DRAWS] = {4, -1, 2.25f, 1.75f, 2, 3, 5};
     static const GLfloat shapes[][6] = {
         {0,0, 1,0, 1,1}, {0,0, 1,1, 0,1},
         {-.1f,.1f, .82f,.03f, .6f,1.1f},
@@ -234,20 +267,31 @@ render(GLuint p, const GLuint objects[2], GLenum target, int shadow,
     glClearDepth(1);
     glClearStencil(0);
     glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-    glUseProgram(p);
-    /* Change sampler units, bindings and filters without relinking. */
-    glUniform1i(glGetUniformLocation(p, "tex0"), draw & 1);
-    glUniform1i(glGetUniformLocation(p, "tex1"), 1-(draw & 1));
-    glUniform1f(glGetUniformLocation(p, "bias"), draw == 3 ? -1.0f : 1.25f);
-    glUniform1f(glGetUniformLocation(p, "zero"), 0);
-    glUniform1i(glGetUniformLocation(p, "loops"), 3);
+    if (arb) {
+        glUseProgram(0);
+        glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, p);
+        glEnable(GL_FRAGMENT_PROGRAM_ARB);
+    } else {
+        glDisable(GL_FRAGMENT_PROGRAM_ARB);
+        glUseProgram(p);
+        /* Change sampler units, bindings and filters without relinking. */
+        glUniform1i(glGetUniformLocation(p, "tex0"), draw & 1);
+        glUniform1i(glGetUniformLocation(p, "tex1"), 1-(draw & 1));
+        glUniform1f(glGetUniformLocation(p, "bias"), draw == 3 ? -1.0f : 1.25f);
+        glUniform1f(glGetUniformLocation(p, "zero"), 0);
+        glUniform1i(glGetUniformLocation(p, "loops"), 3);
+    }
     for (i = 0; i < 2; ++i) {
         glActiveTexture(GL_TEXTURE0 + i);
         glBindTexture(target, objects[(i + (draw >> 1)) & 1]);
-        glTexParameteri(target, GL_TEXTURE_MAG_FILTER, draw ? GL_LINEAR : GL_NEAREST);
-        glTexParameteri(target, GL_TEXTURE_MIN_FILTER,
-                        draw == 4 ? GL_NEAREST_MIPMAP_NEAREST :
-                        draw > 1 ? GL_LINEAR_MIPMAP_LINEAR : draw ? GL_LINEAR : GL_NEAREST);
+        /* Move between matched filters, mipmaps and different non-mipmap
+         * filters without relinking. Positive/negative LOD clamps and both
+         * bias sources matter only when the selected sampler consumes LOD. */
+        glTexParameteri(target, GL_TEXTURE_MAG_FILTER, magFilter[draw]);
+        glTexParameteri(target, GL_TEXTURE_MIN_FILTER, minFilter[draw]);
+        glTexParameterf(target, GL_TEXTURE_MIN_LOD, minLod[draw]);
+        glTexParameterf(target, GL_TEXTURE_MAX_LOD, maxLod[draw]);
+        glTexParameterf(target, GL_TEXTURE_LOD_BIAS, draw & 1 ? -.5f : .75f);
         glTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, .25f*i);
         if (draw == 2 && target == GL_TEXTURE_2D && !shadow) {
             const GLfloat texel[4] = {.2f, .8f, .4f, .6f};
@@ -376,7 +420,7 @@ texture_gradients(const GLuint objects[2])
 
 int main(int argc, char **argv)
 {
-    struct snapshot *reference = calloc(CASES*DRAWS, sizeof(*reference));
+    struct snapshot *reference = calloc((CASES+ARB_CASES)*DRAWS, sizeof(*reference));
     struct snapshot *actual = malloc(sizeof(*actual));
     void *framebuffer = malloc(PIXELS*4*sizeof(GLfloat));
     int floating, enabled, test, draw, failures = 0;
@@ -384,8 +428,9 @@ int main(int argc, char **argv)
     int direct = argc == 2 && !strcmp(argv[1], "--direct");
     int sampler = argc == 2 && !strcmp(argv[1], "--sampler");
     int filter = argc == 2 && !strcmp(argv[1], "--filter");
-    if (argc != 1 && !scalar && !direct && !sampler && !filter) {
-        fprintf(stderr, "usage: %s [--scalar|--direct|--sampler|--filter]\n", argv[0]);
+    int lod = argc == 2 && !strcmp(argv[1], "--lod");
+    if (argc != 1 && !scalar && !direct && !sampler && !filter && !lod) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--sampler|--filter|--lod]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -402,15 +447,17 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            if (!sampler && !filter) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
+            if (!sampler && !filter && !lod) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
             if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
             if (sampler) _putenv_s("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1");
             if (filter) _putenv_s("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1");
+            if (lod) _putenv_s("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1");
 #else
-            if (!sampler && !filter) setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
+            if (!sampler && !filter && !lod) setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
             if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
             if (sampler) setenv("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1", 1);
             if (filter) setenv("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1", 1);
+            if (lod) setenv("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer,
@@ -419,15 +466,15 @@ int main(int argc, char **argv)
             glDisable(GL_DITHER);
             for (target = 0; target < 5; ++target)
                 textures(objects[target], floating, targets[target], target == 4);
-            for (test = 0; test < CASES; ++test) {
-                GLuint p = program(test);
+            for (test = 0; test < CASES + (lod ? ARB_CASES : 0); ++test) {
+                GLuint p = test < CASES ? program(test) : analytic_program(test-CASES);
                 target = texture_target(test);
                 if (!p) return 1;
                 for (draw = 0; draw < DRAWS; ++draw) {
                     struct snapshot *r = reference + test*DRAWS + draw;
                     unsigned i, c, colors = 0, depths = 0, stencils = 0;
                     failures += render(p, objects[target], targets[target], target == 4,
-                                       draw, enabled ? actual : r);
+                                       draw, test >= CASES, enabled ? actual : r);
                     if (!enabled) continue;
                     for (i = 0; i < PIXELS; ++i) {
                         for (c = 0; c < 4; ++c)
@@ -450,7 +497,10 @@ int main(int argc, char **argv)
                     }
                 }
                 glUseProgram(0);
-                glDeleteProgram(p);
+                if (test >= CASES) {
+                    glDisable(GL_FRAGMENT_PROGRAM_ARB);
+                    glDeleteProgramsARB(1, &p);
+                } else glDeleteProgram(p);
             }
             if (floating && enabled && !scalar) {
                 const char *kernel = getenv("OSMESA_SHADER_KERNEL");

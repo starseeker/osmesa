@@ -190,6 +190,28 @@ make_program(const char *fragment_source)
     return program;
 }
 
+/* GLSL lowering may insert a temporary before TEX, losing the existing
+ * VM's direct-input derivative contract. ARB assembly guarantees that this
+ * benchmark exercises analytic LOD in the shared texture adapter. */
+static GLuint
+make_derivative_program(void)
+{
+    static const char source[] =
+        "!!ARBfp1.0\nTEX result.color, fragment.texcoord[0], texture[0], 2D;\nEND\n";
+    GLuint program;
+    glGenProgramsARB(1, &program);
+    glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, program);
+    glProgramStringARB(GL_FRAGMENT_PROGRAM_ARB, GL_PROGRAM_FORMAT_ASCII_ARB,
+                       sizeof(source)-1, source);
+    if (glGetError() != GL_NO_ERROR) {
+        fprintf(stderr, "ARB texture program failed: %s\n",
+                glGetString(GL_PROGRAM_ERROR_STRING_ARB));
+        glDeleteProgramsARB(1, &program);
+        return 0;
+    }
+    return program;
+}
+
 static int
 prepare_program(GLuint program)
 {
@@ -248,6 +270,12 @@ run_mode(const char *name, GLuint program, GLint width, GLint height,
     const double pixels = (double) width * (double) height * frames;
     if (strcmp(name, "fixed") == 0)
 	prepare_fixed();
+    else if (strcmp(name, "texture-deriv") == 0) {
+        glUseProgram(0);
+        glDisable(GL_LIGHTING);
+        glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, program);
+        glEnable(GL_FRAGMENT_PROGRAM_ARB);
+    }
     else if (strcmp(name, "texture-fixed") == 0) {
         glUseProgram(0);
         glDisable(GL_LIGHTING);
@@ -324,7 +352,7 @@ main(int argc, char **argv)
 	} else if (strcmp(argv[i], "--varying-normals") == 0) {
 	    varyingNormals = 1;
 	} else if (strcmp(argv[i], "--help") == 0) {
-	    printf("usage: %s [--mode all|fixed|unlit|pass|normal|face|texture|texture-math|texture-fixed] "
+	    printf("usage: %s [--mode all|fixed|unlit|pass|normal|face|texture|texture-deriv|texture-math|texture-fixed] "
 		   "[--width N] [--height N] [--frames N] [--warmup N] "
 		   "[--grid N] [--varying-normals]\n",
 		   argv[0]);
@@ -338,9 +366,10 @@ main(int argc, char **argv)
 	strcmp(mode, "unlit") != 0 &&
 	strcmp(mode, "pass") != 0 && strcmp(mode, "normal") != 0 &&
 	strcmp(mode, "face") != 0 && strcmp(mode, "texture") != 0 &&
+        strcmp(mode, "texture-deriv") != 0 &&
         strcmp(mode, "texture-math") != 0 && strcmp(mode, "texture-fixed") != 0) {
 	fprintf(stderr,
-		"mode must be all, fixed, unlit, pass, normal, face, texture, texture-math, or texture-fixed\n");
+		"mode must be all, fixed, unlit, pass, normal, face, texture, texture-deriv, texture-math, or texture-fixed\n");
 	return 1;
     }
     if ((size_t) width > SIZE_MAX / 4 / (size_t) height) {
@@ -440,8 +469,11 @@ main(int argc, char **argv)
         glEnableClientState(GL_TEXTURE_COORD_ARRAY);
         glTexCoordPointer(2, GL_FLOAT, 6*sizeof(GLfloat), (const GLvoid *) 0);
         if (strcmp(mode, "texture-fixed")) {
-            texture_program = make_program(!strcmp(mode, "texture-math") ?
-                texture_math_fragment_shader : texture_fragment_shader);
+            if (!strcmp(mode, "texture-deriv"))
+                texture_program = make_derivative_program();
+            else
+                texture_program = make_program(!strcmp(mode, "texture-math") ?
+                    texture_math_fragment_shader : texture_fragment_shader);
             if (!texture_program) { ok = 0; goto cleanup; }
         }
         if (!run_mode(mode, texture_program, width, height, warmup, frames,
@@ -481,7 +513,12 @@ cleanup:
     if (pass_program) glDeleteProgram(pass_program);
     if (normal_program) glDeleteProgram(normal_program);
     if (face_program) glDeleteProgram(face_program);
-    if (texture_program) glDeleteProgram(texture_program);
+    if (texture_program) {
+        if (!strcmp(mode, "texture-deriv")) {
+            glDisable(GL_FRAGMENT_PROGRAM_ARB);
+            glDeleteProgramsARB(1, &texture_program);
+        } else glDeleteProgram(texture_program);
+    }
     if (texture) {
         glDisableClientState(GL_TEXTURE_COORD_ARRAY);
         glDeleteTextures(1, &texture);

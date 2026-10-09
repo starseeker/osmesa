@@ -245,6 +245,7 @@ typedef struct {
     GLboolean FragProgDirectDisabled;
     GLboolean FragProgSetupDisabled;
     GLboolean FragProgTextureBatchDisabled;
+    GLboolean FragProgTextureLodForced;
     unsigned long long FragProgSimdGroups;
     unsigned long long FragProgSimdFragments;
     unsigned long long FragProgSimdEligibleSpans;

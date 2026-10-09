@@ -147,6 +147,13 @@ add_test(NAME osmesa_texture_simd COMMAND shader_texture_test --filter)
 set_tests_properties(osmesa_texture_simd PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_texture_simd_kernel COMMAND shader_texture_test --filter)
 set_tests_properties(osmesa_texture_simd_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_texture_lod COMMAND shader_texture_test --lod)
+set_tests_properties(osmesa_texture_lod PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+add_test(NAME osmesa_texture_lod_kernel COMMAND shader_texture_test --lod)
+set_tests_properties(osmesa_texture_lod_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_texture_lod_unbatched COMMAND shader_texture_test --lod)
+set_tests_properties(osmesa_texture_lod_unbatched PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_TEXTURE_BATCH=1")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_texture_native COMMAND shader_texture_test)
   set_tests_properties(osmesa_shader_texture_native PROPERTIES
@@ -159,6 +166,9 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_texture_simd_native COMMAND shader_texture_test --filter)
   set_tests_properties(osmesa_texture_simd_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_texture_lod_native COMMAND shader_texture_test --lod)
+  set_tests_properties(osmesa_texture_lod_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
