@@ -40,6 +40,10 @@ struct sw_fragment_rows {
     GLubyte attributes[FRAG_ATTRIB_MAX];
 };
 
+/* Call after validating state parameters, before preparing vertices. */
+extern GLboolean
+_swrast_fragment_program_inputs(GLcontext *ctx, GLbitfield *inputs);
+
 extern GLboolean
 _swrast_fragment_tiles_supported(GLcontext *ctx);
 

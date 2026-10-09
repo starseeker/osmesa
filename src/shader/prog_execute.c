@@ -1153,6 +1153,24 @@ _mesa_prepare_fast_program(const struct gl_program_fast *program)
 }
 
 GLboolean
+_mesa_fast_fragment_inputs(const struct gl_program_fast *program,
+                           GLbitfield *inputs)
+{
+    const struct mesa_kernel *k = program ? program->kernel : NULL;
+    const struct fast_kernel_inputs *bindings;
+    GLuint group;
+    /* Computed derivatives still use the original VM on points and lines.
+     * Its inputs must remain available even when the kernel's active input
+     * list is smaller. Ordinary scalar/packet kernels share one contract. */
+    if (!k || k->quad) return GL_FALSE;
+    bindings = fast_kernel_input_bindings(program);
+    *inputs = 0;
+    for (group = 0; group < bindings->groupCount; ++group)
+        *inputs |= 1u << bindings->groups[group].attribute;
+    return GL_TRUE;
+}
+
+GLboolean
 _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     GLfloat (*attribs)[MAX_WIDTH][4], const GLubyte *mask,
     GLuint start, GLuint end)

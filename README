@@ -81,6 +81,10 @@ executor. `OSMESA_DISABLE_KERNEL_SIMD=1` selects its portable executor.
 Uniform branches can omit inactive arithmetic and input preparation after
 a draw's uniform prelude. OSMESA_DISABLE_INPUT_PLANS=1 retains static
 input loading for comparison; compiled code remains shared and immutable.
+The raster batch also omits whole generic varying attributes disabled by
+the current uniforms, reducing vertex emission and interpolation setup.
+OSMESA_DISABLE_VARYING_PLANS=1 restores the static attribute layout.
+Built-in attributes and computed-derivative kernels retain full setup.
 Structured IF/ELSE blocks use per-lane predicates; derivatives of direct
 fragment inputs retain the span interpreter's perspective calculation.
 Computed derivatives in triangle shaders now use spatial 2x2 quads in
@@ -90,7 +94,8 @@ rejected neighbors, and stores only covered results. It supports color,
 depth and multiple render-target outputs. Points, lines and pixel
 rectangles still use the previous path for computed derivatives.
 Bounded, nonrecursive subroutines are inlined, including per-lane early
-returns. Loops and indirect register addressing still use the older VM.
+returns. Proven bounded loops and uniform-indexed parameters can use the
+native backend; unsupported loops and varying addresses retain the VM.
 Fragment TEX, TXP and TXB instructions now divide the packet schedule
 into arithmetic ranges and texture callbacks. Live sample channels share
 one callback; dead samples disappear and inactive branch lanes never
@@ -2600,10 +2605,101 @@ as further targets. Native loop compilation alone does not remove them.
 Clang's native and scalar fixtures pass, and Valgrind reports no errors
 or leaks in the public loop and private spill/compiler fixtures.
 
+Uniform demand in vertex emission and interpolation
+
+The raster batch now prepares the fragment uniform snapshot before vertex
+emission and plane setup. Generic varying attributes absent from the
+active kernel bindings disappear from the SWvertex emission map and the
+shared interpolation list. Uniform changes can restore them on the next
+batch without relinking or changing cached code. Only the context's
+batch state changes; linked vertex output masks remain immutable, and
+the vertex shader still computes its statically live outputs.
+
+The complete fragment input mask is restored after queued points finish,
+preserving pixel paths outside TNL batches. Built-in colors, fog and texture
+coordinates keep their existing consumers. Computed-derivative kernels
+retain full inputs because points and lines can use the VM. Allocation
+failure in input planning retains static bindings, and rejected kernels
+retain the original layout. OSMESA_DISABLE_VARYING_PLANS=1 disables this
+upstream pruning independently of input loading inside the executor.
+This stage removes whole attributes, not individual components within
+live vectors. It adds no public API or external dependency.
+
+The public span fixture adds changing uniform choices that remove either
+varying vector or both, conditional analytic derivatives, lines, points
+and unfilled triangles. Its --varying-plans mode compares the enabled and
+disabled paths bitwise in byte and float framebuffers. Per-draw traces
+also cover clipping, winding changes and intermediate results that later
+overdraw could hide.
+
+Full suites pass 111 tests with JIT and 84 without it. All 18 targeted
+ASan/UBSan tests pass, and Valgrind reports no errors or leaks in the
+native varying-plan fixture. Clang compiles the five affected translation
+units and the scalar adapter. All 1,007 dynamic exports remain unchanged.
+Obol passes 474 rendering tests with six skips under reference, decoded
+and native requests. Its five shaded modes on small and dense scenes
+match the parent under all five executor settings. Nine parent/current
+per-draw traces match in portable, SSE2 and native modes, including
+ordinary, uncached-span and scalar invocation.
+
+A debugger confirms that the authored-normal Obol workload now sets up
+two generic varying vectors instead of four. The emitted vertex layout
+shrinks from six attributes to four, allowing the existing specialized
+four-float copy routine to replace the generic attribute-loop emitter.
+
+Six alternating parent/current repetitions compare 1845009 on CPU 2 of
+the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven measured
+frames. Workload order reverses on alternate repetitions. Builds and
+correctness checks finish before timing. Dense warm-frame milliseconds
+for 524,288 triangles, as medians of within-run medians:
+
+Workload / backend                                Parent      Current
+------------------------------------------- ------------ ------------
+Authored normal / portable C                      171.65       155.60
+Authored normal / SSE2                            150.82       142.80
+Authored normal / native                           95.02        85.70
+Generic authored normal / native                  169.71       157.65
+Generic face normal / native                      187.61       172.64
+Generic spotlight / native                        166.88       157.32
+
+Dense authored-normal times fall 9.3%/5.3%/9.8% for C/SSE2/native.
+Process instructions fall 6.4%/6.9%/11.1%, and cycles fall
+12.2%/9.4%/8.4%. Dense generic modes improve 7.1%/8.0%/5.7%, with
+instruction reductions of 5.4%/4.9%/5.4%. Counters include initialization,
+uniform probes and warmups too. Small authored-normal frames with 2,048
+triangles improve 5.2% natively, from 6.64 to 6.29 ms; C and SSE2 frame
+times are effectively unchanged despite 1.9%/2.0% fewer instructions.
+
+Controls remain mixed. Face-normal instruction counts change by less than
+0.06%, while SSE2 frames become 3.0%/2.3% slower on small/dense geometry.
+Small generic face-normal frames are 0.8% slower. Classic changes from
+2.31/67.67 ms to 2.38/67.47 ms, with effectively unchanged instructions.
+Individual dense current C/SSE2 authored-normal repeats reach 316/271 ms,
+well above their medians. These results support the targeted reduction,
+not a universal speedup. All 240 runs retain image hashes, and all 20
+saved parent/current image pairs match.
+
+Six more alternating SSE2 repetitions compare disabled/enabled varying
+plans in the same current binary. Dense authored-normal frames change
+from 143.18 to 132.35 ms, with 6.9% fewer instructions and 7.5% fewer
+cycles. Face-normal controls change from 17.02/129.29 to 17.15/129.02 ms
+for small/dense geometry, with effectively unchanged instructions. The
+earlier face slowdown does not reproduce at the same magnitude here;
+rebuild and timing effects remain material. All 36 runs retain image
+hashes and all three saved enabled/disabled image pairs match.
+
+Separate 40-frame native profiles put dense authored-normal vertex
+emission at 16.0% of parent samples in emit_float_attributes, compared
+with 10.2% currently in the specialized emitter. Triangle setup and
+rasterization still dominate at 34.4% of current samples; vertex program
+execution accounts for another 11.0%. Dense generic rendering spends
+20.7% in shader_triangle and 4.5% in its specialized vertex emitter.
+Component-level setup and smaller vertex layouts remain useful targets.
+
 The next stages should address the costs the measurements leave exposed:
 
-* Propagate conditional input liveness into raster/vertex setup and
-  sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
+* Extend conditional input liveness to components in raster/vertex setup
+  and sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
   Larger dynamic loops and varying array addresses still retain the VM.
 * Extend the shaded consumer to CAD assemblies, imported models and state
   changes; keep active execution checks and image comparisons.

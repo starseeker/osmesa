@@ -39,6 +39,7 @@
 #include "s_lines.h"
 #include "s_points.h"
 #include "s_span.h"
+#include "s_fragprog.h"
 #include "s_triangle.h"
 #include "s_texfilter.h"
 
@@ -504,6 +505,20 @@ _swrast_update_texture_samplers(GLcontext *ctx)
 }
 
 
+/* The edge walkers share this compact list. Keep color, fog and window
+ * coordinates on their existing specialized interpolation paths. */
+static void
+_swrast_set_fragment_attribs(SWcontext *swrast, GLbitfield mask)
+{
+    GLuint i, num = 0;
+    swrast->_FragmentInputsRead = mask;
+    mask &= ~(FRAG_BIT_WPOS | FRAG_BIT_COL0 | FRAG_BIT_COL1 | FRAG_BIT_FOGC);
+    for (i = 0; i < FRAG_ATTRIB_MAX; ++i)
+        if (mask & (1u << i)) swrast->_ActiveAttribs[num++] = i;
+    swrast->_NumActiveAttribs = num;
+}
+
+
 /**
  * Update swrast->_ActiveAttribs and swrast->_NumActiveAttribs
  */
@@ -535,22 +550,7 @@ _swrast_update_fragment_attribs(GLcontext *ctx)
 	}
     }
 
-    /* don't want to interpolate these generic attribs just yet */
-    /* XXX temporary */
-    attribsMask &= ~(FRAG_BIT_WPOS |
-		     FRAG_BIT_COL0 |
-		     FRAG_BIT_COL1 |
-		     FRAG_BIT_FOGC);
-
-    /* Update _ActiveAttribs[] list */
-    {
-	GLuint i, num = 0;
-	for (i = 0; i < FRAG_ATTRIB_MAX; i++) {
-	    if (attribsMask & (1 << i))
-		swrast->_ActiveAttribs[num++] = i;
-	}
-	swrast->_NumActiveAttribs = num;
-    }
+    _swrast_set_fragment_attribs(swrast, attribsMask);
 }
 
 
@@ -781,6 +781,7 @@ _swrast_CreateContext(GLcontext *ctx)
     {
 	const char *stats = getenv("OSMESA_FRAGMENT_STATS");
 	const char *tiles = getenv("OSMESA_DISABLE_SHADER_TILES");
+        const char *varyingPlan = getenv("OSMESA_DISABLE_VARYING_PLANS");
 	const char *constant = getenv("OSMESA_DISABLE_CONSTANT_SPANS");
 	const char *direct = getenv("OSMESA_DISABLE_DIRECT_SPANS");
 	const char *setup = getenv("OSMESA_DISABLE_SHADER_SETUP");
@@ -791,6 +792,8 @@ _swrast_CreateContext(GLcontext *ctx)
 	const char *textureRepeat = getenv("OSMESA_DISABLE_REPEAT_SAMPLER");
 	swrast->FragProgStatsEnabled =
 	    stats && stats[0] != '\0' && stats[0] != '0';
+        swrast->FragProgVaryingPlanDisabled =
+            varyingPlan && varyingPlan[0] && varyingPlan[0] != '0';
 	swrast->FragProgTilesDisabled =
 	    tiles && tiles[0] != '\0' && tiles[0] != '0';
 	swrast->FragProgConstantDisabled =
@@ -949,6 +952,23 @@ _swrast_render_start(GLcontext *ctx)
     if (swrast->Driver.SpanRenderStart)
 	swrast->Driver.SpanRenderStart(ctx);
     swrast->PointSpan.end = 0;
+    if (ctx->RenderMode == GL_RENDER && ctx->FragmentProgram._Current) {
+        GLbitfield inputs;
+        /* Prepare before vertex emission and triangle plane setup. The
+         * snapshot must be refreshed even without NewState: a shared
+         * program's uniforms may have changed in another context. */
+        _swrast_validate_derived(ctx);
+        _swrast_update_fragment_attribs(ctx);
+        if (!swrast->FragProgVaryingPlanDisabled &&
+            _swrast_fragment_program_inputs(ctx, &inputs)) {
+            /* Limit pruning to generic GLSL varyings. Built-in colors,
+             * texture coordinates and fog have additional consumers. */
+            const GLbitfield varyings = (~0u << FRAG_ATTRIB_VAR0);
+            inputs = (inputs | ~varyings) & swrast->_FragmentInputsRead;
+            swrast->_FragmentInputsPruned = inputs != swrast->_FragmentInputsRead;
+            _swrast_set_fragment_attribs(swrast, inputs);
+        }
+    }
 }
 
 void
@@ -959,6 +979,11 @@ _swrast_render_finish(GLcontext *ctx)
 	swrast->Driver.SpanRenderFinish(ctx);
 
     _swrast_flush(ctx);
+    if (swrast->_FragmentInputsPruned) {
+        /* Pixel paths outside the TNL batch retain the complete contract. */
+        _swrast_update_fragment_attribs(ctx);
+        swrast->_FragmentInputsPruned = GL_FALSE;
+    }
 }
 
 

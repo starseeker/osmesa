@@ -17,7 +17,7 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 32
+#define CASES 37
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -31,7 +31,9 @@ static const char *names[CASES] = {
     "shared value and derivative input", "secondary color", "fog input",
     "fragment data output", "window coordinates", "uniform input choice",
     "nested uniform input choice", "conditional quad inputs",
-    "conditional vertex inputs"
+    "conditional vertex inputs", "uniform varying groups",
+    "uniform varying derivatives", "uniform varying lines",
+    "uniform varying points", "uniform varying unfilled triangles"
 };
 
 struct snapshot {
@@ -151,6 +153,17 @@ program(int test)
             "else v = gl_Color; }";
         expression = "vec4 c = vec4(v.rgb*.5 + vec3(uv, .1)*.25, v.a);";
     }
+    else if (test >= 32) {
+        /* Reuse one executable while entire varying vectors disappear,
+         * switch roles, and return. Include a draw with no varying inputs. */
+        expression = test == 33 ?
+            "vec4 c = vec4(.2, .3, .4, .5);"
+            "if (flags.x != 0.0) c = vec4(dFdx(v.x)*8.0, dFdy(uv.y)*8.0, v.z, v.a);"
+            "if (flags.y != 0.0) c.gb = uv;" :
+            "vec4 c; if (flags.x > 0.0) c = v;"
+            "else if (flags.y > 0.0) c = vec4(uv, .3, .5);"
+            "else c = vec4(.2, .3, .4, .5);";
+    }
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
         "uniform vec2 flags;"
@@ -262,6 +275,7 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
     GLubyte stipple[128];
     GLuint query;
     unsigned i, j, state = 0x71ae47u;
+    glPolygonMode(GL_FRONT_AND_BACK, test == 36 ? GL_LINE : GL_FILL);
     glDisable(GL_BLEND);
     glDisable(GL_ALPHA_TEST);
     glDisable(GL_SCISSOR_TEST);
@@ -320,7 +334,7 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
         glUniform2f(glGetUniformLocation(p, "flags"),
                     shape % 3 == 0 ? -0.0f : shape % 3 == 1 ? 1.0f : -1.0f,
                     shape & 1 ? 1.0f : 0.0f);
-        glBegin(GL_TRIANGLES);
+        glBegin(test == 34 ? GL_LINE_STRIP : test == 35 ? GL_POINTS : GL_TRIANGLES);
         /* Six vertices exercise a four-lane vertex packet plus its tail. */
         for (j = 0; j < (test == 31 ? 6u : 3u); ++j) {
             const unsigned v = order[permutation][j % 3];
@@ -375,9 +389,10 @@ int main(int argc, char **argv)
     const int gather = nargs == 2 && !strcmp(argv[1], "--gather");
     const int plan = nargs == 2 && !strcmp(argv[1], "--plan");
     const int inputs = nargs == 2 && !strcmp(argv[1], "--inputs");
+    const int varyingPlans = nargs == 2 && !strcmp(argv[1], "--varying-plans");
     const int setup = nargs == 2 && !strcmp(argv[1], "--setup");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs] [--snapshot FILE]\n", argv[0]);
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -390,18 +405,20 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
+            if (varyingPlans) _putenv_s("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1");
             if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0");
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
+            if (varyingPlans) setenv("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1", 1);
             if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0", 1);
@@ -433,7 +450,7 @@ int main(int argc, char **argv)
                          * bytes remain exact, floats allow a few ulps. Plan,
                          * gather, emit, pruning and input plans keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune || inputs ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs || varyingPlans ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

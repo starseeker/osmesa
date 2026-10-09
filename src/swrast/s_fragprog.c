@@ -385,6 +385,13 @@ prepare_fragment_program(GLcontext *ctx)
 }
 
 
+GLboolean
+_swrast_fragment_program_inputs(GLcontext *ctx, GLbitfield *inputs)
+{
+    return _mesa_fast_fragment_inputs(prepare_fragment_program(ctx), inputs);
+}
+
+
 struct constant_span_inputs {
     const SWspan *span;
     GLfloat inverseQ;

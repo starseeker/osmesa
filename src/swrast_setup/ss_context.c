@@ -31,6 +31,7 @@
 #include "ss_context.h"
 #include "ss_triangle.h"
 #include "swrast_setup.h"
+#include "swrast/s_context.h"
 #include "tnl/tnl.h"
 #include "tnl/t_context.h"
 #include "tnl/t_pipeline.h"
@@ -111,15 +112,20 @@ setup_vertex_format(GLcontext *ctx)
 {
     TNLcontext *tnl = TNL_CONTEXT(ctx);
     SScontext *swsetup = SWSETUP_CONTEXT(ctx);
+    const SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    DECLARE_RENDERINPUTS(index_bitset);
+    GLuint varying;
 
-    if (!RENDERINPUTS_EQUAL(tnl->render_inputs_bitset,
-			    swsetup->last_index_bitset)) {
-	DECLARE_RENDERINPUTS(index_bitset);
+    RENDERINPUTS_COPY(index_bitset, tnl->render_inputs_bitset);
+    if (swrast->_FragmentInputsPruned)
+        for (varying = 0; varying < MAX_VARYING; ++varying)
+            if (!(swrast->_FragmentInputsRead & FRAG_BIT_VAR(varying)))
+                RENDERINPUTS_CLEAR(index_bitset, _TNL_ATTRIB_GENERIC(varying));
+
+    if (!RENDERINPUTS_EQUAL(index_bitset, swsetup->last_index_bitset)) {
 	struct tnl_attr_map map[_TNL_ATTRIB_MAX];
 	int e = 0;
 	GLuint i;
-
-	RENDERINPUTS_COPY(index_bitset, tnl->render_inputs_bitset);
 
 	EMIT_ATTR(_TNL_ATTRIB_POS, EMIT_4F_VIEWPORT, win);
 

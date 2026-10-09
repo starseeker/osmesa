@@ -752,7 +752,7 @@ static INLINE void
 interpolate_varying(GLcontext *ctx, SWspan *span)
 {
     GLuint var;
-    const GLbitfield inputsUsed = ctx->FragmentProgram._Current->Base.InputsRead;
+    const GLbitfield inputsUsed = SWRAST_CONTEXT(ctx)->_FragmentInputsRead;
 
     ASSERT(span->interpMask & SPAN_VARYING);
     ASSERT(!(span->arrayMask & SPAN_VARYING));

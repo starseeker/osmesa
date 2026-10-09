@@ -103,6 +103,13 @@ _mesa_destroy_fast_program(struct gl_program_fast *program);
 extern void
 _mesa_prepare_fast_program(const struct gl_program_fast *program);
 
+/* Active input attributes after preparing this draw's uniform snapshot.
+ * Reject kernels that may use a VM fallback with different input needs. */
+extern GLboolean
+_mesa_fast_fragment_inputs(const struct gl_program_fast *program,
+                           GLbitfield *inputs);
+
+
 /* Copy a proven pass-through or uniform color shader over a masked span.
  * All raster tests and framebuffer operations remain with the caller. */
 extern GLboolean

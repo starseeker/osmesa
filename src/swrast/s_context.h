@@ -147,6 +147,12 @@ typedef struct {
     GLuint _ActiveAttribs[FRAG_ATTRIB_MAX];
     /** Number of fragment attributes to interpolate */
     GLuint _NumActiveAttribs;
+    /* Draw-local subset of the fragment program's static input mask.
+     * The full mask is restored before leaving the render batch. */
+    GLbitfield _FragmentInputsRead;
+    GLboolean _FragmentInputsPruned;
+    GLboolean FragProgVaryingPlanDisabled;
+
 
     /* Accum buffer temporaries.
      */
