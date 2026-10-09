@@ -1668,12 +1668,62 @@ on grid 512. Lookup changes from 198.09 to 193.50 ns/pixel and varying
 lighting from 205.81 to 204.59, with instruction counts down 1.8-2.0%.
 Hashes match; the differing elapsed gains again limit precision claims.
 
+Independent point-size output
+
+TNL now reserves output slot 32 for point size, separate from generic
+varying zero. The program input register space remains 32 slots and the
+existing two-word render mask carries the additional output bit. Shader
+results can therefore retain both values, and ordinary varying shaders
+no longer copy a redundant point-size field. A runtime inspection of the
+varying-normal fixture confirms five emitted fields instead of six.
+
+Point-size selection now recognizes an active GLSL vertex shader as well
+as ARB/NV programs. An enable flag without a user vertex program retains
+fixed point size. Sprites consume shader size and copy generic varyings
+alongside their legacy texture coordinates; coordinate replacement still
+affects the applicable texture inputs. These were independent point-path
+failures exposed by the new regression, not changes to shader arithmetic.
+
+The public fixture makes 140 coverage/color comparisons against classic
+draws in byte and float framebuffers. It switches programs with zero, one
+and two generic varyings, point-size enable, smoothing, sprites and sprite
+texture replacement. It includes a partial vertex packet, clip-space W
+changes, a clipped center, fixed attenuation and an inactive enable flag.
+Coverage and RGB are exact. Only smooth-point alpha permits one channel
+step: classic coverage is quantized to GLchan before the framebuffer
+store, whereas GLSL keeps float alpha. The fixture reproduces failures
+with 7fe1b37 and passes with the complete VM, fast VM, portable C, SSE2
+and native-requested executors.
+
+All 89 JIT and 67 non-JIT CTests and 18 targeted ASan/UBSan fixtures pass.
+The affected C sources compile with Clang C99. Obol passes 474 tests with
+six existing skips on each backend; all four CAD/SG images match 7fe1b37
+and each other. All 1,007 dynamic exports are unchanged.
+
+A three-repetition alternating comparison against 7fe1b37 uses the same
+CPU 2/i7-8700K/GCC 13.3.0 native-requested benchmark settings as above,
+separate from builds and correctness tests. Grid-512 median ns/pixel:
+
+Workload                                Parent   Separate
+------------------------------------- ---------- ----------
+GLSL linear lookup                         192.40     190.06
+GLSL two lookups plus arithmetic           244.26     240.33
+Classic texture control                    132.36     133.25
+GLSL varying normal lighting               203.98     199.68
+
+Shader instruction counts fall by 0.9-1.1% on grid 512. Smaller-grid
+elapsed changes are mixed and within about 1.6%, including classic
+controls; grid-32 texture arithmetic is about 1% slower. All per-mode/grid
+hashes match. This is primarily a correctness prerequisite for removing
+unused varying outputs, with a modest dense-geometry benefit in this
+local sample. It does not establish a general application speedup.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Remove unused vertex outputs and reduce vertex copying and triangle
   setup. The render input mask still includes every written generic
-  varying. Point-size metadata aliases generic varying zero, so separating
-  those contracts is necessary before safely pruning the vertex layout.
+  varying; point size now has an independent output slot. Preserve all
+  potentially read inputs when relative register addressing is present.
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes and gathered
   span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.

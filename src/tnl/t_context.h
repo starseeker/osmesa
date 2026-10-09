@@ -94,7 +94,7 @@ enum {
     _TNL_ATTRIB_TEX6 = 14,
     _TNL_ATTRIB_TEX7 = 15,
 
-    _TNL_ATTRIB_GENERIC0 = 16, /* doesn't really exist! */
+    _TNL_ATTRIB_GENERIC0 = 16,
     _TNL_ATTRIB_GENERIC1 = 17,
     _TNL_ATTRIB_GENERIC2 = 18,
     _TNL_ATTRIB_GENERIC3 = 19,
@@ -134,19 +134,22 @@ enum {
     _TNL_ATTRIB_MAT_FRONT_INDEXES = 26,
     _TNL_ATTRIB_MAT_BACK_INDEXES = 27,
 
-    /* This is really a VERT_RESULT, not an attrib.  Need to fix
-     * tnl to understand the difference.
+    /* Point size is a vertex result, not a program input. Keep its TNL
+     * output slot outside the 32 VERT_ATTRIB_* input slots: shaders can
+     * write both point size and generic varying zero in the same draw.
+     * Render input masks already span 64 bits; program input masks and
+     * register numbering must retain their existing 32-slot contract.
      */
-    _TNL_ATTRIB_POINTSIZE = 16,
+    _TNL_ATTRIB_POINTSIZE = 32,
 
-    _TNL_ATTRIB_MAX = 32
+    _TNL_ATTRIB_MAX = 33
 } ;
 
 #define _TNL_ATTRIB_TEX(u)       (_TNL_ATTRIB_TEX0 + (u))
 #define _TNL_ATTRIB_GENERIC(n) (_TNL_ATTRIB_GENERIC0 + (n))
 
 /* special index used for handing invalid glVertexAttribute() indices */
-#define _TNL_ATTRIB_ERROR    (_TNL_ATTRIB_GENERIC15 + 1)
+#define _TNL_ATTRIB_ERROR    _TNL_ATTRIB_MAX
 
 /**
  * Handy attribute ranges:
@@ -220,7 +223,8 @@ struct vertex_buffer {
     const struct _mesa_prim  *Primitive;
     GLuint      PrimitiveCount;
 
-    /* Inputs to the vertex program stage */
+    /* Program inputs, then outputs consumed by the vertex emitter.
+     * The final slot is reserved for point size and is never an input. */
     GLvector4f *AttribPtr[_TNL_ATTRIB_MAX];      /* GL_NV_vertex_program */
 };
 

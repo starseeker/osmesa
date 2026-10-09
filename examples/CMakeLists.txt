@@ -22,6 +22,25 @@ add_test(NAME osmesa_glsl_kernel_portable COMMAND gl2_ext_test)
 set_tests_properties(osmesa_glsl_kernel_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 
+add_executable(shader_point_size_test shader_point_size_test.c)
+target_link_libraries(shader_point_size_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_point_size_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_point_size COMMAND shader_point_size_test)
+add_test(NAME osmesa_shader_point_size_reference COMMAND shader_point_size_test)
+set_tests_properties(osmesa_shader_point_size_reference PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+add_test(NAME osmesa_shader_point_size_kernel COMMAND shader_point_size_test)
+set_tests_properties(osmesa_shader_point_size_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_point_size_portable COMMAND shader_point_size_test)
+set_tests_properties(osmesa_shader_point_size_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_point_size_native COMMAND shader_point_size_test)
+  set_tests_properties(osmesa_shader_point_size_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 # Compile the internal backend directly: its symbols remain private in
 # libosmesa, and the portable executor can be tested without a GL context.
 add_executable(kernel_test kernel_test.c ../src/shader/prog_kernel.c

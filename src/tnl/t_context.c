@@ -150,8 +150,11 @@ _tnl_InvalidateState(GLcontext *ctx, GLuint new_state)
     if (ctx->RenderMode == GL_FEEDBACK)
 	RENDERINPUTS_SET(tnl->render_inputs_bitset, _TNL_ATTRIB_TEX0);
 
+    /* _Enabled describes ARB/NV programs only; _Current also covers GLSL.
+     * An internal fixed-function replacement still uses GL point state. */
     if (ctx->Point._Attenuated ||
-	(ctx->VertexProgram._Enabled && ctx->VertexProgram.PointSizeEnabled))
+	(vp && vp != ctx->VertexProgram._TnlProgram &&
+	 ctx->VertexProgram.PointSizeEnabled))
 	RENDERINPUTS_SET(tnl->render_inputs_bitset, _TNL_ATTRIB_POINTSIZE);
 
     /* check for varying vars which are written by the vertex program */

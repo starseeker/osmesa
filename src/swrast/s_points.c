@@ -142,14 +142,15 @@
 
 
 /*
- * Sprite (textured point)
+ * Sprite (textured point). Generic shader inputs are copied as well;
+ * coordinate replacement changes only applicable legacy texcoords.
  */
-#define FLAGS (RGBA | SPRITE | SPECULAR)
+#define FLAGS (RGBA | SPRITE | SPECULAR | ATTRIBS)
 #define NAME sprite_point
 #include "s_pointtemp.h"
 
 
-#define FLAGS (RGBA | SPRITE | SPECULAR | ATTENUATE)
+#define FLAGS (RGBA | SPRITE | SPECULAR | ATTENUATE | ATTRIBS)
 #define NAME atten_sprite_point
 #include "s_pointtemp.h"
 
@@ -200,19 +201,22 @@ _swrast_choose_point(GLcontext *ctx)
      * coordinates are read. Otherwise points reuse stale span scratch. */
     const GLboolean attribs = ctx->Texture._EnabledCoordUnits ||
 	ctx->FragmentProgram._Current;
+    const GLboolean programSize = ctx->VertexProgram._Current &&
+	ctx->VertexProgram._Current != ctx->VertexProgram._TnlProgram &&
+	ctx->VertexProgram.PointSizeEnabled;
 
     if (ctx->RenderMode==GL_RENDER) {
 	if (ctx->Point.PointSprite) {
 	    /* GL_ARB_point_sprite / GL_NV_point_sprite */
 	    /* XXX this might not be good enough */
-	    if (ctx->Point._Attenuated)
+	    if (ctx->Point._Attenuated || programSize)
 		USE(atten_sprite_point);
 	    else
 		USE(sprite_point);
 	} else if (ctx->Point.SmoothFlag) {
 	    /* Smooth points */
 	    if (rgbMode) {
-		if (ctx->Point._Attenuated || ctx->VertexProgram.PointSizeEnabled) {
+		if (ctx->Point._Attenuated || programSize) {
 		    USE(atten_antialiased_rgba_point);
 		} else if (attribs) {
 		    USE(antialiased_tex_rgba_point);
@@ -222,7 +226,7 @@ _swrast_choose_point(GLcontext *ctx)
 	    } else {
 		USE(antialiased_ci_point);
 	    }
-	} else if (ctx->Point._Attenuated || ctx->VertexProgram.PointSizeEnabled) {
+	} else if (ctx->Point._Attenuated || programSize) {
 	    if (rgbMode) {
 		if (attribs) {
 		    if (ctx->Point.SmoothFlag) {
