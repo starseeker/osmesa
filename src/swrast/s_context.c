@@ -843,7 +843,8 @@ _swrast_DestroyContext(GLcontext *ctx)
 		"simd_fragments=%llu eligible_spans=%llu "
 		"scalar_fragments=%llu scalar_single_tails=%llu "
 		"simd_two_tails=%llu simd_three_tails=%llu "
-		"simd_fallbacks=%llu kernel_copy_fragments=%llu\n",
+		"simd_fallbacks=%llu kernel_copy_fragments=%llu "
+		"quad_groups=%llu quad_fragments=%llu\n",
 		swrast->FragProgSimdGroups,
 		swrast->FragProgSimdFragments,
 		swrast->FragProgSimdEligibleSpans,
@@ -852,7 +853,9 @@ _swrast_DestroyContext(GLcontext *ctx)
 		swrast->FragProgSimdTwoTails,
 		swrast->FragProgSimdThreeTails,
 		swrast->FragProgSimdFallbacks,
-		swrast->FragProgKernelCopyFragments);
+		swrast->FragProgKernelCopyFragments,
+		swrast->FragProgQuadGroups,
+		swrast->FragProgQuadFragments);
     }
 
     free(swrast->SpanArrays);

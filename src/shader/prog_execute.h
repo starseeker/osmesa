@@ -100,6 +100,17 @@ _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     GLfloat (*attribs)[MAX_WIDTH][4], const GLubyte *mask,
     GLuint start, GLuint end);
 
+/* Spatial quads include uncovered helper invocations. Lane coordinates
+ * are (0,0), (1,0), (0,1), (1,1); the caller alone applies coverage when
+ * storing outputs. A zero input mask means no quad adapter is needed. */
+extern GLbitfield
+_mesa_fast_fragment_quad_inputs(const struct gl_program_fast *program);
+
+extern GLboolean
+_mesa_execute_fast_fragment_quad(const struct gl_program_fast *program,
+    const GLfloat inputs[FRAG_ATTRIB_MAX][4][4],
+    GLfloat outputs[4][FRAG_RESULT_MAX][4]);
+
 extern GLboolean
 _mesa_execute_fast_program(const struct gl_program_fast *program);
 

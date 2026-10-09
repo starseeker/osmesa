@@ -159,59 +159,156 @@ init_machine(GLcontext *ctx, struct gl_program_machine *machine,
 }
 
 
-/**
- * Execute and commit one fragment through the complete scalar path.
- */
+/* The scalar and spatial-quad adapters share the same output contract.
+ * Helper lanes are never passed here, so depth, MRT and blending continue
+ * to observe only the rasterizer's covered fragments. */
 static void
-run_scalar_fragment(GLcontext *ctx,
-		    SWspan *span,
-		    const struct gl_fragment_program *program,
-		    struct gl_program_fast *fast,
-		    struct gl_program_machine *machine,
-		    GLbitfield outputsWritten,
-		    GLuint column)
+store_fragment_output(GLcontext *ctx, SWspan *span,
+                      GLbitfield outputsWritten, GLuint column,
+                      const GLfloat outputs[][4])
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    if (outputsWritten & (1u << FRAG_RESULT_COLR)) {
+        COPY_4V(span->array->attribs[FRAG_ATTRIB_COL0][column],
+                outputs[FRAG_RESULT_COLR]);
+    } else {
+        GLuint output;
+        for (output = 0; output < swrast->_NumColorOutputs; ++output)
+            if (outputsWritten & (1u << (FRAG_RESULT_DATA0 + output)))
+                COPY_4V(span->array->attribs[FRAG_ATTRIB_COL0 + output][column],
+                        outputs[FRAG_RESULT_DATA0 + output]);
+    }
+    if (outputsWritten & (1u << FRAG_RESULT_DEPR)) {
+        const GLfloat depth = outputs[FRAG_RESULT_DEPR][2];
+        if (depth <= 0.0f) span->array->z[column] = 0;
+        else if (depth >= 1.0f)
+            span->array->z[column] = ctx->DrawBuffer->_DepthMax;
+        else span->array->z[column] = IROUND(depth * ctx->DrawBuffer->_DepthMaxF);
+    }
+}
 
+/** Execute and commit one fragment through the complete scalar path. */
+static void
+run_scalar_fragment(GLcontext *ctx, SWspan *span,
+                    const struct gl_fragment_program *program,
+                    struct gl_program_fast *fast,
+                    struct gl_program_machine *machine,
+                    GLbitfield outputsWritten, GLuint column)
+{
     init_machine(ctx, machine, program, span, column);
     if (fast ? _mesa_execute_fast_program(fast) :
-	_mesa_execute_program(ctx, &program->Base, machine)) {
-
-	/* Store result color */
-	if (outputsWritten & (1 << FRAG_RESULT_COLR)) {
-	    COPY_4V(span->array->attribs[FRAG_ATTRIB_COL0][column],
-		    machine->Outputs[FRAG_RESULT_COLR]);
-	} else {
-	    /* Multiple drawbuffers / render targets
-	     * Note that colors beyond 0 and 1 will overwrite other
-	     * attributes, such as FOGC, TEX0, TEX1, etc.  That's OK.
-	     */
-	    GLuint output;
-	    for (output = 0; output < swrast->_NumColorOutputs; output++) {
-		if (outputsWritten & (1 << (FRAG_RESULT_DATA0 + output))) {
-		    COPY_4V(
-			span->array->attribs[FRAG_ATTRIB_COL0 + output][column],
-			machine->Outputs[FRAG_RESULT_DATA0 + output]);
-		}
-	    }
-	}
-
-	/* Store result depth/z */
-	if (outputsWritten & (1 << FRAG_RESULT_DEPR)) {
-	    const GLfloat depth = machine->Outputs[FRAG_RESULT_DEPR][2];
-	    if (depth <= 0.0)
-		span->array->z[column] = 0;
-	    else if (depth >= 1.0)
-		span->array->z[column] = ctx->DrawBuffer->_DepthMax;
-	    else
-		span->array->z[column] =
-		    IROUND(depth * ctx->DrawBuffer->_DepthMaxF);
-	}
+        _mesa_execute_program(ctx, &program->Base, machine)) {
+        store_fragment_output(ctx, span, outputsWritten, column,
+                              (const GLfloat (*)[4]) machine->Outputs);
     } else {
-	/* killed fragment */
-	span->array->mask[column] = GL_FALSE;
-	span->writeAll = GL_FALSE;
+        span->array->mask[column] = GL_FALSE;
+        span->writeAll = GL_FALSE;
     }
+}
+
+/* Extrapolate this primitive's interpolation planes into a spatial quad.
+ * Start from a live fragment: culled array entries, and entries beyond a
+ * triangle edge or the framebuffer, need not contain initialized values.
+ * Actual covered inputs are copied back after helper interpolation to
+ * retain the established span rounding for visible shader outputs. */
+static void
+quad_inputs(GLcontext *ctx, const SWspan *span, GLbitfield attributes,
+            GLuint anchor, GLuint end, GLfloat inputs[FRAG_ATTRIB_MAX][4][4])
+{
+    const GLint x = span->x + anchor, y = span->y;
+    const GLfloat q = span->array->attribs[FRAG_ATTRIB_WPOS][anchor][3];
+    const GLfloat depthScale = 1.0f / ctx->DrawBuffer->_DepthMaxF;
+    GLuint lane, attr, c, column;
+    for (lane = 0; lane < 4; ++lane) {
+        const GLfloat dx = (GLint) (lane & 1) - (x & 1);
+        const GLfloat dy = (GLint) (lane >> 1) - (y & 1);
+        const GLfloat laneQ = q + dx * span->attrStepX[FRAG_ATTRIB_WPOS][3] +
+                                  dy * span->attrStepY[FRAG_ATTRIB_WPOS][3];
+        for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr) {
+            const GLfloat *base = span->array->attribs[attr][anchor];
+            if (!(attributes & (1u << attr))) continue;
+            for (c = 0; c < 4; ++c) {
+                GLfloat value;
+                if (attr == FRAG_ATTRIB_WPOS) {
+                    if (c == 0) value = base[c] + dx;
+                    else if (c == 1) value = base[c] + dy;
+                    else if (c == 3) value = laneQ;
+                    else value = base[c] + depthScale *
+                        (dx * span->attrStepX[attr][c] +
+                         dy * span->attrStepY[attr][c]);
+                } else if (attr == FRAG_ATTRIB_FOGC && c != 0) {
+                    value = c == 1 ? 1.0f - span->facing : 0.0f;
+                } else if (attr == FRAG_ATTRIB_COL1 && c == 3) {
+                    value = base[c];
+                } else {
+                    const GLfloat delta = dx * span->attrStepX[attr][c] +
+                                          dy * span->attrStepY[attr][c];
+                    if (attr == FRAG_ATTRIB_COL0 || attr == FRAG_ATTRIB_COL1)
+                        value = base[c] + delta * (1.0f / CHAN_MAXF);
+                    else value = (base[c] * q + delta) / laneQ;
+                }
+                inputs[attr][lane][c] = value;
+            }
+        }
+    }
+    for (column = anchor; column < end; ++column) {
+        if (!span->array->mask[column]) continue;
+        lane = 2 * (y & 1) + ((span->x + column) & 1);
+        for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr) {
+            if (!(attributes & (1u << attr))) continue;
+            if (attr == FRAG_ATTRIB_FOGC)
+                inputs[attr][lane][0] = span->array->attribs[attr][column][0];
+            else
+                COPY_4V(inputs[attr][lane], span->array->attribs[attr][column]);
+        }
+    }
+}
+
+/* This adapter establishes quad semantics while retaining the span
+ * framebuffer pipeline. Each row executes its adjacent helper row too;
+ * a future tile rasterizer can supply coverage for both rows at once. */
+static GLboolean
+run_quad_span(GLcontext *ctx, SWspan *span,
+              const struct gl_fragment_program *program,
+              struct gl_program_fast *fast, GLuint start, GLuint end)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct gl_program_machine *machine = &swrast->FragProgMachine;
+    const GLbitfield attributes = _mesa_fast_fragment_quad_inputs(fast);
+    GLfloat inputs[FRAG_ATTRIB_MAX][4][4];
+    GLfloat outputs[4][FRAG_RESULT_MAX][4];
+    GLuint i = start;
+    /* Only triangle spans currently provide all interpolation planes.
+     * Points, lines and pixel rectangles retain the previous VM path. */
+    if (!attributes || span->primitive != GL_POLYGON ||
+        (span->arrayMask & SPAN_XY) || !(span->interpMask & SPAN_W))
+        return GL_FALSE;
+    while (i < end) {
+        GLuint next, column;
+        if (!span->array->mask[i]) { ++i; continue; }
+        next = MIN2(end, i + 2 - ((span->x + i) & 1));
+        init_machine(ctx, machine, program, span, i);
+        quad_inputs(ctx, span, attributes, i, next, inputs);
+        if (_mesa_execute_fast_fragment_quad(fast,
+                (const GLfloat (*)[4][4]) inputs, outputs)) {
+            if (swrast->FragProgStatsEnabled) ++swrast->FragProgQuadGroups;
+            for (column = i; column < next; ++column) {
+                GLuint lane = 2 * (span->y & 1) + ((span->x + column) & 1);
+                if (!span->array->mask[column]) continue;
+                store_fragment_output(ctx, span, program->Base.OutputsWritten,
+                    column, (const GLfloat (*)[4]) outputs[lane]);
+                if (swrast->FragProgStatsEnabled)
+                    ++swrast->FragProgQuadFragments;
+            }
+        } else {
+            for (column = i; column < next; ++column)
+                if (span->array->mask[column])
+                    run_scalar_fragment(ctx, span, program, fast, machine,
+                                        program->Base.OutputsWritten, column);
+        }
+        i = next;
+    }
+    return GL_TRUE;
 }
 
 
@@ -259,6 +356,10 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
                     span->array->mask[i] != 0;
         return;
     }
+    /* Avoid setting up the quad adapter's scratch frame for the common
+     * horizontal-packet path. Its lane contract needs no helper row. */
+    if (_mesa_fast_fragment_quad_inputs(fast) &&
+        run_quad_span(ctx, span, program, fast, start, end)) return;
     useSimd =
 	outputsWritten == (1u << FRAG_RESULT_COLR) &&
 	_mesa_fast_fragment_simd_supported(fast);

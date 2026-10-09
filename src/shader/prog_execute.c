@@ -1078,6 +1078,56 @@ fast_kernel_fragment(const struct gl_program_fast *program,
     _mesa_kernel_execute(k, program->kernelValues);
 }
 
+GLbitfield
+_mesa_fast_fragment_quad_inputs(const struct gl_program_fast *program)
+{
+    const struct mesa_kernel *k = program ? program->kernel : NULL;
+    GLuint i;
+    if (!k || !k->quad) return 0;
+    for (i = 0; i < k->output_count; ++i)
+        if (k->output_attributes[i] >= FRAG_RESULT_MAX) return 0;
+    return k->inputs | FRAG_BIT_WPOS;
+}
+
+GLboolean
+_mesa_execute_fast_fragment_quad(const struct gl_program_fast *program,
+    const GLfloat inputs[FRAG_ATTRIB_MAX][4][4],
+    GLfloat outputs[4][FRAG_RESULT_MAX][4])
+{
+    const struct mesa_kernel *k = program ? program->kernel : NULL;
+    GLuint step, lane;
+    if (!_mesa_fast_fragment_quad_inputs(program)) return GL_FALSE;
+    for (step = 0; step < k->input_count; ++step) {
+        GLuint i = k->schedule[k->uniform_count + step];
+        const struct mesa_kernel_node *n = k->nodes + i;
+        for (lane = 0; lane < 4; ++lane) {
+            GLfloat value = inputs[n->index][lane][n->component];
+            if (n->op == MESA_K_DDX || n->op == MESA_K_DDY) {
+                const GLfloat (*derivative)[4] = n->op == MESA_K_DDX ?
+                    (const GLfloat (*)[4]) program->machine->DerivX :
+                    (const GLfloat (*)[4]) program->machine->DerivY;
+                value = (derivative[n->index][n->component] - value *
+                    derivative[FRAG_ATTRIB_WPOS][3]) *
+                    (1.0f / inputs[FRAG_ATTRIB_WPOS][lane][3]);
+            }
+            program->kernelValues[i][lane] = value;
+        }
+    }
+    _mesa_kernel_execute(k, program->kernelValues);
+    for (step = 0; step < k->output_count; ++step) {
+        GLuint attr = k->output_attributes[step];
+        GLuint c;
+        /* Unwritten shader components are undefined, but must not turn
+         * into uninitialized C reads in the framebuffer adapter. */
+        for (c = 0; c < 4; ++c)
+            if (k->output[attr][c] == MESA_KERNEL_NONE)
+                for (lane = 0; lane < 4; ++lane) outputs[lane][attr][c] = 0;
+        fast_kernel_store_packet(program, k->output[attr],
+            (GLubyte *) outputs[0][attr], sizeof(outputs[0]));
+    }
+    return GL_TRUE;
+}
+
 static void
 fast_kernel_single(const struct gl_program_fast *program)
 {

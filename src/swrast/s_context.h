@@ -247,6 +247,8 @@ typedef struct {
     unsigned long long FragProgSimdThreeTails;
     unsigned long long FragProgSimdFallbacks;
     unsigned long long FragProgKernelCopyFragments;
+    unsigned long long FragProgQuadGroups;
+    unsigned long long FragProgQuadFragments;
 
 } SWcontext;
 

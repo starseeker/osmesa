@@ -42,6 +42,21 @@ target_include_directories(kernel_test PRIVATE
 target_link_libraries(kernel_test ${M_LIBRARY} Threads::Threads)
 add_test(NAME osmesa_kernel COMMAND kernel_test)
 
+add_executable(shader_quad_test shader_quad_test.c)
+target_link_libraries(shader_quad_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_quad_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_quad COMMAND shader_quad_test)
+set_tests_properties(osmesa_shader_quad PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_quad_portable COMMAND shader_quad_test)
+set_tests_properties(osmesa_shader_quad_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_quad_native COMMAND shader_quad_test)
+  set_tests_properties(osmesa_shader_quad_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)
 target_link_libraries(shader_lifecycle_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_lifecycle_test PRIVATE GL_DLL_IMPORTS)
