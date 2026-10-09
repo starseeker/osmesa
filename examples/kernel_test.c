@@ -862,7 +862,7 @@ uniform_guard_packets(void)
     const GLuint exceptional[3] = {0x7fc01234, 0x7f800000, 0xff800000};
     const GLfloat poison[4] = {-12345, -12345, -12345, -12345};
     GLuint pc = 0, outer, inner, outerElse, innerElse, i, c, lane;
-    GLuint a, b, mode, cases = 0, skipped = 0;
+    GLuint a, b, mode, cases = 0, skipped = 0, skippedInputs = 0;
     memset(&p, 0, sizeof(p));
     memcpy(flags + 4, exceptional, sizeof(exceptional));
     p.Target = GL_FRAGMENT_PROGRAM_ARB;
@@ -944,7 +944,8 @@ uniform_guard_packets(void)
                 for (i = 0; i < k->count; ++i) memcpy(values[i], poison, sizeof(poison));
                 _mesa_kernel_prepare(k, &p, NULL, values);
                 for (i = 0; i < k->count; ++i)
-                    if (k->nodes[i].op == MESA_K_INPUT)
+                    if (k->nodes[i].op == MESA_K_INPUT &&
+                        (k->guards[i] == MESA_KERNEL_NONE || values[k->guards[i]][0] != 0.0f))
                         for (lane = 0; lane < 4; ++lane) {
                             const GLuint attr = k->nodes[i].index;
                             values[i][lane] = attr == 2 ? 4.0f :
@@ -970,11 +971,13 @@ uniform_guard_packets(void)
                     if (k->guards[i] != MESA_KERNEL_NONE && values[k->guards[i]][0] == 0.0f) {
                         CHECK(memcmp(values[i], poison, sizeof(poison)) == 0);
                         ++skipped;
+                        if (k->nodes[i].op == MESA_K_INPUT) ++skippedInputs;
                     }
                 ++cases;
             }
-    CHECK(skipped > 0);
-    printf("Uniform guards: %u packets, %u skipped value checks (%s)\n", cases, skipped,
+    CHECK(skippedInputs > 0 && skipped > skippedInputs);
+    printf("Uniform guards: %u packets, %u skipped value checks, %u inputs (%s)\n",
+           cases, skipped, skippedInputs,
            k->native ? "native/SSE2/portable" : k->simd ? "SSE2/portable" : "portable");
     free(values);
     _mesa_kernel_destroy(k);

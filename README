@@ -78,6 +78,9 @@ An experimental component-SSA backend can be selected with
 copies, evaluates uniform-only arithmetic once per vertex or raster batch,
 and executes supported arithmetic through a portable C or SSE2 packet
 executor. `OSMESA_DISABLE_KERNEL_SIMD=1` selects its portable executor.
+Uniform branches can omit inactive arithmetic and input preparation after
+a draw's uniform prelude. OSMESA_DISABLE_INPUT_PLANS=1 retains static
+input loading for comparison; compiled code remains shared and immutable.
 Structured IF/ELSE blocks use per-lane predicates; derivatives of direct
 fragment inputs retain the span interpreter's perspective calculation.
 Computed derivatives in triangle shaders now use spatial 2x2 quads in
@@ -2420,10 +2423,85 @@ and cycle reductions support the authored-normal result; smaller timing
 differences are less conclusive. All 192 runs retain their image hashes
 and all 16 saved parent/current image pairs match.
 
+Uniform guards for input preparation
+
+Uniform demand now reaches input and direct-derivative leaves as well as
+arithmetic. Each execution adapter can own compact scalar and grouped
+input lists, rebuilt after its uniform prelude. Entire inactive groups
+and inactive components within a group disappear. Gathered fragment and
+quad inputs omit reciprocal-W work when no active analytic derivative
+needs it. Vertex packets, scalar tails, direct spans, texture blocks and
+constant-span proofs use the same active bindings. Existing span plans
+are rebound at the same boundary without per-draw allocation.
+
+Cached kernels remain immutable. Draw-dependent lists belong to the
+context's adapter, including predicates derived from fixed-function
+state in shared programs. Allocation failure and
+OSMESA_DISABLE_INPUT_PLANS=1 retain static input loading. Sampler
+coordinates remain defined for eager gathering; upstream triangle setup,
+linked varyings and input eligibility masks remain conservative.
+
+The direct compiler fixture now leaves inactive inputs poisoned and
+checks their preservation along with guarded arithmetic: 147 packets,
+11,907 untouched-value checks, including 105 input checks. The public
+span fixture adds changing and nested uniform input choices, computed
+quad derivatives and conditional vertex inputs, including a four-vertex
+packet and a two-vertex tail. Its --inputs mode compares enabled and
+disabled input plans bitwise in byte and float framebuffers. The shared
+context fixture uses different ambient state to enable derivatives in
+one context while disabling them in the other, with shared texture code.
+
+Full suites pass 103 tests with JIT and 78 without it. All 27 targeted
+ASan/UBSan tests pass; final vertex-packet and uncached-span refinements
+also pass the affected JIT/non-JIT suites and three sanitizer input tests.
+Clang compiles both SIMD and scalar adapters. Valgrind finds no errors or
+leaks in the native input-plan fixture. All 1,007 dynamic exports remain
+unchanged. Obol passes 474 rendering tests with six skips under reference,
+decoded and native requests. All five shaded modes on small and dense
+geometry match parent images under all five backend settings. Nine pairs
+of per-draw traces match the parent in portable, SSE2 and native modes,
+with ordinary bindings, uncached span bindings and scalar invocation.
+
+A debugger confirms that Obol's authored-normal fragment adapter reduces
+17 statically live input components to eight, six groups to three, and
+requires no analytic derivatives in its default uniform state. The direct
+span plan has seven numerator bindings plus the facing value. The inactive
+inputs still remain available to triangle setup for other uniform states.
+
+Six alternating parent/current repetitions compare a0dd5bf on CPU 2 of
+the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven measured
+frames. Workload order reverses on alternate repetitions. Builds, tests
+and debugger checks finish before timing. Warm-frame milliseconds:
+
+Authored normal / backend          Triangles       Parent      Current
+-------------------------------- ---------- ------------ ------------
+Portable C                            2,048        19.55        17.83
+SSE2                                  2,048        15.27        14.23
+Native                                2,048         7.07         6.50
+Portable C                          524,288       187.75       184.16
+SSE2                                524,288       146.28       144.56
+Native                              524,288        94.70        92.88
+
+Small authored-normal frames improve 8.8%/6.8%/8.1% for C/SSE2/native;
+dense frames improve 1.9%/1.2%/1.9%. Process instruction counts, including
+setup and warmups, fall 8.9%/5.0%/10.6% and 2.0%/2.2%/3.4%, respectively.
+Native cycle counts fall 6.6% on small and 2.4% on dense geometry.
+
+Controls remain mixed. Face-lighting times range from 1.4% faster to
+1.9% slower with instruction changes below 0.7%; dense SSE2 changes from
+128.11 to 130.50 ms. Generic lighting still uses decoded fragment code;
+its small/dense medians move 89.48/162.79 to 88.95/160.97 ms despite
+1.1%/0.5% more process instructions. Classic changes from 2.37/64.02 to
+2.36/64.50 ms with essentially unchanged instructions. These small timing
+changes do not establish improvements for those workloads. All 192 runs
+retain their image hashes, and all 16 saved parent/current image pairs
+match. Classic's simpler per-vertex lighting remains faster than the
+per-fragment shaded workload.
+
 The next stages should address the costs the measurements leave exposed:
 
-* Extend conditional liveness to input loads and sampler coordinates, and
-  reduce uniform-guard overhead for mixed varying/uniform control flow.
+* Propagate conditional input liveness into raster/vertex setup and
+  sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
   Generic lighting still needs native loops and indexed-uniform support.
 * Extend the shaded consumer to CAD assemblies, imported models and state
   changes; keep active execution checks and image comparisons.

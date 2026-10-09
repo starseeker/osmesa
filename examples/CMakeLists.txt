@@ -162,6 +162,12 @@ set_tests_properties(osmesa_shader_direct PROPERTIES
 add_test(NAME osmesa_shader_span_plan COMMAND shader_span_test --plan)
 set_tests_properties(osmesa_shader_span_plan PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_inputs COMMAND shader_span_test --inputs)
+set_tests_properties(osmesa_shader_inputs PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+add_test(NAME osmesa_shader_inputs_portable COMMAND shader_span_test --inputs)
+set_tests_properties(osmesa_shader_inputs_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_span_gather COMMAND shader_span_test --gather)
 set_tests_properties(osmesa_shader_span_gather PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
@@ -190,6 +196,9 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_span_plan_native COMMAND shader_span_test --plan)
   set_tests_properties(osmesa_shader_span_plan_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_shader_inputs_native COMMAND shader_span_test --inputs)
+  set_tests_properties(osmesa_shader_inputs_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_span_gather_native COMMAND shader_span_test --gather)
   set_tests_properties(osmesa_shader_span_gather_native PROPERTIES

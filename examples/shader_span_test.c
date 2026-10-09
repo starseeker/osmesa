@@ -17,7 +17,7 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 28
+#define CASES 32
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -29,7 +29,9 @@ static const char *names[CASES] = {
     "five ambiguous zeros", "zero sign in float output",
     "observable four-zero combination", "texture-coordinate planes",
     "shared value and derivative input", "secondary color", "fog input",
-    "fragment data output", "window coordinates"
+    "fragment data output", "window coordinates", "uniform input choice",
+    "nested uniform input choice", "conditional quad inputs",
+    "conditional vertex inputs"
 };
 
 struct snapshot {
@@ -126,8 +128,32 @@ program(int test)
         expression = "vec4 c = vec4(gl_FogFragCoord, v.yzw);";
     else if (test == 27)
         expression = "vec4 c = vec4(gl_FragCoord.xyz*vec3(.01, .015, 1.0), gl_FragCoord.w*.25);";
+    else if (test == 28)
+        expression =
+            "vec4 c = vec4(.2, .3, .4, .5);"
+            "if (flags.x != 0.0) c = vec4(v.x, uv.x, dFdx(uv.x)*8.0, v.a);";
+    else if (test == 29)
+        expression =
+            "float shared = v.x + uv.x; vec4 c;"
+            "if (flags.x != 0.0) {"
+            "  if (flags.y != 0.0) c = vec4(shared, dFdy(uv.y)*8.0, v.z, .5);"
+            "  else c = vec4(shared, uv.x > .5 ? v.y : uv.y, .3, .5);"
+            "} else c = vec4(shared, .2, .3, .5); c.r *= .5;";
+    else if (test == 30)
+        expression =
+            "vec4 c = vec4(v.x, .2, .3, .5);"
+            "if (flags.x != 0.0) c.gb = vec2(dFdx(uv.x*uv.x), dFdy(uv.y*uv.y))*8.0;";
+    else if (test == 31) {
+        vert =
+            "#version 110\nuniform vec2 flags; varying vec4 v; varying vec2 uv;"
+            "void main() { gl_Position = gl_Vertex; uv = gl_MultiTexCoord1.xy;"
+            "if (flags.x != 0.0) v = gl_MultiTexCoord0;"
+            "else v = gl_Color; }";
+        expression = "vec4 c = vec4(v.rgb*.5 + vec3(uv, .1)*.25, v.a);";
+    }
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
+        "uniform vec2 flags;"
         "void main() { %s %s %s = vec4(c.rgb*gain, c.a); %s }",
         expression,
         test == 1 || test == 3 || test == 4 ?
@@ -289,9 +315,15 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
          * constant-result cache; every span must use its own draw state. */
         glUniform1f(glGetUniformLocation(p, "gain"),
                     test == 14 ? 1.0f : .6f + .07f*(shape % 5));
+        /* Reuse the executable while entire input groups, individual
+         * components and derivatives become live and dead again. */
+        glUniform2f(glGetUniformLocation(p, "flags"),
+                    shape % 3 == 0 ? -0.0f : shape % 3 == 1 ? 1.0f : -1.0f,
+                    shape & 1 ? 1.0f : 0.0f);
         glBegin(GL_TRIANGLES);
-        for (j = 0; j < 3; ++j) {
-            const unsigned v = order[permutation][j];
+        /* Six vertices exercise a four-lane vertex packet plus its tail. */
+        for (j = 0; j < (test == 31 ? 6u : 3u); ++j) {
+            const unsigned v = order[permutation][j % 3];
             vertex(test, xy[2*v], xy[2*v+1], shape);
         }
         glEnd();
@@ -342,9 +374,10 @@ int main(int argc, char **argv)
     const int direct = nargs == 2 && !strcmp(argv[1], "--direct");
     const int gather = nargs == 2 && !strcmp(argv[1], "--gather");
     const int plan = nargs == 2 && !strcmp(argv[1], "--plan");
+    const int inputs = nargs == 2 && !strcmp(argv[1], "--inputs");
     const int setup = nargs == 2 && !strcmp(argv[1], "--setup");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings] [--snapshot FILE]\n", argv[0]);
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -357,20 +390,22 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune ? "0" : "1");
+            if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0");
-            _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
+            if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune ? "0" : "1", 1);
+            if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0", 1);
-            setenv("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0", 1);
+            if (!inputs) setenv("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0", 1);
             setenv("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
@@ -396,9 +431,9 @@ int main(int argc, char **argv)
                         GLfloat delta = fabsf(actual->rgba[i][c] - r->rgba[i][c]);
                         /* Native scalar tails may use different RSQ rounding;
                          * bytes remain exact, floats allow a few ulps. Plan,
-                         * gather, emit and pruning keep observable arithmetic,
+                         * gather, emit, pruning and input plans keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

@@ -16,6 +16,7 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
     GLuint count, GLfloat (*colors)[4])
 {
     const struct mesa_kernel *k = program ? program->kernel : NULL;
+    const struct fast_kernel_inputs *inputBindings;
     struct fast_span_interpolant inputs[FRAG_ATTRIB_MAX * 4];
     GLuint binding[FRAG_ATTRIB_MAX][4];
     GLuint inputCount = 0, group, c, base, lane;
@@ -36,6 +37,7 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
         if (k->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
             return GL_FALSE;
 
+    inputBindings = fast_kernel_input_bindings(program);
     q = span->start[FRAG_ATTRIB_WPOS][3];
     dq = span->stepX[FRAG_ATTRIB_WPOS][3];
     fixedQ = q != 0.0f && fast_span_fixed(q, dq);
@@ -62,8 +64,8 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
          * is bounded by the attribute/component count, not framebuffer width.
          * One numerator can feed its value and both analytic derivatives. */
         memset(binding, 0xff, sizeof(binding));
-        for (group = 0; group < k->input_group_count; ++group) {
-            const struct mesa_kernel_input *input = k->input_groups + group;
+        for (group = 0; group < inputBindings->groupCount; ++group) {
+            const struct mesa_kernel_input *input = inputBindings->groups + group;
             const GLuint attr = input->attribute;
             const GLuint kind = input->op - MESA_K_INPUT;
             if (attr >= FRAG_ATTRIB_MAX || kind > 2) return GL_FALSE;

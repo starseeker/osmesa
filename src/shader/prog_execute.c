@@ -516,6 +516,16 @@ struct fast_span_plan {
     struct fast_span_binding inputs[FRAG_ATTRIB_MAX * 4];
 };
 
+/* Default bindings alias the immutable kernel. Conditional bindings own
+ * compact lists refreshed from this adapter's uniform snapshot, never
+ * from another context sharing the same compiled code. */
+struct fast_kernel_inputs {
+    const struct mesa_kernel_input *groups;
+    const GLuint *values;
+    GLuint groupCount, count;
+    GLboolean derivatives;
+};
+
 struct gl_program_fast {
     struct gl_fast_instruction *instructions;
     struct gl_program_machine *machine;
@@ -529,37 +539,102 @@ struct gl_program_fast {
     GLboolean kernelFragmentBatch;
     GLboolean kernelGatherSpan;
     GLboolean kernelTextureSpan;
+    struct fast_kernel_inputs kernelInputs;
+    struct fast_kernel_inputs *kernelActiveInputs;
     struct fast_span_plan *kernelSpanPlan;
     GLfloat (*kernelBlockValues)[4];
     GLuint kernelBlockPackets;
     GLcontext *ctx;
 };
 
-static struct fast_span_plan *
-fast_create_span_plan(const struct mesa_kernel *k)
+static INLINE const struct fast_kernel_inputs *
+fast_kernel_input_bindings(const struct gl_program_fast *program)
 {
-    struct fast_span_plan *plan;
+    return program->kernelActiveInputs ? program->kernelActiveInputs :
+                                        &program->kernelInputs;
+}
+
+static struct fast_kernel_inputs *
+fast_create_input_bindings(const struct mesa_kernel *k)
+{
+    struct fast_kernel_inputs *plan;
+    struct mesa_kernel_input *groups;
+    GLuint *values, step;
+    if (!k->guards) return NULL;
+    for (step = 0; step < k->input_count; ++step)
+        if (k->guards[k->schedule[k->uniform_count + step]] != MESA_KERNEL_NONE)
+            break;
+    if (step == k->input_count) return NULL;
+    plan = (struct fast_kernel_inputs *) malloc(sizeof(*plan) +
+        k->input_group_count * sizeof(*groups) + k->input_count * sizeof(*values));
+    if (!plan) return NULL;
+    groups = (struct mesa_kernel_input *) (plan + 1);
+    values = (GLuint *) (groups + k->input_group_count);
+    memcpy(groups, k->input_groups, k->input_group_count * sizeof(*groups));
+    memcpy(values, k->schedule + k->uniform_count, k->input_count * sizeof(*values));
+    plan->groups = groups;
+    plan->values = values;
+    plan->groupCount = k->input_group_count;
+    plan->count = k->input_count;
+    plan->derivatives = k->derivatives;
+    return plan;
+}
+
+static void
+fast_prepare_input_bindings(const struct gl_program_fast *program)
+{
+    const struct mesa_kernel *k = program->kernel;
+    struct fast_kernel_inputs *plan = program->kernelActiveInputs;
+    struct mesa_kernel_input *groups = (struct mesa_kernel_input *) (plan + 1);
+    GLuint *values = (GLuint *) (groups + k->input_group_count);
+    GLuint group, c, step;
+    plan->count = plan->groupCount = 0;
+    plan->derivatives = GL_FALSE;
+    /* Test demand once per draw, not once per invocation. Input groups
+     * may lose individual components or disappear entirely; retain the
+     * original ordering for scalar loads and vector transposes alike. */
+    for (step = 0; step < k->input_count; ++step) {
+        const GLuint value = k->schedule[k->uniform_count + step];
+        const GLuint guard = k->guards[value];
+        if (guard == MESA_KERNEL_NONE || program->kernelValues[guard][0] != 0.0f)
+            values[plan->count++] = value;
+    }
+    for (group = 0; group < k->input_group_count; ++group) {
+        struct mesa_kernel_input input = k->input_groups[group];
+        GLboolean live = GL_FALSE;
+        for (c = 0; c < 4; ++c) {
+            GLuint guard;
+            if (input.value[c] == MESA_KERNEL_NONE) continue;
+            guard = k->guards[input.value[c]];
+            if (guard != MESA_KERNEL_NONE && program->kernelValues[guard][0] == 0.0f)
+                input.value[c] = MESA_KERNEL_NONE;
+            else
+                live = GL_TRUE;
+        }
+        if (live) {
+            groups[plan->groupCount++] = input;
+            if (input.op != MESA_K_INPUT) plan->derivatives = GL_TRUE;
+        }
+    }
+}
+
+static GLboolean
+fast_bind_span_plan(struct fast_span_plan *plan,
+                    const struct fast_kernel_inputs *inputs)
+{
     GLuint binding[FRAG_ATTRIB_MAX][4];
     GLuint group, c;
-    if (k->quad || k->output_count != 1 ||
-        k->output_attributes[0] != FRAG_RESULT_COLR)
-        return NULL;
-    for (c = 0; c < 4; ++c)
-        if (k->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
-            return NULL;
-    plan = (struct fast_span_plan *) malloc(sizeof(*plan));
-    if (!plan) return NULL;
     plan->count = 0;
     plan->facing = MESA_KERNEL_NONE;
     memset(binding, 0xff, sizeof(binding));
     /* Preserve first-encounter order and share one numerator between an
      * input value and its analytic derivatives, just as the span binder
      * does. The adapter owns this plan and discards it on program changes. */
-    for (group = 0; group < k->input_group_count; ++group) {
-        const struct mesa_kernel_input *input = k->input_groups + group;
+    for (group = 0; group < inputs->groupCount; ++group) {
+        const struct mesa_kernel_input *input = inputs->groups + group;
         const GLuint attr = input->attribute;
         const GLuint kind = input->op - MESA_K_INPUT;
-        if (attr >= FRAG_ATTRIB_MAX || kind > 2) goto unsupported;
+        if (attr >= FRAG_ATTRIB_MAX || kind > 2) return GL_FALSE;
         for (c = 0; c < 4; ++c) {
             GLuint slot;
             if (input->value[c] == MESA_KERNEL_NONE) continue;
@@ -567,7 +642,7 @@ fast_create_span_plan(const struct mesa_kernel *k)
                 plan->facing = input->value[c];
                 continue;
             }
-            if (attr < FRAG_ATTRIB_TEX0) goto unsupported;
+            if (attr < FRAG_ATTRIB_TEX0) return GL_FALSE;
             slot = binding[attr][c];
             if (slot == MESA_KERNEL_NONE) {
                 struct fast_span_binding *leaf = plan->inputs + plan->count;
@@ -580,10 +655,27 @@ fast_create_span_plan(const struct mesa_kernel *k)
             plan->inputs[slot].value[kind] = input->value[c];
         }
     }
+    return GL_TRUE;
+}
+
+static struct fast_span_plan *
+fast_create_span_plan(const struct gl_program_fast *program)
+{
+    const struct mesa_kernel *k = program->kernel;
+    struct fast_span_plan *plan;
+    GLuint c;
+    if (k->quad || k->output_count != 1 ||
+        k->output_attributes[0] != FRAG_RESULT_COLR)
+        return NULL;
+    for (c = 0; c < 4; ++c)
+        if (k->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
+            return NULL;
+    plan = (struct fast_span_plan *) malloc(sizeof(*plan));
+    if (plan && !fast_bind_span_plan(plan, &program->kernelInputs)) {
+        free(plan);
+        return NULL;
+    }
     return plan;
-unsupported:
-    free(plan);
-    return NULL;
 }
 
 static GLboolean
@@ -919,6 +1011,16 @@ compile_kernel:
         if (enable && enable[0] && enable[0] != '0' &&
             getenv("OSMESA_KERNEL_DUMP")) _mesa_print_program(program);
         if (fast->kernel) {
+            const struct mesa_kernel *k = fast->kernel;
+            fast->kernelInputs.groups = k->input_groups;
+            fast->kernelInputs.values = k->schedule + k->uniform_count;
+            fast->kernelInputs.groupCount = k->input_group_count;
+            fast->kernelInputs.count = k->input_count;
+            fast->kernelInputs.derivatives = k->derivatives;
+            disable = getenv("OSMESA_DISABLE_INPUT_PLANS");
+            /* Optional allocation: failure retains every static input. */
+            if (!(disable && disable[0] && disable[0] != '0'))
+                fast->kernelActiveInputs = fast_create_input_bindings(k);
             fast->kernelValues = (GLfloat (*)[4])
                 calloc(fast->kernel->count, sizeof(*fast->kernelValues));
             if (!fast->kernelValues) {
@@ -951,7 +1053,7 @@ compile_kernel:
                 /* Allocation failure retains the per-span binder. */
                 if (fast->kernelFragmentBatch &&
                     !(disable && disable[0] && disable[0] != '0'))
-                    fast->kernelSpanPlan = fast_create_span_plan(fast->kernel);
+                    fast->kernelSpanPlan = fast_create_span_plan(fast);
                 disable = getenv("OSMESA_DISABLE_TEXTURE_BLOCKS");
                 if (fast->kernelFragmentBatch && fast->kernel->texture_count &&
                     !fast->kernel->texture_color && !fast->kernel->quad &&
@@ -996,6 +1098,7 @@ _mesa_destroy_fast_program(struct gl_program_fast *program)
     _mesa_kernel_cache_release(program->kernelCache);
     free(program->kernelValues);
     free(program->kernelBlockValues);
+    free(program->kernelActiveInputs);
     free(program->kernelSpanPlan);
     free(program);
 }
@@ -1009,6 +1112,16 @@ _mesa_prepare_fast_program(const struct gl_program_fast *program)
         _mesa_kernel_prepare(program->kernel, program->machine->CurProgram,
             (const GLfloat (*)[4]) program->machine->EnvParams,
             program->kernelValues);
+        if (program->kernelActiveInputs) {
+            fast_prepare_input_bindings(program);
+            if (program->kernelSpanPlan) {
+                /* A subset of an already accepted plan remains valid. */
+                const GLboolean bound = fast_bind_span_plan(program->kernelSpanPlan,
+                                                            program->kernelActiveInputs);
+                ASSERT(bound);
+                (void) bound;
+            }
+        }
         /* Uniform expressions execute once per draw, not once per packet.
          * Copy only those leaves; varying scratch is filled by the adapter. */
         for (packet = 0; packet < program->kernelBlockPackets; ++packet)
@@ -1058,6 +1171,7 @@ _mesa_execute_constant_fragment(const struct gl_program_fast *program,
     FetchConstantFragmentInput fetch, void *data, GLfloat color[4])
 {
     const struct mesa_kernel *k = program ? program->kernel : NULL;
+    const struct fast_kernel_inputs *inputs;
     GLuint group, c, lane, base;
     GLuint zeroInputs[4], zeroCount = 0;
     if (!k || k->quad || k->texture_count || k->output_count != 1 ||
@@ -1066,8 +1180,9 @@ _mesa_execute_constant_fragment(const struct gl_program_fast *program,
     for (c = 0; c < 4; ++c)
         if (k->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
             return GL_FALSE;
-    for (group = 0; group < k->input_group_count; ++group) {
-        const struct mesa_kernel_input *input = k->input_groups + group;
+    inputs = fast_kernel_input_bindings(program);
+    for (group = 0; group < inputs->groupCount; ++group) {
+        const struct mesa_kernel_input *input = inputs->groups + group;
         const GLuint derivative = input->op == MESA_K_INPUT ? 0 :
                                   input->op == MESA_K_DDX ? 1 : 2;
         for (c = 0; c < 4; ++c) {
@@ -1121,10 +1236,10 @@ fast_kernel_vertex_inputs(const struct gl_program_fast *program, GLuint base,
     const GLuint *binding, const GLuint *sizes, const GLuint *strides,
     const GLubyte *const *data)
 {
-    const struct mesa_kernel *k = program->kernel;
+    const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     GLuint group, c;
-    for (group = 0; group < k->input_group_count; ++group) {
-        const struct mesa_kernel_input *input = k->input_groups + group;
+    for (group = 0; group < bindings->groupCount; ++group) {
+        const struct mesa_kernel_input *input = bindings->groups + group;
         GLuint slot = binding[input->attribute];
         GLuint stride = strides[slot], size = sizes[slot];
         const GLubyte *src = data[slot] + base * stride;
@@ -1154,18 +1269,18 @@ static void
 fast_kernel_fragment_inputs(const struct gl_program_fast *program,
                             const GLuint columns[4])
 {
-    const struct mesa_kernel *k = program->kernel;
+    const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     const struct gl_program_machine *machine = program->machine;
     GLuint group, c;
     __m128 inverseQ = _mm_setzero_ps();
-    if (k->derivatives) {
+    if (bindings->derivatives) {
         const GLfloat (*wpos)[4] = machine->Attribs[FRAG_ATTRIB_WPOS];
         inverseQ = _mm_div_ps(_mm_set1_ps(1.0f),
             _mm_set_ps(wpos[columns[3]][3], wpos[columns[2]][3],
                        wpos[columns[1]][3], wpos[columns[0]][3]));
     }
-    for (group = 0; group < k->input_group_count; ++group) {
-        const struct mesa_kernel_input *input = k->input_groups + group;
+    for (group = 0; group < bindings->groupCount; ++group) {
+        const struct mesa_kernel_input *input = bindings->groups + group;
         const GLfloat (*src)[4] = machine->Attribs[input->attribute];
         __m128 v[4];
         v[0] = _mm_loadu_ps(src[columns[0]]);
@@ -1574,6 +1689,7 @@ fast_kernel_fragment(const struct gl_program_fast *program,
                      const GLuint columns[4], GLboolean single)
 {
     const struct mesa_kernel *k = program->kernel;
+    const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     const GLuint lanes = single ? 1 : 4;
     GLuint step, lane;
 #if MESA_FAST_PROGRAM_SIMD
@@ -1583,8 +1699,8 @@ fast_kernel_fragment(const struct gl_program_fast *program,
         return;
     }
 #endif
-    for (step = 0; step < k->input_count; ++step) {
-        GLuint i = k->schedule[k->uniform_count + step];
+    for (step = 0; step < bindings->count; ++step) {
+        GLuint i = bindings->values[step];
         const struct mesa_kernel_node *n = k->nodes + i;
         for (lane = 0; lane < lanes; ++lane) {
             const struct gl_program_machine *machine = program->machine;
@@ -1688,18 +1804,18 @@ static void
 fast_kernel_quad_inputs(const struct gl_program_fast *program,
                         const GLfloat inputs[FRAG_ATTRIB_MAX][4][4])
 {
-    const struct mesa_kernel *k = program->kernel;
+    const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     const struct gl_program_machine *machine = program->machine;
     __m128 inverseQ = _mm_setzero_ps();
     GLuint group, c;
-    if (k->derivatives)
+    if (bindings->derivatives)
         inverseQ = _mm_div_ps(_mm_set1_ps(1.0f),
             _mm_set_ps(inputs[FRAG_ATTRIB_WPOS][3][3],
                        inputs[FRAG_ATTRIB_WPOS][2][3],
                        inputs[FRAG_ATTRIB_WPOS][1][3],
                        inputs[FRAG_ATTRIB_WPOS][0][3]));
-    for (group = 0; group < k->input_group_count; ++group) {
-        const struct mesa_kernel_input *input = k->input_groups + group;
+    for (group = 0; group < bindings->groupCount; ++group) {
+        const struct mesa_kernel_input *input = bindings->groups + group;
         const GLfloat (*src)[4] = inputs[input->attribute];
         __m128 v[4];
         v[0] = _mm_loadu_ps(src[0]);
@@ -1730,16 +1846,18 @@ _mesa_execute_fast_fragment_quad(const struct gl_program_fast *program,
     GLfloat outputs[4][FRAG_RESULT_MAX][4])
 {
     const struct mesa_kernel *k = program ? program->kernel : NULL;
+    const struct fast_kernel_inputs *bindings;
     GLuint step, lane;
     if (!_mesa_fast_fragment_quad_inputs(program)) return GL_FALSE;
+    bindings = fast_kernel_input_bindings(program);
 #if MESA_FAST_PROGRAM_SIMD
     if (k->simd) {
         fast_kernel_quad_inputs(program, inputs);
     } else
 #endif
     {
-        for (step = 0; step < k->input_count; ++step) {
-            GLuint i = k->schedule[k->uniform_count + step];
+        for (step = 0; step < bindings->count; ++step) {
+            GLuint i = bindings->values[step];
             const struct mesa_kernel_node *n = k->nodes + i;
             for (lane = 0; lane < 4; ++lane) {
                 GLfloat value = inputs[n->index][lane][n->component];
@@ -1774,11 +1892,12 @@ static void
 fast_kernel_single(const struct gl_program_fast *program)
 {
     const struct mesa_kernel *k = program->kernel;
+    const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     struct gl_program_machine *machine = program->machine;
     GLuint i, component, lane, step;
     if (machine->CurProgram->Target == GL_VERTEX_PROGRAM_ARB) {
-        for (step = 0; step < k->input_count; ++step) {
-            i = k->schedule[k->uniform_count + step];
+        for (step = 0; step < bindings->count; ++step) {
+            i = bindings->values[step];
             const struct mesa_kernel_node *n = k->nodes + i;
             for (lane = 0; lane < 4; ++lane)
                 program->kernelValues[i][lane] =
@@ -1863,6 +1982,7 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
                   GLubyte *const *outputData, const GLuint *outputStrides)
 {
     const struct mesa_kernel *k = program->kernel;
+    const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     GLuint binding[VERT_ATTRIB_MAX], base, i, lane, step;
     const GLuint batchCount = count - count % 4;
     if (!program->batchSupported || !count ||
@@ -1893,8 +2013,8 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
                                       inputStrides, inputData);
         else
 #endif
-        for (step = 0; step < k->input_count; ++step) {
-            i = k->schedule[k->uniform_count + step];
+        for (step = 0; step < bindings->count; ++step) {
+            i = bindings->values[step];
             const struct mesa_kernel_node *n = k->nodes + i;
             GLuint slot;
             slot = binding[n->index];

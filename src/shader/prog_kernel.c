@@ -585,7 +585,7 @@ kernel_uniform_guards(struct kernel_builder *b, GLuint zero, GLuint one)
             for (i = 0; i < k->count; ++i) {
                 const struct mesa_kernel_node *n = k->nodes + i;
                 k->guards[i] = i < count && !n->uniform &&
-                    n->op > MESA_K_PARAM && n->op != MESA_K_TEXTURE &&
+                    n->op != MESA_K_TEXTURE &&
                     demand[i] != one ? demand[i] : MESA_KERNEL_NONE;
             }
         }

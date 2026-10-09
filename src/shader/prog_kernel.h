@@ -74,8 +74,9 @@ struct mesa_kernel {
     /* Uniform, input, then varying nodes, each in dependency order. */
     GLuint *schedule;
     /* Optional uniform liveness predicates, indexed by value. NONE means
-     * unconditional. guard_end groups adjacent schedule entries so the
-     * portable executor skips a whole inactive range with one test. */
+     * unconditional. Adapters may omit input loads with false predicates.
+     * guard_end groups adjacent schedule entries so the portable executor
+     * skips a whole inactive range with one test. */
     GLuint *guards;
     GLuint *guard_end;
     GLboolean simd;

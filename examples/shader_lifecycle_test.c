@@ -221,7 +221,10 @@ main(void)
                     "#version 110\nuniform vec4 tint; uniform sampler2D tex;"
                     "uniform vec2 scale; varying vec4 v, w;"
                     "void main() { vec4 c = texture2D(tex, w.zw*0.25+0.1);"
-                    "float gain = v.z + dFdx(v.x)*scale.x + dFdy(w.y)*scale.y;"
+                    /* The same cached code has different active input and
+                     * derivative groups in the two sharing contexts. */
+                    "float gain = .5; if (gl_LightModel.ambient.r > .5)"
+                    "gain = v.z + dFdx(v.x)*scale.x + dFdy(w.y)*scale.y;"
                     "gl_FragColor = c*tint*gl_LightModel.ambient*gain; }";
                 GLuint shaders[2], fs = compile(GL_FRAGMENT_SHADER, replacement);
                 GLsizei count, i;
@@ -255,7 +258,7 @@ main(void)
                 }
                 for (c = 0; c < 4; ++c)
                     expected[c] = tint[c]*(texels[ctx ^ (pass & 1)][c]/255.0f)*
-                                  (pass >= 3 ? .75f : 1.0f);
+                                  (pass >= 3 ? (ctx ? .5f : .75f) : 1.0f);
                 if (!draw_and_check(expected, ambient[ctx], 0, 0)) goto cleanup;
             }
         }
