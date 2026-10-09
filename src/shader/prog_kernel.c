@@ -1124,6 +1124,41 @@ kernel_lower(struct kernel_builder *b, GLuint first, GLuint probe_end,
     return !b->failed && ended;
 }
 
+/* Retain input dependencies after dead-output removal. Union both sides of
+ * selections: a later batch may change any uniform branch condition. Only
+ * complete vectors qualify, since unwritten output components retain their
+ * existing adapter behavior. Allocation failure merely disables the proof. */
+static void
+kernel_vertex_output_dependencies(struct mesa_kernel *k)
+{
+    GLbitfield *inputs;
+    GLuint i, c;
+    if (k->derivatives || k->quad || k->texture_count) return;
+    inputs = (GLbitfield *) calloc(k->count, sizeof(*inputs));
+    if (!inputs) return;
+    for (i = 0; i < k->count; ++i) {
+        const struct mesa_kernel_node *n = k->nodes + i;
+        if (n->op == MESA_K_INPUT)
+            inputs[i] = 1u << n->index;
+        for (c = 0; c < kernel_arity(n->op); ++c)
+            inputs[i] |= inputs[n->src[c]];
+    }
+    for (i = 0; i < k->output_count; ++i) {
+        const GLuint attr = k->output_attributes[i];
+        GLbitfield dependencies = 0;
+        for (c = 0; c < 4; ++c) {
+            const GLuint value = k->output[attr][c];
+            if (value == MESA_KERNEL_NONE) break;
+            dependencies |= inputs[value];
+        }
+        if (c == 4) {
+            k->vertex_output_candidates |= 1u << attr;
+            k->vertex_output_inputs[attr] = dependencies;
+        }
+    }
+    free(inputs);
+}
+
 struct mesa_kernel *
 _mesa_kernel_create(const struct gl_program *program)
 {
@@ -1171,6 +1206,8 @@ _mesa_kernel_create(const struct gl_program *program)
     }
     if (k) {
         k->color_input = -1;
+        if (program->Target == GL_VERTEX_PROGRAM_ARB)
+            kernel_vertex_output_dependencies(k);
         if (program->Target == GL_FRAGMENT_PROGRAM_ARB &&
             program->OutputsWritten == (1u << FRAG_RESULT_COLR)) {
             GLboolean uniform = GL_TRUE, copy = GL_TRUE;

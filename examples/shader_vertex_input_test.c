@@ -2,6 +2,7 @@
  * Compare batch-local input plans with packet-by-packet vertex gathering.
  * Reuse a shared program while array formats, current values and uniform
  * input demand change. Check exact colors/depth and independent coverage.
+ * With --outputs, compare constant-output storage instead of input plans.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -101,8 +102,16 @@ int main(int argc, char **argv)
     FILE *trace = NULL;
     unsigned config, batch, enabled, i, c, draws = 0;
     int failed = 1;
-    if (argc == 3 && !strcmp(argv[1], "--snapshot")) trace = fopen(argv[2], "wb");
-    if (!images || (argc != 1 && !trace)) goto cleanup;
+    const char *disable = "OSMESA_DISABLE_VERTEX_INPUT_PLANS";
+    for (i = 1; i < (unsigned) argc; ++i) {
+        if (!strcmp(argv[i], "--outputs"))
+            disable = "OSMESA_DISABLE_VERTEX_OUTPUT_PLANS";
+        else if (!strcmp(argv[i], "--snapshot") && i + 1 < (unsigned) argc && !trace) {
+            trace = fopen(argv[++i], "wb");
+            if (!trace) goto cleanup;
+        } else goto cleanup;
+    }
+    if (!images) goto cleanup;
     contexts[0] = OSMesaCreateContextExt(OSMESA_RGBA, 24, 0, 0, NULL);
     contexts[1] = OSMesaCreateContextExt(OSMESA_RGBA, 24, 0, 0, contexts[0]);
     for (enabled = 0; enabled < 2; ++enabled) {
@@ -160,9 +169,9 @@ int main(int argc, char **argv)
                 /* Adapters are context-local even when compiled code is
                  * shared. Set the switch before either adapter is created. */
 #ifdef _WIN32
-                _putenv_s("OSMESA_DISABLE_VERTEX_INPUT_PLANS", enabled ? "0" : "1");
+                _putenv_s(disable, enabled ? "0" : "1");
 #else
-                setenv("OSMESA_DISABLE_VERTEX_INPUT_PLANS", enabled ? "0" : "1", 1);
+                setenv(disable, enabled ? "0" : "1", 1);
 #endif
                 if (!OSMesaMakeCurrent(contexts[enabled], buffers[enabled], GL_FLOAT, WIDTH, HEIGHT))
                     goto cleanup;
@@ -199,7 +208,7 @@ int main(int argc, char **argv)
             }
             if (memcmp(images[0].color, images[1].color, sizeof(images[0].color)) ||
                 memcmp(images[0].depth, images[1].depth, sizeof(images[0].depth))) {
-                fprintf(stderr, "config %u count %u choice %u: input plan mismatch\n", config, count, choice);
+                fprintf(stderr, "config %u count %u choice %u: %s mismatch\n", config, count, choice, disable);
                 goto cleanup;
             }
             ++draws;
@@ -209,7 +218,7 @@ int main(int argc, char **argv)
             free(indices); indices = NULL;
         }
     }
-    printf("Vertex input plans: %u draw pairs matched\n", draws);
+    printf("%s: %u draw pairs matched\n", disable, draws);
     failed = 0;
 cleanup:
     for (enabled = 0; enabled < 2; ++enabled)

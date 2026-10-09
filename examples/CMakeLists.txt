@@ -432,6 +432,33 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
+add_executable(shader_vertex_output_test shader_vertex_output_test.c)
+target_link_libraries(shader_vertex_output_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_vertex_output_test PRIVATE GL_DLL_IMPORTS)
+foreach (variant portable sse2 native)
+  if (variant STREQUAL "native" AND NOT OSMESA_ENABLE_SHADER_JIT)
+    continue ()
+  endif ()
+  set(output_environment "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+  if (variant STREQUAL "portable")
+    list(APPEND output_environment "OSMESA_DISABLE_KERNEL_SIMD=1")
+  elseif (variant STREQUAL "native")
+    set(output_environment "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  endif ()
+  add_test(NAME osmesa_shader_vertex_output_arrays_${variant}
+    COMMAND shader_vertex_input_test --outputs)
+  set_tests_properties(osmesa_shader_vertex_output_arrays_${variant} PROPERTIES
+    ENVIRONMENT "${output_environment}")
+  add_test(NAME osmesa_shader_vertex_outputs_${variant}
+    COMMAND shader_vertex_output_test)
+  set_tests_properties(osmesa_shader_vertex_outputs_${variant} PROPERTIES
+    ENVIRONMENT "${output_environment}")
+  add_test(NAME osmesa_shader_vertex_outputs_scalar_${variant}
+    COMMAND shader_vertex_output_test)
+  set_tests_properties(osmesa_shader_vertex_outputs_scalar_${variant} PROPERTIES
+    ENVIRONMENT "${output_environment};OSMESA_DISABLE_FAST_VERTEX_BATCH=1")
+endforeach ()
+
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)
 target_link_libraries(shader_lifecycle_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_lifecycle_test PRIVATE GL_DLL_IMPORTS)

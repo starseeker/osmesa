@@ -1292,6 +1292,67 @@ bounded_loop_packets(void)
     return 0;
 }
 
+static int
+vertex_output_dependencies(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[14];
+    struct mesa_kernel *k;
+    const GLbitfield a = 1u << 6, b = 1u << 7, last = 1u << 31;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_VERTEX_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.NumInstructions = 14;
+    instruction(inst, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+    inst[0].SrcReg[0].Index = 6;
+    instruction(inst + 1, OPCODE_MUL, PROGRAM_OUTPUT, VERT_RESULT_COL0, WRITEMASK_XYZW);
+    inst[1].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[1].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+    instruction(inst + 2, OPCODE_ADD, PROGRAM_OUTPUT, VERT_RESULT_COL1, WRITEMASK_XYZW);
+    inst[2].SrcReg[0].File = PROGRAM_OUTPUT;
+    inst[2].SrcReg[0].Index = VERT_RESULT_COL0;
+    inst[2].SrcReg[1].Index = 7;
+    instruction(inst + 3, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_BFC0, WRITEMASK_XYZW);
+    inst[3].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    instruction(inst + 4, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_BFC1, WRITEMASK_XYZ);
+    inst[4].SrcReg[0].Index = 31;
+    instruction(inst + 5, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_VAR0, WRITEMASK_XYZW);
+    inst[5].SrcReg[0].Index = 2;
+    instruction(inst + 6, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_VAR0, WRITEMASK_XYZW);
+    inst[6].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    instruction(inst + 7, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_TEX0, WRITEMASK_XYZW);
+    inst[7].SrcReg[0].Index = 7;
+    instruction(inst + 8, OPCODE_MOV, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    inst[8].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    inst[8].CondUpdate = 1;
+    instruction(inst + 9, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+    inst[9].SrcReg[0].File = PROGRAM_UNDEFINED;
+    inst[9].DstReg.CondMask = COND_NE;
+    inst[9].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    inst[9].BranchTarget = 11;
+    instruction(inst + 10, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_TEX0, WRITEMASK_XYZW);
+    inst[10].SrcReg[0].Index = 31;
+    instruction(inst + 11, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    instruction(inst + 12, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_HPOS, WRITEMASK_XYZW);
+    instruction(inst + 13, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    k = _mesa_kernel_create(&p);
+    CHECK(k);
+    /* Include transitive output reads and both uniform-select branches.
+     * Dead writes must not add inputs; partial vectors must not qualify. */
+    CHECK(k->vertex_output_candidates == ((1u << VERT_RESULT_HPOS) |
+        (1u << VERT_RESULT_COL0) | (1u << VERT_RESULT_COL1) |
+        (1u << VERT_RESULT_BFC0) | (1u << VERT_RESULT_VAR0) |
+        (1u << VERT_RESULT_TEX0)));
+    CHECK(k->vertex_output_inputs[VERT_RESULT_HPOS] == 1);
+    CHECK(k->vertex_output_inputs[VERT_RESULT_COL0] == a);
+    CHECK(k->vertex_output_inputs[VERT_RESULT_COL1] == (a | b));
+    CHECK(k->vertex_output_inputs[VERT_RESULT_BFC0] == 0);
+    CHECK(k->vertex_output_inputs[VERT_RESULT_VAR0] == 0);
+    CHECK(k->vertex_output_inputs[VERT_RESULT_TEX0] == (b | last));
+    _mesa_kernel_destroy(k);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -1307,6 +1368,7 @@ int main(void)
     CHECK(floor_vectors(OPCODE_INT) == 0);
     CHECK(quad_derivatives() == 0);
     CHECK(guarded_derivatives() == 0);
+    CHECK(vertex_output_dependencies() == 0);
     memset(&p, 0, sizeof(p));
     p.Target = GL_VERTEX_PROGRAM_ARB;
     p.Instructions = inst;

@@ -3232,6 +3232,77 @@ to those shared routines can benefit both pipelines. Preserving constant
 vertex-output strides is a further opportunity to avoid redundant GLSL
 output storage and packing, after checking the downstream lifetime rules.
 
+Constant vertex outputs per batch
+
+The kernel compiler now records each complete vertex output's transitive
+input dependencies. Each TNL batch combines that immutable proof with its
+current input strides. Outputs depending only on uniforms, literals or
+zero-stride attributes retain one owned vector with zero output stride.
+The proof includes both sides of uniform selections and excludes partial
+vectors. It caches no current values, array pointers or context state.
+OSMESA_DISABLE_VERTEX_OUTPUT_PLANS=1 retains expanded output arrays.
+
+Packet execution stores varying outputs normally and saves each constant
+once from its final packet. Copy-only programs copy one vector; scalar
+execution compacts its store list once and saves constants from the final
+invocation when no packet ran. Clip positions always retain per-vertex
+storage. Front attributes still enter the established packed vertex and
+interpolation paths. Clipped batches expand constant back colors before
+their in-place interpolation, preserving floating-point behavior even for
+infinities and signed zero. Changes in output strides invalidate cached
+emitters, including batches that are completely outside the clip volume.
+
+The vertex-input fixture's --outputs mode compares 288 paired point draws
+through changing input formats, current attributes, uniforms, shared
+contexts, indexed splits and scalar tails. A new vertex-output fixture
+compares 2,304 paired snapshots across three framebuffer formats, copy-only
+and arithmetic programs, front/back primary and secondary colors, generic
+and built-in varyings, constant/array inputs, flat shading and clipping.
+Each snapshot contains four disjoint draws that change only client position
+memory inside one query, exposing output-stride changes without intervening
+GL state updates or readbacks. Compiler checks also cover partial outputs,
+transitive output reads, dead writes and uniform selections.
+
+All 139 JIT and 104 non-JIT tests pass, with 30 targeted ASan/UBSan checks.
+Twenty-two parent/current trace pairs match across five executors, including
+scalar-only vertices and disabled input plans. Both public vertex fixtures
+pass Valgrind without errors or leaks. Debugger probes confirm constant
+storage, the final scalar store, clipping expansion and writable back-color
+arrays at provoking-vertex copies. Clang compiles the three changed C units
+and all three changed/new fixtures. The 1,007 exports remain unchanged.
+Obol passes 474 rendering tests with six skips under reference, decoded and
+native requests, and all 80 consumer images match 7835df8.
+
+Six alternating repetitions compare 7835df8 and constant-output storage on
+CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. Every build, check and debugger process finishes before timing.
+All 120 hashes and ten saved image pairs match. Warm-frame milliseconds,
+as medians of run medians (small/dense means 2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.25 /  2.20         45.96 / 46.36
+GLSL unlit / default decoded VM        5.78 /  5.50         74.93 / 75.04
+GLSL unlit / portable C kernel         2.38 /  2.39         66.54 / 64.03
+GLSL unlit / native kernel             2.32 /  2.31         52.65 / 51.32
+GLSL normal / native kernel            5.95 /  6.09         73.06 / 73.46
+
+Dense unlit improves 3.8% in C and 2.5% with native execution, with 3.8%/2.1%
+fewer process instructions and 2.3%/2.3% fewer cycles. Small unlit timings
+are effectively unchanged. Dense native normal executes 1.5% fewer
+instructions and cycles, but its wall median rises 0.5%; this stage does
+not establish a general shader speedup. Classic's instruction counts stay
+within 0.01%. The decoded control executes 0.1%/0.2% more instructions,
+including the shared batch bookkeeping, while its timings move in opposite
+directions. Wall-time variability remains visible in the controls.
+
+Within this run native unlit remains about 5%/11% behind classic, and its
+cold frames take 26.79/76.97 ms versus classic's 6.95/53.76 ms. A three-repeat
+same-binary pilot also reduces dense C/native instructions by 3.9%/2.3%,
+with all 36 hashes and six image pairs matching; its wall times are mixed.
+This change reduces output storage. It leaves arithmetic and repeated
+conversion/packing of constant attributes to subsequent work.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -3240,9 +3311,10 @@ The next stages should address the costs the measurements leave exposed:
 * Extend the shaded consumer to CAD assemblies, imported models and state
   changes; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
-  unused generic exports; component-level liveness and more compact
-  vertex layouts remain opportunities. Preserve built-in outputs and
-  potentially read inputs when relative register addressing is present.
+  unused generic exports, and proven constant outputs retain zero stride.
+  Pack constant attributes once per batch; component-level liveness and
+  more compact vertex layouts remain opportunities. Preserve built-in
+  outputs and potentially read inputs when relative addressing is present.
 * Reduce legacy-VM branch and fetch overhead. Its generated code remains
   sensitive to unrelated rebuilds; use fixed workloads and counter
   comparisons to distinguish source improvements from build effects.

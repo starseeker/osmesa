@@ -68,6 +68,11 @@ struct mesa_kernel {
     GLuint output[MESA_KERNEL_OUTPUTS][4];
     GLuint output_count;
     GLuint output_attributes[MESA_KERNEL_OUTPUTS];
+    /* Complete vertex outputs and their transitive input dependencies.
+     * Adapters can preserve a constant when all of its inputs have zero
+     * stride. The shared proof contains no current array or uniform state. */
+    GLbitfield vertex_output_candidates;
+    GLbitfield vertex_output_inputs[MESA_KERNEL_OUTPUTS];
     GLbitfield inputs;
     GLuint uniform_count;
     GLuint input_count;

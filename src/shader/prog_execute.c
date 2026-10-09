@@ -532,6 +532,7 @@ struct gl_program_fast {
     GLuint count;
     GLboolean batchSupported;
     GLboolean kernelVertexInputs;
+    GLboolean kernelVertexOutputs;
     GLboolean fragmentSimdSupported;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
@@ -1051,6 +1052,9 @@ compile_kernel:
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_VERTEX_INPUT_PLANS");
                 fast->kernelVertexInputs =
+                    !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_VERTEX_OUTPUT_PLANS");
+                fast->kernelVertexOutputs =
                     !(disable && disable[0] && disable[0] != '0');
             } else {
                 disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
@@ -1966,6 +1970,28 @@ fast_kernel_single(const struct gl_program_fast *program)
     }
 }
 
+GLbitfield
+_mesa_fast_vertex_constant_outputs(const struct gl_program_fast *program,
+    GLuint numInputs, const GLuint *inputAttributes, const GLuint *inputStrides)
+{
+    GLbitfield varying = ~0u, outputs = 0;
+    const struct mesa_kernel *k;
+    GLuint i;
+    if (!program || !program->kernel || !program->kernelVertexOutputs)
+        return 0;
+    k = program->kernel;
+    for (i = 0; i < numInputs; ++i)
+        if (inputAttributes[i] < VERT_ATTRIB_MAX && !inputStrides[i])
+            varying &= ~(1u << inputAttributes[i]);
+    for (i = 0; i < k->output_count; ++i) {
+        const GLuint attr = k->output_attributes[i];
+        if ((k->vertex_output_candidates & (1u << attr)) &&
+            !(k->vertex_output_inputs[attr] & varying))
+            outputs |= 1u << attr;
+    }
+    return outputs & ~(1u << VERT_RESULT_HPOS);
+}
+
 /* With no varying arithmetic, SSA outputs alias inputs or the uniform
  * prelude. Resolve those bindings once and copy directly to the vertex
  * results, including short tails, without four-lane scratch packing. */
@@ -1980,6 +2006,7 @@ fast_kernel_copy_vertices(const struct gl_program_fast *program, GLuint count,
     const GLfloat defaults[4] = {0, 0, 0, 1};
     GLuint output, vertex, c;
     for (output = 0; output < numOutputs; ++output) {
+        const GLuint vertices = outputStrides[output] ? count : MIN2(count, 1);
         const GLuint *values = k->output[outputAttributes[output]];
         const GLubyte *source[4] = {NULL, NULL, NULL, NULL};
         GLuint stride[4] = {0, 0, 0, 0};
@@ -2011,7 +2038,7 @@ fast_kernel_copy_vertices(const struct gl_program_fast *program, GLuint count,
                     (size_t) count * 4 * sizeof(GLfloat));
             continue;
         }
-        for (vertex = 0; vertex < count; ++vertex) {
+        for (vertex = 0; vertex < vertices; ++vertex) {
             GLfloat *dst = (GLfloat *) (outputData[output] +
                 vertex * outputStrides[output]);
             for (c = 0; c < 4; ++c)
@@ -2116,10 +2143,11 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
     const struct mesa_kernel *k = program->kernel;
     const struct fast_kernel_inputs *bindings = fast_kernel_input_bindings(program);
     GLuint binding[VERT_ATTRIB_MAX], base, i, lane, step;
+    GLuint varyingOutputs[MESA_KERNEL_OUTPUTS], numVaryingOutputs = 0;
     struct fast_vertex_input inputPlan[VERT_ATTRIB_MAX];
     GLuint plannedInputs = MESA_KERNEL_NONE;
     const GLuint batchCount = count - count % 4;
-    if (!program->batchSupported || !count ||
+    if (!program->batchSupported || !count || numOutputs > MESA_KERNEL_OUTPUTS ||
         (numInputs && (!inputAttributes || !inputSizes ||
                        !inputStrides || !inputData)) ||
         (numOutputs && (!outputAttributes || !outputData || !outputStrides)))
@@ -2132,8 +2160,10 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
     for (i = 0; i < VERT_ATTRIB_MAX; ++i)
         if ((k->inputs & (1u << i)) && binding[i] == MESA_KERNEL_NONE)
             return 0;
-    for (i = 0; i < numOutputs; ++i)
+    for (i = 0; i < numOutputs; ++i) {
         if (outputAttributes[i] >= MESA_KERNEL_OUTPUTS) return 0;
+        if (outputStrides[i]) varyingOutputs[numVaryingOutputs++] = i;
+    }
     if (k->count == k->uniform_count + k->input_count) {
         fast_kernel_copy_vertices(program, count, binding, inputSizes,
             inputStrides, inputData, numOutputs, outputAttributes,
@@ -2171,10 +2201,23 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
             }
         }
         _mesa_kernel_execute(k, program->kernelValues);
-        for (i = 0; i < numOutputs; ++i)
+        for (step = 0; step < numVaryingOutputs; ++step) {
+            i = varyingOutputs[step];
             fast_kernel_store_packet(program, k->output[outputAttributes[i]],
                 outputData[i] + base * outputStrides[i], outputStrides[i]);
+        }
     }
+    /* Every lane and packet has the same value for proven constants. Keep
+     * one vector from the final packet without transposing or replicating it.
+     * With no full packet, the caller's final scalar vertex supplies it. */
+    if (batchCount)
+        for (i = 0; i < numOutputs; ++i)
+            if (!outputStrides[i]) {
+                const GLuint *values = k->output[outputAttributes[i]];
+                GLfloat *dst = (GLfloat *) outputData[i];
+                for (lane = 0; lane < 4; ++lane)
+                    dst[lane] = program->kernelValues[values[lane]][0];
+            }
     return batchCount;
 }
 

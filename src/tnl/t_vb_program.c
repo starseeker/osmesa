@@ -45,6 +45,7 @@
 #include "tnl/tnl.h"
 #include "tnl/t_context.h"
 #include "tnl/t_pipeline.h"
+#include "tnl/t_vertex.h"
 
 #include "swrast/s_context.h"
 #include "swrast/s_texfilter.h"
@@ -56,6 +57,7 @@
 struct vp_stage_data {
     /** The results of running the vertex program go into these arrays. */
     GLvector4f results[VERT_RESULT_MAX];
+    GLbitfield constantOutputs;
 
     GLvector4f ndcCoords;              /**< normalized device coords */
     GLubyte *clipmask;                 /**< clip flags */
@@ -349,6 +351,8 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     GLuint inputStrides[VERT_ATTRIB_MAX], numInputs;
     const GLubyte *inputData[VERT_ATTRIB_MAX];
     GLuint batchCount;
+    GLbitfield constantOutputs;
+    GLboolean visible;
     GLuint i, j;
 
     if (!program)
@@ -408,6 +412,11 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 	machine->EnvParams = ctx->VertexProgram.Parameters;
     }
 
+    constantOutputs = _mesa_fast_vertex_constant_outputs(store->fastProgram,
+        numInputs, inputs, inputStrides);
+    for (i = 0; i < VERT_RESULT_MAX; ++i)
+        store->results[i].stride = constantOutputs & (1u << i) ?
+            0 : 4 * sizeof(GLfloat);
     for (j = 0; j < numOutputs; ++j) {
 	const GLuint attr = outputs[j];
 	outputData[j] = (GLubyte *) store->results[attr].data;
@@ -421,6 +430,17 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 	 * the prefix already consumed by the lockstep executor. */
 	for (j = 0; j < numInputs; ++j)
 	    inputData[j] += batchCount * inputStrides[j];
+    }
+
+    /* Scalar execution also needs only the varying stores per vertex.
+     * The final scalar invocation supplies constants when no full packet
+     * ran. Compact once so ordinary VM execution adds no per-output test. */
+    if (constantOutputs && batchCount < VB->Count) {
+        GLuint count = 0;
+        for (j = 0; j < numOutputs; ++j)
+            if (!(constantOutputs & (1u << outputs[j])))
+                outputs[count++] = outputs[j];
+        numOutputs = count;
     }
 
     for (i = batchCount; i < VB->Count; i++) {
@@ -471,6 +491,11 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 	       machine.Outputs[0][3]);
 #endif
     }
+
+    if (!batchCount && VB->Count && constantOutputs)
+        for (j = 0; j < VERT_RESULT_MAX; ++j)
+            if (constantOutputs & (1u << j))
+                COPY_4V(store->results[j].data[0], machine->Outputs[j]);
 
     unmap_textures(ctx, program);
 
@@ -551,7 +576,29 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 
     /* Perform NDC and cliptest operations:
      */
-    return do_ndc_cliptest(ctx, store);
+    visible = do_ndc_cliptest(ctx, store);
+    if (visible && VB->ClipOrMask) {
+        const GLbitfield backColors = (1u << VERT_RESULT_BFC0) |
+                                     (1u << VERT_RESULT_BFC1);
+        /* Front attributes are packed before clipping. Back colors are
+         * interpolated in these original arrays, so restore writable
+         * per-vertex storage for them. Even identical inputs must retain
+         * that arithmetic (notably for infinities and signed zero). */
+        for (j = VERT_RESULT_BFC0; j <= VERT_RESULT_BFC1; ++j)
+            if (constantOutputs & (1u << j)) {
+                for (i = 1; i < VB->Count; ++i)
+                    COPY_4V(store->results[j].data[i], store->results[j].data[0]);
+                store->results[j].stride = 4 * sizeof(GLfloat);
+            }
+        constantOutputs &= ~backColors;
+    }
+    /* Emitters cache strides. These can change between batches even when
+     * the program/layout is unchanged, including after clipping expansion. */
+    if (constantOutputs != store->constantOutputs) {
+        _tnl_notify_pipeline_output_change(ctx);
+        store->constantOutputs = constantOutputs;
+    }
+    return visible;
 }
 
 

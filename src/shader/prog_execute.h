@@ -218,12 +218,20 @@ _mesa_execute_fast_fragment_program_simd(
 	const GLuint columns[4],
 	GLfloat output[4][4]);
 
+/* Complete outputs proven identical across this batch. Missing inputs are
+ * conservatively varying. Clip positions always retain writable per-vertex
+ * storage; callers must preserve the downstream contract for other outputs. */
+extern GLbitfield
+_mesa_fast_vertex_constant_outputs(const struct gl_program_fast *program,
+    GLuint numInputs, const GLuint *inputAttributes, const GLuint *inputStrides);
+
 /**
  * Execute the largest four-vertex prefix of a straight-line fast program.
  *
- * Input and output strides are byte strides.  The returned count is the
- * number of vertices written; callers retain the scalar path for any tail or
- * for programs whose control flow cannot be executed in lockstep.
+ * Input and output strides are byte strides. Zero output strides require
+ * the constant-output proof above and write just one vector. The returned
+ * count is the number of vertices written; callers retain the scalar path
+ * for any tail or programs that cannot be executed in lockstep.
  */
 extern GLuint
 _mesa_execute_fast_program_batch(
