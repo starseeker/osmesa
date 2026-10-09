@@ -748,14 +748,18 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	    GLfixed tLeft=0, dtOuter=0, dtInner=0;
 #endif
 #ifdef INTERP_ATTRIBS
-	    GLfloat sLeft[FRAG_ATTRIB_MAX] = {0.0};
-	    GLfloat tLeft[FRAG_ATTRIB_MAX] = {0.0};
-	    GLfloat uLeft[FRAG_ATTRIB_MAX] = {0.0};
-	    GLfloat vLeft[FRAG_ATTRIB_MAX] = {0.0};
-	    GLfloat dsOuter[FRAG_ATTRIB_MAX] = {0.0}, dsInner[FRAG_ATTRIB_MAX] = {0.0};
-	    GLfloat dtOuter[FRAG_ATTRIB_MAX] = {0.0}, dtInner[FRAG_ATTRIB_MAX] = {0.0};
-	    GLfloat duOuter[FRAG_ATTRIB_MAX] = {0.0}, duInner[FRAG_ATTRIB_MAX] = {0.0};
-	    GLfloat dvOuter[FRAG_ATTRIB_MAX] = {0.0}, dvInner[FRAG_ATTRIB_MAX] = {0.0};
+	    /* Keep each active attribute's four components together. The active
+	     * list is stable for this triangle, so its dense index can address
+	     * private scratch while attr addresses the public span planes.
+	     *
+	     * Every left edge with rows initializes its active entries below.
+	     * The major edge is initialized even when the bottom half has no
+	     * rows; the top half either retains it or initializes a new edge.
+	     * Inner steps are assigned before scanning either nonempty half.
+	     * Inactive entries are never read and need no blanket clearing. */
+	    GLfloat attrLeft[FRAG_ATTRIB_MAX][4];
+	    GLfloat attrOuter[FRAG_ATTRIB_MAX][4];
+	    GLfloat attrInner[FRAG_ATTRIB_MAX][4];
 #endif
 
 	    for (subTriangle=0; subTriangle<=1; subTriangle++) {
@@ -1023,14 +1027,14 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 		    const GLfloat t0 = vLower->attrib[attr][1] * invW;
 		    const GLfloat u0 = vLower->attrib[attr][2] * invW;
 		    const GLfloat v0 = vLower->attrib[attr][3] * invW;
-		    sLeft[attr] = s0 + (span.attrStepX[attr][0] * adjx + span.attrStepY[attr][0] * adjy) * (1.0F/FIXED_SCALE);
-		    tLeft[attr] = t0 + (span.attrStepX[attr][1] * adjx + span.attrStepY[attr][1] * adjy) * (1.0F/FIXED_SCALE);
-		    uLeft[attr] = u0 + (span.attrStepX[attr][2] * adjx + span.attrStepY[attr][2] * adjy) * (1.0F/FIXED_SCALE);
-		    vLeft[attr] = v0 + (span.attrStepX[attr][3] * adjx + span.attrStepY[attr][3] * adjy) * (1.0F/FIXED_SCALE);
-		    dsOuter[attr] = span.attrStepY[attr][0] + dxOuter * span.attrStepX[attr][0];
-		    dtOuter[attr] = span.attrStepY[attr][1] + dxOuter * span.attrStepX[attr][1];
-		    duOuter[attr] = span.attrStepY[attr][2] + dxOuter * span.attrStepX[attr][2];
-		    dvOuter[attr] = span.attrStepY[attr][3] + dxOuter * span.attrStepX[attr][3];
+		    attrLeft[a][0] = s0 + (span.attrStepX[attr][0] * adjx + span.attrStepY[attr][0] * adjy) * (1.0F/FIXED_SCALE);
+		    attrLeft[a][1] = t0 + (span.attrStepX[attr][1] * adjx + span.attrStepY[attr][1] * adjy) * (1.0F/FIXED_SCALE);
+		    attrLeft[a][2] = u0 + (span.attrStepX[attr][2] * adjx + span.attrStepY[attr][2] * adjy) * (1.0F/FIXED_SCALE);
+		    attrLeft[a][3] = v0 + (span.attrStepX[attr][3] * adjx + span.attrStepY[attr][3] * adjy) * (1.0F/FIXED_SCALE);
+		    attrOuter[a][0] = span.attrStepY[attr][0] + dxOuter * span.attrStepX[attr][0];
+		    attrOuter[a][1] = span.attrStepY[attr][1] + dxOuter * span.attrStepX[attr][1];
+		    attrOuter[a][2] = span.attrStepY[attr][2] + dxOuter * span.attrStepX[attr][2];
+		    attrOuter[a][3] = span.attrStepY[attr][3] + dxOuter * span.attrStepX[attr][3];
 		    ATTRIB_LOOP_END
 #endif
 		} /*if setupLeft*/
@@ -1089,10 +1093,10 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 #endif
 #ifdef INTERP_ATTRIBS
 		ATTRIB_LOOP_BEGIN
-		dsInner[attr] = dsOuter[attr] + span.attrStepX[attr][0];
-		dtInner[attr] = dtOuter[attr] + span.attrStepX[attr][1];
-		duInner[attr] = duOuter[attr] + span.attrStepX[attr][2];
-		dvInner[attr] = dvOuter[attr] + span.attrStepX[attr][3];
+		attrInner[a][0] = attrOuter[a][0] + span.attrStepX[attr][0];
+		attrInner[a][1] = attrOuter[a][1] + span.attrStepX[attr][1];
+		attrInner[a][2] = attrOuter[a][2] + span.attrStepX[attr][2];
+		attrInner[a][3] = attrOuter[a][3] + span.attrStepX[attr][3];
 		ATTRIB_LOOP_END
 #endif
 
@@ -1138,10 +1142,10 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 
 #ifdef INTERP_ATTRIBS
 		    ATTRIB_LOOP_BEGIN
-		    span.attrStart[attr][0] = sLeft[attr];
-		    span.attrStart[attr][1] = tLeft[attr];
-		    span.attrStart[attr][2] = uLeft[attr];
-		    span.attrStart[attr][3] = vLeft[attr];
+		    span.attrStart[attr][0] = attrLeft[a][0];
+		    span.attrStart[attr][1] = attrLeft[a][1];
+		    span.attrStart[attr][2] = attrLeft[a][2];
+		    span.attrStart[attr][3] = attrLeft[a][3];
 		    ATTRIB_LOOP_END
 #endif
 
@@ -1227,10 +1231,11 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 #endif
 #ifdef INTERP_ATTRIBS
 			ATTRIB_LOOP_BEGIN
-			sLeft[attr] += dsOuter[attr];
-			tLeft[attr] += dtOuter[attr];
-			uLeft[attr] += duOuter[attr];
-			vLeft[attr] += dvOuter[attr];
+			(void) attr;
+			attrLeft[a][0] += attrOuter[a][0];
+			attrLeft[a][1] += attrOuter[a][1];
+			attrLeft[a][2] += attrOuter[a][2];
+			attrLeft[a][3] += attrOuter[a][3];
 			ATTRIB_LOOP_END
 #endif
 		    } else {
@@ -1272,10 +1277,11 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 #endif
 #ifdef INTERP_ATTRIBS
 			ATTRIB_LOOP_BEGIN
-			sLeft[attr] += dsInner[attr];
-			tLeft[attr] += dtInner[attr];
-			uLeft[attr] += duInner[attr];
-			vLeft[attr] += dvInner[attr];
+			(void) attr;
+			attrLeft[a][0] += attrInner[a][0];
+			attrLeft[a][1] += attrInner[a][1];
+			attrLeft[a][2] += attrInner[a][2];
+			attrLeft[a][3] += attrInner[a][3];
 			ATTRIB_LOOP_END
 #endif
 		    }

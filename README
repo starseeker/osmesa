@@ -1976,6 +1976,85 @@ realistic requirement, especially for tiny draws or bandwidth-limited
 operations. Equivalent-work parity and measured wins from specialization
 are useful goals; setup, copying and short-span costs remain improvable.
 
+Packed triangle interpolation scratch
+
+Triangle edge walking now keeps each attribute's four components together
+in its private left-value and inner/outer row-step arrays. Those arrays
+use the dense active-attribute index; public span planes still use the
+original attribute number. This lets C compilers combine component loads,
+stores and additions without intrinsics or a changed span interface.
+The same template serves classic textured triangles, ordinary GLSL and
+spatial shader quads.
+
+The edge setup initializes each active entry before scanning. The major
+edge is set up even when the bottom half has no rows; the top half either
+retains it or sets up a new left edge. Inner steps are assigned before
+each nonempty half. Consequently the twelve whole-array zero initializers
+are unnecessary. Inactive entries are never read. Coverage, interpolation
+expressions, row-update order and primitive ordering are unchanged.
+
+shader_span_test accepts an optional --snapshot FILE after its normal
+mode argument. This expands its geometry to all six vertex orderings,
+flat tops/bottoms, empty halves, empty triangles, thin edges, clipping and
+random triangles. After every draw it records a fingerprint of float-read
+RGBA, depth and stencil; each case also records its occlusion-query count.
+Per-draw recording catches differences hidden by subsequent overdraw.
+These host-format traces compare two libraries with the same executable
+on one host. For example, run --setup --snapshot twice with
+LD_LIBRARY_PATH selecting the saved and current libraries, then compare
+the files.
+
+All 24,192 draw fingerprints and 112 sample counts match f3e12cd for each
+of the complete VM, fast VM, SSE2, portable C and native-requested backends.
+The cases cover byte/float framebuffers, perspective inputs, derivatives,
+signed-zero observations, built-ins, blending, depth, stencil and masks.
+All 99 JIT and 75 non-JIT CTests and 21 targeted ASan/UBSan tests pass.
+Valgrind reports zero errors, including no uninitialized-value use, for
+the span/setup fixture. Clang C99 syntax checks pass. All 1,007 dynamic
+exports are unchanged. Obol passes 474 tests with six skips on each of
+the fast VM, SSE2, native and portable-C backends; all four CAD/SG images
+match the preceding commit and each other.
+
+Six alternating parent/current repetitions compare the native-requested
+backend with f3e12cd on CPU 2 of the i7-8700K, GCC 13.3.0 at -O3. The
+1024x768 runs use three warmups and 24 measured frames on grid 1,
+two/twelve on grid 32 and two/four on grid 512. Builds, correctness checks
+and profiles run separately. Grid-512 median ns/pixel:
+
+Workload                                Parent     Packed
+------------------------------------- ---------- ----------
+GLSL constant-color pass                   126.81     111.32
+Classic constant-color control              85.53      86.00
+GLSL linear lookup                         179.96     166.31
+Classic texture                            132.26     121.11
+GLSL varying normal lighting               196.04     184.42
+GLSL face-normal lighting                  207.74     198.31
+
+The dense color pass improves 12.2%, with 5.2% fewer process instructions.
+Lookup improves 7.6%, with 3.8% fewer instructions. Normal/face lighting
+improve 5.9%/4.5%, with about 0.7% fewer instructions. Classic texture
+also uses the changed template and improves 8.4%; the unchanged classic
+color control varies by 0.6%. The color passes produce identical images,
+with GLSL's remaining cost above classic falling from 48% to 29%. The
+texture images still differ. All per-mode/grid hashes match the parent.
+
+Grid-32 shader times change by less than 0.6%; classic texture improves
+1.4%. On grid 1 the color pass changes from 0.95 to 0.91 ns/pixel and
+other times vary by at most 1.4%. These small changes do not establish a
+general benefit on medium or large triangles. Classic texture's grid-1
+instruction count rises 0.7% despite its nearly unchanged elapsed time.
+
+Three-run controls compare portable C, SSE2 and the fast VM on grids
+32/512. Dense color passes improve 11.4%, 10.9% and 9.4%, respectively;
+varying-normal lighting improves 4.0%, 4.9% and 5.2%. Grid-32 changes
+stay below 0.9% in either direction. All compared image hashes match.
+These are local synthetic measurements, not an application-wide speedup.
+
+Separate cycle profiles of the dense color pass place shader_triangle
+at 40.1% before and 34.9% after this change. Vertex emission still takes
+12.3%, while span writing and shade_texture_span take 13.1% and 9.4%.
+Those remaining costs support further setup and pipeline work.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce vertex copying and triangle setup further. Linked pairs now omit

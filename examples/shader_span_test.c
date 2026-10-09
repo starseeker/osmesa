@@ -6,6 +6,7 @@
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,15 +183,56 @@ vertex(int test, GLfloat x, GLfloat y, int seed)
 }
 
 static int
-render(GLuint p, int test, struct snapshot *result, int require_zero_branches)
+record_draw(FILE *trace, struct snapshot *result)
+{
+    /* The trace contains host-format fingerprints, followed by the sample
+     * count at the end of each case. Compare runs of this same executable
+     * against two libraries on one host; exclude structure padding. */
+    uint64_t hash = UINT64_C(1469598103934665603);
+    const void *data[] = {result->rgba, result->depth, result->stencil};
+    const size_t sizes[] = {sizeof(result->rgba), sizeof(result->depth), sizeof(result->stencil)};
+    unsigned field;
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_FLOAT, result->rgba);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, result->depth);
+    glReadPixels(0, 0, WIDTH, HEIGHT, GL_STENCIL_INDEX, GL_UNSIGNED_BYTE, result->stencil);
+    for (field = 0; field < 3; ++field) {
+        const unsigned char *bytes = data[field];
+        size_t i;
+        for (i = 0; i < sizes[field]; ++i) {
+            hash ^= bytes[i];
+            hash *= UINT64_C(1099511628211);
+        }
+    }
+    return fwrite(&hash, sizeof(hash), 1, trace) != 1;
+}
+
+static int
+render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
+       FILE *trace)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
         {0, 0, WIDTH, HEIGHT, 0, HEIGHT},
         {-12, -6, 105, 12, 42, 75},
         {11.1f, 20.1f, 11.8f, 20.1f, 11.1f, 21.7f},
-        {12, 10, 75, 58, 90, 15}
+        {12, 10, 75, 58, 90, 15},
+        /* Trace mode adds empty halves, empty triangles and thin edges. */
+        {5, 20, 42, 20, 15, 55},
+        {15, 5, 42, 40, 5, 40},
+        {8, 10.125f, 60, 10.25f, 24, 50},
+        {24, 5, 8, 40.125f, 60, 40.25f},
+        {8, 10.125f, 40, 10.25f, 20, 10.375f},
+        {7, 9, 15, 25, 23, 41},
+        {35.125f, 3, 35.375f, 59, 35.625f, 20}
     };
+    static const unsigned order[6][3] = {
+        {0, 1, 2}, {1, 2, 0}, {2, 0, 1},
+        {0, 2, 1}, {2, 1, 0}, {1, 0, 2}
+    };
+    const unsigned permutations = trace ? 6 : 1;
+    const unsigned shape_count = trace ? sizeof(shapes)/sizeof(shapes[0]) : 5;
+    GLfloat xy[6];
     GLubyte stipple[128];
     GLuint query;
     unsigned i, j, state = 0x71ae47u;
@@ -234,11 +276,11 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches)
     glUseProgram(p);
     glGenQueries(1, &query);
     glBeginQuery(GL_SAMPLES_PASSED, query);
-    for (i = 0; i < 29; ++i) {
-        GLfloat xy[6];
-        if (i < sizeof(shapes)/sizeof(shapes[0]))
-            memcpy(xy, shapes[i], sizeof(xy));
-        else
+    for (i = 0; i < (shape_count + 24)*permutations; ++i) {
+        const unsigned shape = i / permutations, permutation = i % permutations;
+        if (shape < shape_count)
+            memcpy(xy, shapes[shape], sizeof(xy));
+        else if (!permutation)
             for (j = 0; j < 6; ++j) {
                 state = state*1664525u + 1013904223u;
                 xy[j] = (GLfloat) ((state >> 8) % (j & 1 ? HEIGHT*8 : WIDTH*8))/8;
@@ -246,13 +288,22 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches)
         /* New uniform values and front/back facing primitives share no
          * constant-result cache; every span must use its own draw state. */
         glUniform1f(glGetUniformLocation(p, "gain"),
-                    test == 14 ? 1.0f : .6f + .07f*(i % 5));
+                    test == 14 ? 1.0f : .6f + .07f*(shape % 5));
         glBegin(GL_TRIANGLES);
-        for (j = 0; j < 3; ++j) vertex(test, xy[2*j], xy[2*j+1], i);
+        for (j = 0; j < 3; ++j) {
+            const unsigned v = order[permutation][j];
+            vertex(test, xy[2*v], xy[2*v+1], shape);
+        }
         glEnd();
+        /* A per-draw trace catches changes that later overdraw would hide.
+         * Run this executable against a saved library and the current one
+         * to compare the shared triangle code, not just two current paths. */
+        if (trace && record_draw(trace, result)) return 1;
     }
     glEndQuery(GL_SAMPLES_PASSED);
     glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result->samples);
+    if (trace && fwrite(&result->samples, sizeof(result->samples), 1, trace) != 1)
+        return 1;
     glDeleteQueries(1, &query);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_FLOAT, result->rgba);
@@ -279,21 +330,28 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches)
 
 int main(int argc, char **argv)
 {
+    const char *trace_path = argc >= 3 && !strcmp(argv[argc-2], "--snapshot") ? argv[argc-1] : NULL;
+    const int nargs = argc - (trace_path ? 2 : 0);
+    FILE *trace = NULL;
     struct snapshot *reference = calloc(CASES, sizeof(*reference));
     struct snapshot *actual = malloc(sizeof(*actual));
     void *framebuffer = malloc(PIXELS * 4 * sizeof(GLfloat));
     int floating, enabled, test, failures = 0;
-    const int emit = argc == 2 && !strcmp(argv[1], "--emit");
-    const int prune = argc == 2 && !strcmp(argv[1], "--varyings");
-    const int direct = argc == 2 && !strcmp(argv[1], "--direct");
-    const int gather = argc == 2 && !strcmp(argv[1], "--gather");
-    const int plan = argc == 2 && !strcmp(argv[1], "--plan");
-    const int setup = argc == 2 && !strcmp(argv[1], "--setup");
-    if (argc > 2 || (argc == 2 && !direct && !setup && !plan && !gather && !emit && !prune)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings]\n", argv[0]);
+    const int emit = nargs == 2 && !strcmp(argv[1], "--emit");
+    const int prune = nargs == 2 && !strcmp(argv[1], "--varyings");
+    const int direct = nargs == 2 && !strcmp(argv[1], "--direct");
+    const int gather = nargs == 2 && !strcmp(argv[1], "--gather");
+    const int plan = nargs == 2 && !strcmp(argv[1], "--plan");
+    const int setup = nargs == 2 && !strcmp(argv[1], "--setup");
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
+    if (trace_path && !(trace = fopen(trace_path, "wb"))) {
+        perror(trace_path);
+        return 1;
+    }
     for (floating = 0; floating < 2; ++floating) {
         printf("%s framebuffer\n", floating ? "float" : "byte");
         for (enabled = 0; enabled < 2; ++enabled) {
@@ -329,7 +387,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune, trace);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -361,5 +419,6 @@ int main(int argc, char **argv)
     free(reference);
     free(actual);
     free(framebuffer);
+    if (trace && fclose(trace)) ++failures;
     return failures != 0;
 }
