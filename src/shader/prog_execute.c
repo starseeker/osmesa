@@ -45,6 +45,7 @@
 #include "prog_print.h"
 #include "slang_library_noise.h"
 #include "prog_kernel.h"
+#include <stddef.h>
 
 #if defined(__SSE2__) || defined(_M_X64) || \
     (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -474,6 +475,51 @@ store_vector4(const struct prog_instruction *inst,
     }
 }
 
+#if MESA_FAST_PROGRAM_SIMD
+/* Four fragments are held component-major. Keep this layout available to
+ * the plan compiler so register-file addresses need not be reconstructed
+ * for every operand of every packet. Offsets never capture a stack pointer. */
+struct gl_fast_fragment_simd_machine {
+    __m128 inputs[FRAG_ATTRIB_MAX][4];
+    __m128 temporaries[MAX_PROGRAM_TEMPS][4];
+    __m128 outputs[MAX_PROGRAM_OUTPUTS][4];
+    __m128 conditionValues[4];
+    GLubyte temporaryValid[MAX_PROGRAM_TEMPS];
+    GLubyte outputValid[MAX_PROGRAM_OUTPUTS];
+};
+#endif
+
+/* Uniforms retain their live scalar pointer. Only packet register files
+ * receive a byte offset into the invocation-local SIMD machine. */
+static GLuint
+fast_fragment_simd_source_offset(GLuint file, GLint index)
+{
+#if MESA_FAST_PROGRAM_SIMD
+    if (index >= 0) switch (file) {
+    case PROGRAM_INPUT:
+        if (index < FRAG_ATTRIB_MAX)
+            return offsetof(struct gl_fast_fragment_simd_machine, inputs) +
+                index * 4 * sizeof(__m128);
+        break;
+    case PROGRAM_TEMPORARY:
+        if (index < MAX_PROGRAM_TEMPS)
+            return offsetof(struct gl_fast_fragment_simd_machine, temporaries) +
+                index * 4 * sizeof(__m128);
+        break;
+    case PROGRAM_OUTPUT:
+        if (index < MAX_PROGRAM_OUTPUTS)
+            return offsetof(struct gl_fast_fragment_simd_machine, outputs) +
+                index * 4 * sizeof(__m128);
+        break;
+    default: break;
+    }
+#else
+    (void) file;
+    (void) index;
+#endif
+    return ~0u;
+}
+
 /*
  * The general interpreter above accepts the full ARB/NV/GLSL program model.
  * Software vertex shaders spend most of their time repeatedly resolving that
@@ -489,6 +535,7 @@ struct gl_fast_source {
     GLubyte file;
     GLubyte dynamic;
     GLint index;
+    GLuint simdOffset;
 };
 
 struct gl_fast_instruction {
@@ -951,6 +998,8 @@ _mesa_create_fast_program(GLcontext *ctx,
 	    resolved->original = input;
 	    resolved->file = input->File;
 	    resolved->index = input->Index;
+            resolved->simdOffset = fast_fragment_simd_source_offset(input->File,
+                                                                    input->Index);
 	    resolved->dynamic = input->RelAddr ||
 		(input->File == PROGRAM_INPUT &&
 		 program->Target != GL_VERTEX_PROGRAM_ARB);
@@ -961,7 +1010,9 @@ _mesa_create_fast_program(GLcontext *ctx,
 	    if (resolved->dynamic)
 		fast->batchSupported = GL_FALSE;
 	    if (fast->fragmentSimdSupported) {
-		if (input->RelAddr)
+		if (input->RelAddr ||
+                    ((input->File == PROGRAM_INPUT || input->File == PROGRAM_TEMPORARY ||
+                      input->File == PROGRAM_OUTPUT) && resolved->simdOffset == ~0u))
 		    fast->fragmentSimdSupported = GL_FALSE;
 		else if (input->File == PROGRAM_INPUT) {
 		    if (input->Index < 0 ||
@@ -2706,19 +2757,6 @@ _mesa_execute_fast_program(const struct gl_program_fast *program)
 #define FAST_FRAGMENT_SIMD_INLINE static INLINE
 #endif
 
-/* Four fragments are held component-major: each host vector contains one
- * shader component for four independently covered span columns.  This is a
- * genuine SIMD executor, not four scalar interpreter invocations hidden
- * behind a batching loop. */
-struct gl_fast_fragment_simd_machine {
-    __m128 inputs[FRAG_ATTRIB_MAX][4];
-    __m128 temporaries[MAX_PROGRAM_TEMPS][4];
-    __m128 outputs[MAX_PROGRAM_OUTPUTS][4];
-    __m128 conditionValues[4];
-    GLubyte temporaryValid[MAX_PROGRAM_TEMPS];
-    GLubyte outputValid[MAX_PROGRAM_OUTPUTS];
-};
-
 FAST_FRAGMENT_SIMD_INLINE __m128
 fast_fragment_simd_abs(__m128 value)
 {
@@ -2761,28 +2799,15 @@ fast_fragment_simd_fetch_vector4(
 {
     GLuint component;
 
-    switch (source->file) {
-	case PROGRAM_INPUT:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    state->inputs[source->index][source->component[component]];
-	    break;
-	case PROGRAM_TEMPORARY:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    state->temporaries[source->index]
-			[source->component[component]];
-	    break;
-	case PROGRAM_OUTPUT:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    state->outputs[source->index][source->component[component]];
-	    break;
-	default:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    _mm_set1_ps(source->value[source->component[component]]);
-	    break;
+    if (source->simdOffset != ~0u) {
+        const __m128 *value = (const __m128 *)
+            ((const GLubyte *) state + source->simdOffset);
+        for (component = 0; component < 4; ++component)
+            result[component] = value[source->component[component]];
+    } else {
+        for (component = 0; component < 4; ++component)
+            result[component] =
+                _mm_set1_ps(source->value[source->component[component]]);
     }
 
     fast_fragment_simd_apply_modifiers(source, result);

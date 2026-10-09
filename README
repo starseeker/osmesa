@@ -44,6 +44,9 @@ dispatches straight-line vertex work and structured fragment work in
 four-lane SSE2 groups.  Fragment conditionals are predicated per lane, and
 programs or outputs outside the SIMD contract fall back to the scalar
 interpreter.
+Fragment operands retain precomputed offsets into invocation-local SIMD
+register storage. Uniforms retain live scalar bindings, so packet execution
+avoids register-file dispatch while observing subsequent uniform updates.
 
 The SIMD executor is deliberately an optimization, not a different rendering
 contract.  `examples/fragment_bench` reports framebuffer hashes as well as
@@ -3657,6 +3660,87 @@ Cold native unlit frames take 26.17/67.97 ms for small/dense scenes versus
 classic's 6.92/45.37 ms. Viewport preparation and SIMD packing reduce shared
 vertex overhead; they do not remove shader compilation or the remaining
 vertex copying, triangle setup and fragment dispatch costs.
+
+Decoded fragment operand bindings
+
+A follow-up counter run reproduces the small decoded normal slowdown
+between ae20684 and 8421866: 16.76/17.24 ms over four alternating repetitions
+with fifty timed frames. The fragment interpreter has the same 3,603
+normalized machine instructions at an address 4,096 bytes later. Process
+branch misses rise from 4.75 to 9.45 million, while instruction-cache tag
+misses fall from 9.83 to 9.02 million. Branch-miss sampling places most
+samples in the fragment interpreter. These observations point toward
+branch-prediction sensitivity rather than additional VM arithmetic.
+
+The decoded fragment plan now resolves input, temporary and output
+register-file/index pairs to byte offsets when it is created. Each operand
+fetch selects packet storage or a live scalar uniform, then applies the
+same swizzle and modifiers as before. Offsets are relative to the current
+invocation's SIMD machine; no stack pointer or broadcast uniform value is
+cached. Relative addressing and invalid vector indices retain fallback.
+Derivative addressing, predication, writes and arithmetic are unchanged.
+
+The new field fits the existing source-record padding on x64: source and
+instruction records remain 32 and 144 bytes. GCC's fragment interpreter
+shrinks from 16,656 to 12,912 code bytes, about 22%, by removing repeated
+register-file branches and address calculations. The scalar interpreter,
+component kernel and native arithmetic paths retain their executors.
+
+The public span fixture adds a shader combining input, temporary and output
+reads, live uniforms, reversed/repeated swizzles, modifiers and a conditional
+partial write. Uniforms change between draws. A debugger verifies 2,752
+source bindings across 128 SIMD plans and confirms that the output-reading
+shader enters decoded SIMD execution. All 36,556 parent/current per-draw
+trace hashes match, covering byte/float buffers, clipping, winding, narrow
+spans, depth, stencil and the new operand case.
+
+All 164 JIT and 119 non-JIT tests pass, with 25 targeted ASan/UBSan checks.
+Valgrind reports no errors or leaks for the expanded decoded span fixture.
+Clang compiles both changed C files. GCC also compiles the executor without
+SSE2; its sixteen existing scalar-path warnings match the parent. All
+1,007 exports remain unchanged. Obol passes 474 rendering tests with six
+skips under reference, decoded and native requests, and all 80 consumer
+images match 8421866.
+
+Six alternating repetitions compare 8421866 with operand bindings on CPU 2
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. All build, validation and debugger processes finish before timing.
+All 192 hashes and sixteen saved image pairs match. Warm-frame
+milliseconds, as medians of run medians (small/dense means
+2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.21 /  2.13         38.78 / 38.73
+GLSL unlit / default decoded VM        5.71 /  5.61         70.49 / 70.49
+GLSL normal / default decoded VM      17.26 / 16.01        127.77 /126.16
+GLSL face / default decoded VM        41.99 / 40.30        130.55 /129.44
+GLSL unlit / portable C kernel         2.24 /  2.29         55.50 / 55.08
+GLSL unlit / native kernel             2.25 /  2.33         41.77 / 41.87
+GLSL normal / portable C kernel       17.30 / 17.29        128.16 /127.38
+GLSL normal / native kernel            5.93 /  5.83         64.00 / 63.57
+
+Small decoded normal improves 7.3%, with 2.5% fewer process instructions,
+9.3% fewer branches, 38.6% fewer branch misses and 7.3% fewer cycles.
+Small decoded face improves 4.0%, with 3.3% fewer instructions, 3.2% fewer
+branches and 4.1% fewer cycles. Its branch misses rise 5.9%; fewer branches
+do not guarantee fewer misses for every shader. For both small shaded
+workloads, all six current run medians are below all six parent medians.
+The normal improvement exceeds the earlier 2-4% between-build slowdown.
+A separate three-repeat pilot gives 6.8%/4.8% lower small decoded
+normal/face medians, with matching instruction and branch reductions;
+all 24 hashes and four image pairs match.
+
+Dense decoded normal/face improve 1.3%/0.8%, with 0.4%/0.9% fewer
+instructions and overlapping timing ranges. Decoded unlit executes
+0.05%/0.01% more instructions for small/dense scenes, with lower/unchanged
+frame medians. Native, portable-kernel and classic control instruction
+counts stay within 0.01%; their small-scene timings are mixed and dense
+medians stay within 1%. This stage improves decoded operand dispatch,
+without establishing a performance gain in the other executors. Native
+unlit remains about 8% behind classic in the dense control. Further decoded
+work can target repeated modifier, write-mask and invocation handling;
+the component kernel already avoids much of that general register model.
 
 The next stages should address the costs the measurements leave exposed:
 

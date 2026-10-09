@@ -17,7 +17,7 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 37
+#define CASES 38
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -33,7 +33,8 @@ static const char *names[CASES] = {
     "nested uniform input choice", "conditional quad inputs",
     "conditional vertex inputs", "uniform varying groups",
     "uniform varying derivatives", "uniform varying lines",
-    "uniform varying points", "uniform varying unfilled triangles"
+    "uniform varying points", "uniform varying unfilled triangles",
+    "swizzled packet register sources"
 };
 
 struct snapshot {
@@ -163,6 +164,16 @@ program(int test)
             "vec4 c; if (flags.x > 0.0) c = v;"
             "else if (flags.y > 0.0) c = vec4(uv, .3, .5);"
             "else c = vec4(.2, .3, .4, .5);";
+    }
+    if (test == 37) {
+        /* Mix packet inputs, temporaries, output reads and live uniforms.
+         * Reversed/repeated swizzles and modifiers must use the same source
+         * components after the VM resolves register addresses at compile time. */
+        expression =
+            "gl_FragColor = v.wzyx*gain;"
+            "vec4 t = -abs(gl_FragColor.zwxy - vec4(.5));"
+            "vec4 c = vec4(.75) + t.yxwz*vec4(.5, .25, .125, .5);"
+            "if (flags.x != 0.0) c.xy = (gl_Color.zy + abs(t.ww))*.25;";
     }
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
