@@ -401,6 +401,25 @@ add_test(NAME osmesa_shader_lifecycle_kernel COMMAND shader_lifecycle_test)
 set_tests_properties(osmesa_shader_lifecycle_kernel PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 
+add_executable(shader_recompile_test shader_recompile_test.c)
+target_link_libraries(shader_recompile_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_recompile_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_recompile COMMAND shader_recompile_test)
+add_test(NAME osmesa_shader_recompile_reference COMMAND shader_recompile_test)
+set_tests_properties(osmesa_shader_recompile_reference PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+add_test(NAME osmesa_shader_recompile_kernel COMMAND shader_recompile_test)
+set_tests_properties(osmesa_shader_recompile_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+add_test(NAME osmesa_shader_recompile_portable COMMAND shader_recompile_test)
+set_tests_properties(osmesa_shader_recompile_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_recompile_native COMMAND shader_recompile_test)
+  set_tests_properties(osmesa_shader_recompile_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 add_executable(texfloat texfloat.c)
 target_link_libraries(texfloat osmesa ${M_LIBRARY} ${CMAKE_THREAD_LIBS_INIT})
 set_property(TARGET texfloat APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")

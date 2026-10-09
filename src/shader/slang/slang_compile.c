@@ -2070,6 +2070,46 @@ compile_object(grammar * id, const char *source, slang_code_object * object,
 }
 
 
+/* The emitter appends instructions and parameters to its destination. Each
+ * compilation therefore needs a fresh program, including after a failed
+ * compile or when the source has not changed. Linked executables are copies
+ * owned by their program objects, so replacing this compiler storage does
+ * not affect rendering until those objects are explicitly relinked.
+ */
+static GLboolean
+new_shader_program(GLcontext *ctx, struct gl_shader *shader)
+{
+    const GLenum target = shader->Type == GL_VERTEX_SHADER ?
+                          GL_VERTEX_PROGRAM_ARB : GL_FRAGMENT_PROGRAM_ARB;
+    struct gl_program *program = ctx->Driver.NewProgram(ctx, target, 1);
+    struct gl_program **programs =
+        (struct gl_program **) malloc(sizeof(*programs));
+    GLuint i;
+
+    if (!program || !programs)
+        goto fail;
+    program->Parameters = _mesa_new_parameter_list();
+    program->Varying = _mesa_new_parameter_list();
+    program->Attributes = _mesa_new_parameter_list();
+    if (!program->Parameters || !program->Varying || !program->Attributes)
+        goto fail;
+
+    for (i = 0; i < shader->NumPrograms; ++i)
+        ctx->Driver.DeleteProgram(ctx, shader->Programs[i]);
+    free(shader->Programs);
+    programs[0] = program;
+    shader->Programs = programs;
+    shader->NumPrograms = 1;
+    return GL_TRUE;
+
+fail:
+    if (program)
+        ctx->Driver.DeleteProgram(ctx, program);
+    free(programs);
+    return GL_FALSE;
+}
+
+
 static GLboolean
 compile_shader(GLcontext *ctx, slang_code_object * object,
 	       slang_unit_type type, slang_info_log * infolog,
@@ -2115,27 +2155,16 @@ _slang_compile(GLcontext *ctx, struct gl_shader *shader)
 
     ctx->Shader.MemPool = _slang_new_mempool(1024*1024);
 
-    /* XXX temporary hack */
-    if (!shader->Programs) {
-	GLenum progTarget;
-	if (shader->Type == GL_VERTEX_SHADER)
-	    progTarget = GL_VERTEX_PROGRAM_ARB;
-	else
-	    progTarget = GL_FRAGMENT_PROGRAM_ARB;
-	shader->Programs
-	    = (struct gl_program **) malloc(sizeof(struct gl_program*));
-	shader->Programs[0] = ctx->Driver.NewProgram(ctx, progTarget, 1);
-	shader->NumPrograms = 1;
-
-	shader->Programs[0]->Parameters = _mesa_new_parameter_list();
-	shader->Programs[0]->Varying = _mesa_new_parameter_list();
-	shader->Programs[0]->Attributes = _mesa_new_parameter_list();
-    }
-
     slang_info_log_construct(&info_log);
     _slang_code_object_ctr(&obj);
 
-    success = compile_shader(ctx, &obj, type, &info_log, shader);
+    if (ctx->Shader.MemPool && new_shader_program(ctx, shader)) {
+        success = compile_shader(ctx, &obj, type, &info_log, shader);
+    } else {
+        slang_info_log_memory(&info_log);
+        _mesa_error(ctx, GL_OUT_OF_MEMORY, "glCompileShader");
+        success = GL_FALSE;
+    }
 
     /* free shader's prev info log */
     if (shader->InfoLog) {

@@ -2900,7 +2900,8 @@ flat colors, front/back colors, blending, logic operations, depth/stencil,
 scissor/stipple, queries, alpha thresholds, point/line/polygon coverage,
 shader depth/discard, uniform changes, pixel/bitmap operations, ARB fog,
 non-default and independent SSE rounding, and relinking the same program
-between copy and arithmetic outputs using fresh attached shaders. Comparisons require identical float color bits, depth,
+between copy and arithmetic outputs. Its initial version used fresh
+attached shaders; the recompilation stage below keeps those objects too. Comparisons require identical float color bits, depth,
 stencil and sample counts. The independent SSE rounding case fails all
 eight byte draws with a saved library lacking the MXCSR guard and passes
 with the guard. Five saved-library trace pairs match across all
@@ -2975,12 +2976,54 @@ All 72 runs retain hashes and all six saved image pairs match. Cold
 native renders remain 26.70/78.38 ms versus classic's 6.52/48.78 ms;
 warm-frame improvements do not remove compilation and setup costs.
 
-The next stages should address the costs the measurements leave exposed:
+Fresh compiler storage on shader recompilation
 
-* Fix recompilation of an existing shader object: this fixture exposed
-  appended instructions and retained output metadata after replacing its
-  source. Fresh attached shaders let the fixture test linked-executable
-  replacement independently of that compiler lifetime issue.
+The frontend emitter appends instructions and parameters to its target.
+Previously, glCompileShader reused that target on an existing shader
+object, accumulating instructions after an earlier END and retaining
+uniform, varying, attribute and output metadata. A successful relink could
+therefore keep rendering the earlier source. Every compilation now starts
+with a fresh program and parameter lists, including retries after errors
+and compilation without a source change. Allocation failures clean up the
+new storage and report an error. The linker already owns independent
+copies, so recompilation leaves existing linked executables usable until
+their program objects are relinked.
+
+The new public regression revisits five vertex/fragment interfaces twice,
+recompiles unchanged source, and recovers from a failed fragment compile.
+Two programs share the shader objects across two contexts. Each program
+must keep its old rendering until its own relink, which takes effect
+without another glUseProgram call. Independent expectations check shifted
+and scaled geometry, colors, depth, discard and sample counts; uniform
+queries check removal, type changes and zero initialization after relink.
+The cases also change generic inputs, varying types and sampler use.
+The existing 26-case color-copy fixture now reuses its shader objects too.
+Its five backend traces exactly match the previous fresh-shader traces,
+and diagnostics retain 2,887 accepted passthrough spans per kernel run.
+
+All five backend requests fail the new regression before the fix at the
+first changed geometry, then pass afterward. Diagnostics show stable
+instruction counts across all 42 successful compilations and both source
+cycles; arithmetic kernels still produce native vertex and fragment code.
+All 120 JIT and 91 non-JIT tests pass, along with ten targeted ASan/UBSan
+checks. Valgrind reports no errors or leaks in the new regression, and
+Clang compiles the changed compiler unit and both fixtures. Obol passes
+474 rendering tests with six skips under reference, decoded and native
+requests; all 80 consumer images match a9ef676. The 1,007 public exports
+are unchanged.
+
+Six alternating repetitions compare a9ef676 and the fix on CPU 2 of the
+i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed frames.
+Builds, correctness checks and diagnostics finish before timing. Native
+unlit changes from 2.68/56.83 to 2.68/56.53 ms on small/dense geometry;
+native normal changes from 6.30/74.62 to 6.31/74.32 ms. Decoded unlit is
+5.71/73.43 versus 5.68/74.65 ms, while classic is 2.29/44.40 versus
+2.31/44.22 ms. Process instruction counts change by less than 0.01% across
+these controls. All 96 timing runs retain their hashes and all eight saved
+image pairs match. This fixes source replacement and prevents compiler
+state growth; the controls establish no general rendering speedup.
+
+The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
   and sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.

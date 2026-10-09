@@ -59,19 +59,16 @@ link_program(GLuint p, GLuint *vertexShader, GLuint *fragmentShader, int test)
     char fragment[512], log[2048];
     const GLchar *source = fragment;
     GLint ok;
-    /* Replace attached shaders while keeping the linked program object.
-     * This exercises executable replacement independently of recompilation
-     * of a shader object, which has a separate compiler lifetime contract. */
-    if (*vertexShader) {
-        glDetachShader(p, *vertexShader);
-        glDeleteShader(*vertexShader);
-        glDetachShader(p, *fragmentShader);
-        glDeleteShader(*fragmentShader);
+    /* Keep both shader objects as their source and output contracts change.
+     * Recompilation and relinking must discard every previous copy proof. */
+    if (!*vertexShader) {
+        *vertexShader = glCreateShader(GL_VERTEX_SHADER);
+        *fragmentShader = glCreateShader(GL_FRAGMENT_SHADER);
+        glAttachShader(p, *vertexShader);
+        glAttachShader(p, *fragmentShader);
     }
-    *vertexShader = vs = glCreateShader(GL_VERTEX_SHADER);
-    *fragmentShader = fs = glCreateShader(GL_FRAGMENT_SHADER);
-    glAttachShader(p, vs);
-    glAttachShader(p, fs);
+    vs = *vertexShader;
+    fs = *fragmentShader;
     snprintf(fragment, sizeof(fragment),
         "#version 110\nuniform float gain;"
         "void main() { gl_FragColor=gl_Color; %s }", extra);
