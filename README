@@ -116,6 +116,11 @@ validated on Windows before enabling this experiment in production.
 coverage. Its `unlit` and `pass` modes provide matching fixed-function and
 programmable color passes; lighting modes use the same white light.
 Grid timings include vertex and triangle processing, not only shading.
+`--varying-normals` supplies unit normals that vary across the image, so
+the normal shader must normalize interpolated values per fragment. Its
+image is not equivalent to the fixed mode's per-vertex Gouraud lighting;
+compare hashes between GLSL executors for this workload. The default
+constant-normal benchmark is unchanged.
 
 Shader backend experiment, 2026-10-08
 
@@ -336,6 +341,13 @@ so the native case pays a small additional proof cost. The classic
 controls range from 2.5 to 3.1 ns/pixel. This closes the large, invariant
 triangle benchmark gap; varying inputs and small primitives remain work
 for subsequent stages.
+
+The varying-normal baseline (`fragment_bench --mode normal
+--varying-normals --frames 12 --warmup 3`) has three-run medians of
+97.25 ns/pixel for the existing interpreter, 126.39 for portable SSA,
+61.79 for SSE2 SSA and 30.11 for native kernels. All four hashes match,
+and diagnostics confirm that no spans use constant-result reuse. Full
+attribute interpolation followed by packet gathering remains in this path.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.

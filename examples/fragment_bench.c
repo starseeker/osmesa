@@ -11,6 +11,7 @@
 
 #define GL_GLEXT_PROTOTYPES
 #include <inttypes.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -273,6 +274,7 @@ main(int argc, char **argv)
     const char *mode = "all";
     GLint width = 1024, height = 768, frames = 20, warmup = 4;
     GLint grid = 1;
+    int varyingNormals = 0;
     size_t framebuffer_size;
     GLubyte *framebuffer = NULL;
     OSMesaContext context = NULL;
@@ -297,10 +299,12 @@ main(int argc, char **argv)
 		return 1;
 	} else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
 	    mode = argv[++i];
+	} else if (strcmp(argv[i], "--varying-normals") == 0) {
+	    varyingNormals = 1;
 	} else if (strcmp(argv[i], "--help") == 0) {
 	    printf("usage: %s [--mode all|fixed|unlit|pass|normal|face] "
 		   "[--width N] [--height N] [--frames N] [--warmup N] "
-		   "[--grid N]\n",
+		   "[--grid N] [--varying-normals]\n",
 		   argv[0]);
 	    return 0;
 	} else {
@@ -364,10 +368,21 @@ main(int argc, char **argv)
 			(row + corners[corner][1]) / grid;
 		    v[2] = v[3] = v[4] = 0.0f;
 		    v[5] = 1.0f;
+		    if (varyingNormals) {
+			/* Unit vertex normals vary across the image. GLSL then
+			 * normalizes their interpolated values per fragment;
+			 * fixed lighting remains a Gouraud throughput control. */
+			GLfloat x = .6f*v[0], y = .4f*v[1];
+			GLfloat inverseLength = 1.0f / sqrtf(x*x + y*y + 1.0f);
+			v[3] = x * inverseLength;
+			v[4] = y * inverseLength;
+			v[5] = inverseLength;
+		    }
 		    v += 6;
 		}
     }
-    printf("grid=%d triangles=%d\n", grid, draw_vertex_count / 3);
+    printf("grid=%d triangles=%d varying_normals=%d\n", grid,
+            draw_vertex_count / 3, varyingNormals);
     glGenBuffers(1, &buffer);
     glBindBuffer(GL_ARRAY_BUFFER, buffer);
     glBufferData(GL_ARRAY_BUFFER, (size_t) draw_vertex_count *
