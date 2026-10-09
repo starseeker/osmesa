@@ -926,11 +926,79 @@ _mesa_kernel_execute(const struct mesa_kernel *k, GLfloat (*values)[4])
     kernel_execute_range(k, values, k->uniform_count + k->input_count, k->count);
 }
 
+static INLINE GLuint
+kernel_texture_inputs(const struct mesa_kernel *k,
+    const struct mesa_kernel_texture *t, GLfloat (*values)[4],
+    GLuint mask, GLfloat coords[4][4])
+{
+    GLuint active = 0, lane, c;
+#if KERNEL_SSE2
+    if (k->simd) {
+        __m128 x = _mm_loadu_ps(values[t->source[0]]);
+        __m128 y = _mm_loadu_ps(values[t->source[1]]);
+        __m128 z = _mm_loadu_ps(values[t->source[2]]);
+        __m128 w = _mm_loadu_ps(values[t->source[3]]);
+        __m128i predicate = _mm_castps_si128(_mm_loadu_ps(values[t->source[4]]));
+        /* Shader scratch groups lanes by component; the sampler
+         * groups components by pixel. Transpose without arithmetic
+         * so aliases, signed zeros and NaN payloads stay intact. */
+        _MM_TRANSPOSE4_PS(x, y, z, w);
+        _mm_storeu_ps(coords[0], x);
+        _mm_storeu_ps(coords[1], y);
+        _mm_storeu_ps(coords[2], z);
+        _mm_storeu_ps(coords[3], w);
+        /* +/- zero are false; all other IEEE encodings are true.
+         * Integer tests do not evaluate masked-off NaN predicates. */
+        predicate = _mm_cmpeq_epi32(_mm_and_si128(predicate,
+            _mm_set1_epi32(0x7fffffff)), _mm_setzero_si128());
+        active = mask & (15u ^ (GLuint) _mm_movemask_ps(_mm_castsi128_ps(predicate)));
+    } else
+#endif
+    {
+        for (lane = 0; lane < 4; ++lane) {
+            if ((mask & (1u << lane)) && values[t->source[4]][lane] != 0.0f)
+                active |= 1u << lane;
+            for (c = 0; c < 4; ++c)
+                coords[lane][c] = values[t->source[c]][lane];
+        }
+    }
+    return active;
+}
+
+static INLINE void
+kernel_texture_outputs(const struct mesa_kernel *k,
+    const struct mesa_kernel_texture *t, GLfloat (*values)[4],
+    const GLfloat colors[4][4])
+{
+    GLuint lane, c;
+#if KERNEL_SSE2
+    if (k->simd) {
+        __m128 r = _mm_loadu_ps(colors[0]);
+        __m128 g = _mm_loadu_ps(colors[1]);
+        __m128 b = _mm_loadu_ps(colors[2]);
+        __m128 a = _mm_loadu_ps(colors[3]);
+        _MM_TRANSPOSE4_PS(r, g, b, a);
+        /* Preserve zero-filled inactive lanes and store only live
+         * channels; a dead channel has no scratch allocation. */
+        if (t->result[0] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[0]], r);
+        if (t->result[1] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[1]], g);
+        if (t->result[2] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[2]], b);
+        if (t->result[3] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[3]], a);
+    } else
+#endif
+    {
+        for (c = 0; c < 4; ++c)
+            if (t->result[c] != MESA_KERNEL_NONE)
+                for (lane = 0; lane < 4; ++lane)
+                    values[t->result[c]][lane] = colors[lane][c];
+    }
+}
+
 void
 _mesa_kernel_execute_textured(const struct mesa_kernel *k, GLfloat (*values)[4],
     GLuint mask, mesa_kernel_sample_func sample, void *data)
 {
-    GLuint step, c, lane;
+    GLuint step;
     ASSERT(k->texture_count && sample);
     for (step = 0; step < k->stage_count; ++step) {
         const struct mesa_kernel_stage *stage = k->stages + step;
@@ -940,61 +1008,64 @@ _mesa_kernel_execute_textured(const struct mesa_kernel *k, GLfloat (*values)[4],
         } else {
             const struct mesa_kernel_texture *t = k->textures + stage->texture;
             GLfloat coords[4][4], colors[4][4] = {{0}};
-            GLuint active = 0;
-#if KERNEL_SSE2
-            if (k->simd) {
-                __m128 x = _mm_loadu_ps(values[t->source[0]]);
-                __m128 y = _mm_loadu_ps(values[t->source[1]]);
-                __m128 z = _mm_loadu_ps(values[t->source[2]]);
-                __m128 w = _mm_loadu_ps(values[t->source[3]]);
-                __m128i predicate = _mm_castps_si128(_mm_loadu_ps(values[t->source[4]]));
-                /* Shader scratch groups lanes by component; the sampler
-                 * groups components by pixel. Transpose without arithmetic
-                 * so aliases, signed zeros and NaN payloads stay intact. */
-                _MM_TRANSPOSE4_PS(x, y, z, w);
-                _mm_storeu_ps(coords[0], x);
-                _mm_storeu_ps(coords[1], y);
-                _mm_storeu_ps(coords[2], z);
-                _mm_storeu_ps(coords[3], w);
-                /* +/- zero are false; all other IEEE encodings are true.
-                 * Integer tests do not evaluate masked-off NaN predicates. */
-                predicate = _mm_cmpeq_epi32(_mm_and_si128(predicate,
-                    _mm_set1_epi32(0x7fffffff)), _mm_setzero_si128());
-                active = mask & (15u ^ (GLuint) _mm_movemask_ps(_mm_castsi128_ps(predicate)));
-            } else
-#endif
-            {
-                for (lane = 0; lane < 4; ++lane) {
-                    if ((mask & (1u << lane)) && values[t->source[4]][lane] != 0.0f)
-                        active |= 1u << lane;
-                    for (c = 0; c < 4; ++c)
-                        coords[lane][c] = values[t->source[c]][lane];
-                }
-            }
+            const GLuint active = kernel_texture_inputs(k, t, values, mask, coords);
             /* Predicated-out lanes must never reach a sampler: their
              * coordinates may be invalid even when the final SELECT is safe. */
             if (active) sample(data, t->instruction, active, coords, colors);
-#if KERNEL_SSE2
-            if (k->simd) {
-                __m128 r = _mm_loadu_ps(colors[0]);
-                __m128 g = _mm_loadu_ps(colors[1]);
-                __m128 b = _mm_loadu_ps(colors[2]);
-                __m128 a = _mm_loadu_ps(colors[3]);
-                _MM_TRANSPOSE4_PS(r, g, b, a);
-                /* Preserve zero-filled inactive lanes and store only live
-                 * channels; a dead channel has no scratch allocation. */
-                if (t->result[0] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[0]], r);
-                if (t->result[1] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[1]], g);
-                if (t->result[2] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[2]], b);
-                if (t->result[3] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[3]], a);
-            } else
-#endif
-            {
-                for (c = 0; c < 4; ++c)
-                    if (t->result[c] != MESA_KERNEL_NONE)
-                        for (lane = 0; lane < 4; ++lane)
-                            values[t->result[c]][lane] = colors[lane][c];
+            kernel_texture_outputs(k, t, values, (const GLfloat (*)[4]) colors);
+        }
+    }
+}
+
+void
+_mesa_kernel_execute_texture_batch(const struct mesa_kernel *k,
+    GLfloat (*values)[4], GLuint packets, const GLuint masks[],
+    mesa_kernel_sample_batch_func sample, void *data)
+{
+    GLuint step, packet, lane;
+    ASSERT(k->texture_count && sample && packets > 0 &&
+           packets <= MESA_KERNEL_BATCH_PACKETS);
+    for (step = 0; step < k->stage_count; ++step) {
+        const struct mesa_kernel_stage *stage = k->stages + step;
+        if (stage->texture == MESA_KERNEL_NONE) {
+            for (packet = 0; packet < packets; ++packet) {
+                GLfloat (*scratch)[4] = values + packet * k->count;
+                if (stage->native) stage->native(scratch);
+                else kernel_execute_range(k, scratch, stage->first, stage->end);
             }
+        } else {
+            const struct mesa_kernel_texture *t = k->textures + stage->texture;
+            GLfloat coords[4 * MESA_KERNEL_BATCH_PACKETS][4];
+            GLfloat colors[4 * MESA_KERNEL_BATCH_PACKETS][4] = {{0}};
+            GLuint active[MESA_KERNEL_BATCH_PACKETS], count = 0;
+            GLboolean full = GL_TRUE;
+            for (packet = 0; packet < packets; ++packet) {
+                active[packet] = kernel_texture_inputs(k, t,
+                    values + packet * k->count, masks[packet], coords + 4 * packet);
+                full &= active[packet] == 15;
+            }
+            /* Compact in order, never sampling rejected or predicated-out
+             * coordinates. Earlier destinations cannot overwrite later input. */
+            if (full) count = 4 * packets;
+            else
+                for (lane = 0; lane < 4 * packets; ++lane)
+                    if (active[lane / 4] & (1u << (lane % 4))) {
+                        if (count != lane) memcpy(coords[count], coords[lane], sizeof(coords[0]));
+                        ++count;
+                    }
+            if (count) sample(data, t->instruction, count, coords, colors);
+            /* Expand backwards in the same buffer, restoring the ordinary
+             * scheduler's zero results in every inactive lane. */
+            if (!full)
+                for (lane = 4 * packets; lane-- > 0;) {
+                    if (active[lane / 4] & (1u << (lane % 4))) {
+                        --count;
+                        if (count != lane) memcpy(colors[lane], colors[count], sizeof(colors[0]));
+                    } else memset(colors[lane], 0, sizeof(colors[0]));
+                }
+            for (packet = 0; packet < packets; ++packet)
+                kernel_texture_outputs(k, t, values + packet * k->count,
+                                       (const GLfloat (*)[4]) (colors + 4 * packet));
         }
     }
 }

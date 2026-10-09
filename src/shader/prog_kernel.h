@@ -8,6 +8,7 @@
  * SSA indices make swizzles and moves aliases rather than runtime work.
  * The compiled object owns no context, uniform, or invocation pointers. */
 #define MESA_KERNEL_WIDTH 4
+#define MESA_KERNEL_BATCH_PACKETS 8
 #define MESA_KERNEL_NONE (~0u)
 #define MESA_KERNEL_OUTPUTS VERT_RESULT_MAX
 
@@ -53,6 +54,11 @@ struct mesa_kernel_stage {
 
 typedef void (*mesa_kernel_sample_func)(void *data, GLuint instruction,
     GLuint mask, const GLfloat coords[4][4], GLfloat colors[4][4]);
+
+/* Compact active samples from several packets. Coordinates are temporary
+ * storage and may be projected in place by the invocation adapter. */
+typedef void (*mesa_kernel_sample_batch_func)(void *data, GLuint instruction,
+    GLuint count, GLfloat coords[][4], GLfloat colors[][4]);
 
 struct mesa_kernel {
     struct mesa_kernel_node *nodes;
@@ -111,6 +117,14 @@ _mesa_kernel_execute(const struct mesa_kernel *kernel,
 extern void
 _mesa_kernel_execute_textured(const struct mesa_kernel *kernel,
     GLfloat (*values)[4], GLuint mask, mesa_kernel_sample_func sample, void *data);
+
+/* Each packet owns kernel->count vectors. Arithmetic retains four-lane
+ * execution, while texture stages sample across packets in one callback.
+ * Coverage and branch predicates exclude inactive samples independently. */
+extern void
+_mesa_kernel_execute_texture_batch(const struct mesa_kernel *kernel,
+    GLfloat (*values)[4], GLuint packets, const GLuint masks[],
+    mesa_kernel_sample_batch_func sample, void *data);
 
 extern void _mesa_kernel_native_create(struct mesa_kernel *kernel);
 extern void _mesa_kernel_native_destroy(struct mesa_kernel *kernel);

@@ -255,6 +255,102 @@ test_sample(void *data, GLuint pc, GLuint mask,
                 colors[lane][c] = coords[lane][c] + 10.0f;
 }
 
+struct batch_check {
+    const struct mesa_kernel *kernel;
+    GLfloat coords[2][4 * MESA_KERNEL_BATCH_PACKETS][4];
+    GLuint count[2], calls[2];
+    GLboolean failed;
+};
+
+static GLuint
+batch_texture(struct batch_check *check, GLuint pc)
+{
+    GLuint t;
+    for (t = 0; t < check->kernel->texture_count; ++t)
+        if (check->kernel->textures[t].instruction == pc) return t;
+    check->failed = GL_TRUE;
+    return 0;
+}
+
+static void
+batch_reference_sample(void *data, GLuint pc, GLuint mask,
+                       const GLfloat coords[4][4], GLfloat colors[4][4])
+{
+    struct batch_check *check = (struct batch_check *) data;
+    const GLuint texture = batch_texture(check, pc);
+    GLuint lane, c;
+    for (lane = 0; lane < 4; ++lane)
+        if (mask & (1u << lane)) {
+            const GLuint at = check->count[texture]++;
+            memcpy(check->coords[texture][at], coords[lane], sizeof(coords[0]));
+            for (c = 0; c < 4; ++c) colors[lane][c] = coords[lane][c] + 10.0f;
+        }
+}
+
+static void
+batch_sample(void *data, GLuint pc, GLuint count,
+             GLfloat coords[][4], GLfloat colors[][4])
+{
+    struct batch_check *check = (struct batch_check *) data;
+    const GLuint texture = batch_texture(check, pc);
+    const GLfloat zero[4] = {0};
+    GLuint lane, c;
+    ++check->calls[texture];
+    if (!count || count != check->count[texture] ||
+        memcmp(coords, check->coords[texture], count * sizeof(coords[0])))
+        check->failed = GL_TRUE;
+    for (lane = 0; lane < count; ++lane) {
+        if (memcmp(colors[lane], zero, sizeof(zero))) check->failed = GL_TRUE;
+        for (c = 0; c < 4; ++c) colors[lane][c] = coords[lane][c] + 10.0f;
+    }
+    /* Projection may modify compact coordinates in place. Later shader
+     * stages must still see their original source values in scratch. */
+    memset(coords, 0xff, count * sizeof(coords[0]));
+}
+
+/* Compare all scratch writes and callback coordinates, not just final
+ * colors, for every block length and coverage pattern. The caller also
+ * varies branches, partial outputs, dependent samples and native spills. */
+static int
+texture_batch_compare(const struct mesa_kernel *k, const struct gl_program *p)
+{
+    const GLuint vectors = MESA_KERNEL_BATCH_PACKETS * k->count + 2;
+    GLfloat (*actual)[4] = (GLfloat (*)[4]) malloc(vectors * sizeof(*actual));
+    GLfloat (*expected)[4] = (GLfloat (*)[4]) malloc(vectors * sizeof(*expected));
+    GLuint packets, pattern, packet, i, lane;
+    CHECK(actual && expected && k->texture_count <= 2);
+    for (packets = 1; packets <= MESA_KERNEL_BATCH_PACKETS; ++packets)
+        for (pattern = 0; pattern < 18; ++pattern) {
+            struct batch_check check;
+            GLuint masks[MESA_KERNEL_BATCH_PACKETS];
+            memset(&check, 0, sizeof(check));
+            check.kernel = k;
+            memset(actual, 0x5a, vectors * sizeof(*actual));
+            for (packet = 0; packet < packets; ++packet) {
+                GLfloat (*values)[4] = actual + 1 + packet * k->count;
+                _mesa_kernel_prepare(k, p, NULL, values);
+                masks[packet] = 0x80u | (pattern == 0 ? 0 : pattern == 1 ? 15 :
+                                        (pattern + 5 * packet) % 16);
+                for (i = 0; i < k->count; ++i)
+                    if (k->nodes[i].op == MESA_K_INPUT)
+                        for (lane = 0; lane < 4; ++lane)
+                            values[i][lane] = (GLfloat) ((GLint) ((11*packet+3*lane+i+pattern)%17)-8);
+            }
+            memcpy(expected, actual, vectors * sizeof(*actual));
+            for (packet = 0; packet < packets; ++packet)
+                _mesa_kernel_execute_textured(k, expected + 1 + packet * k->count,
+                    masks[packet], batch_reference_sample, &check);
+            _mesa_kernel_execute_texture_batch(k, actual + 1, packets, masks,
+                                               batch_sample, &check);
+            CHECK(!check.failed && !memcmp(actual, expected, vectors * sizeof(*actual)));
+            for (i = 0; i < k->texture_count; ++i)
+                CHECK(check.calls[i] == (check.count[i] != 0));
+        }
+    free(expected);
+    free(actual);
+    return 0;
+}
+
 static int
 texture_packets(void)
 {
@@ -304,6 +400,7 @@ texture_packets(void)
                     CHECK(values[k->output[FRAG_RESULT_COLR][c]][lane] ==
                         (lane % 2 ? 0.0f : 30.0f + 8.0f * lane + 2.0f * c));
         free(values);
+        CHECK(texture_batch_compare(k, &p) == 0);
         _mesa_kernel_destroy(k);
         /* Exercise a sample whose first live channel is not red. */
         if (variant == 1) inst[3].DstReg.WriteMask = WRITEMASK_W;
@@ -334,6 +431,7 @@ texture_packets(void)
         _mesa_kernel_execute_textured(k, values, 5, test_sample, &check);
         CHECK(check.calls == 1 && check.masks[0] == 4 && check.pc[0] == 2);
         free(values);
+        CHECK(texture_batch_compare(k, &p) == 0);
         _mesa_kernel_destroy(k);
     }
     return 0;
@@ -431,6 +529,7 @@ texture_range_pressure(void)
             printf("Texture range pressure: %u native ranges, %lu bytes\n",
                    native, (unsigned long) k->native_size);
         free(values);
+        CHECK(texture_batch_compare(k, &p) == 0);
         _mesa_kernel_destroy(k);
     }
     return 0;
