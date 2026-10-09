@@ -303,6 +303,30 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
+# Both programs are linked under the same backend; only the unused-varying
+# proof differs. Include the complete interpreter as well as its fast plan.
+foreach (variant vm reference kernel portable native)
+  if (variant STREQUAL "native" AND NOT OSMESA_ENABLE_SHADER_JIT)
+    continue ()
+  endif ()
+  set(varying_environment "OSMESA_SHADER_KERNEL=1")
+  if (variant STREQUAL "vm")
+    set(varying_environment "OSMESA_SHADER_KERNEL=0")
+  elseif (variant STREQUAL "reference")
+    set(varying_environment "OSMESA_SHADER_KERNEL=0;OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+  elseif (variant STREQUAL "portable")
+    set(varying_environment "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+  elseif (variant STREQUAL "native")
+    set(varying_environment "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  endif ()
+  foreach (fixture span texture)
+    add_test(NAME osmesa_shader_${fixture}_varyings_${variant}
+      COMMAND shader_${fixture}_test --varyings)
+    set_tests_properties(osmesa_shader_${fixture}_varyings_${variant} PROPERTIES
+      ENVIRONMENT "${varying_environment}")
+  endforeach ()
+endforeach ()
+
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)
 target_link_libraries(shader_lifecycle_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_lifecycle_test PRIVATE GL_DLL_IMPORTS)

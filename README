@@ -1718,12 +1718,116 @@ hashes match. This is primarily a correctness prerequisite for removing
 unused varying outputs, with a modest dense-geometry benefit in this
 local sample. It does not establish a general application speedup.
 
+Unused linked varying outputs
+
+The linker now records which generic vertex outputs a paired fragment
+shader does not read. Each linked program owns its vertex-program copy,
+so a different link of the same shader can retain different outputs.
+This immutable proof is computed before program notification and kernel
+creation; it adds no instruction scan to the draw loop. Relinking creates
+new program/cache owners. OSMESA_DISABLE_VARYING_PRUNE=1 restores all
+exports when set before linking. The mask fits existing alignment padding
+on this 64-bit build, preserving the program object size and other field
+offsets. Its interpretation does not depend on a particular ABI.
+
+TNL omits unused generic outputs from its result copies and emitted
+vertex layout. The component kernel drops their final roots before its
+existing dead-code pass, removing arithmetic and input loads used only
+by those exports in the portable C, SSE2 and native executors. Earlier
+writes may still feed position or another observed output; lowering all
+instructions before dropping final roots preserves those dependencies.
+The complete and fast VMs retain the instruction stream but avoid the
+unused output copies. Uniform/reflection data also remain intact.
+
+Built-in outputs, including position and point size, stay observable.
+A vertex program without a linked fragment shader keeps all outputs.
+Any relatively addressed fragment input disables pruning because the
+existing InputsRead mask describes only its base register, not the
+possible address range. This stage prunes whole generic registers;
+component-level export liveness remains future work.
+
+Runtime inspection of fragment_bench with grid 32 confirms the mechanism:
+linear lookup emits two fields instead of four, with 5 vertex-kernel
+nodes instead of 13 and 4 input components instead of 8. Varying-normal
+lighting emits four fields instead of five, with 12 nodes instead of 13.
+
+A kernel regression retains an earlier output read feeding position while
+removing a later overwritten varying and unrelated arithmetic. It checks
+exact position and point size, absent dead roots and fewer input loads.
+Public arithmetic/texture differential modes compare pruning on and off
+under the complete VM, fast VM, portable C, SSE2 and native-requested
+backends, including byte/float color, depth, stencil and sample counts.
+The shared-context/relink fixture now also computes an unused varying.
+
+All 99 JIT and 75 non-JIT CTests and 19 targeted ASan/UBSan fixtures pass.
+The affected C sources compile with Clang C99. Obol passes 474 tests with
+six existing skips per backend; all four CAD/SG images match 805d2b3 and
+each other. All 1,007 dynamic exports remain unchanged.
+
+A six-repetition alternating comparison against 805d2b3 uses CPU 2 of
+an i7-8700K, GCC 13.3.0 with -O3, and the native-requested backend. It
+runs separately from builds, correctness tests and debugger inspection.
+Each grid-512 run has two warmup frames and four measured frames; grids
+32/128 use two warmups and twelve frames, and grid 1 uses three warmups
+and 24 frames. Grid-512 median ns/pixel:
+
+Workload                                Parent     Pruned
+------------------------------------- ---------- ----------
+GLSL linear lookup                         190.04     182.05
+GLSL two lookups plus arithmetic           240.64     231.74
+Classic texture control                    133.50     132.44
+GLSL varying normal lighting               200.27     197.11
+
+Dense shader times fall by 1.6-4.2%, with instruction counts down
+4.2-8.8%. Grid-1 changes are within 0.7%. Grid-32 texture arithmetic
+improves 3.0%, while lookup is 0.8% slower. Grid-128 shaders change by
+less than 0.5%. Every per-mode/grid image hash matches the parent.
+The classic control changes by less than 0.8% across these grids; it
+still produces a different image and is not an equivalent-work test.
+These are local measurements, not guarantees for other CPUs or scenes.
+
+A separate three-run grid-512 comparison checks the non-JIT executors
+with the same parent/current order, affinity and frame counts. Median
+ns/pixel:
+
+Backend / workload                      Parent     Pruned
+------------------------------------- ---------- ----------
+Fast VM lookup                             206.07     201.90
+SSE2 lookup                                187.77     181.15
+Portable C lookup                          194.98     185.65
+Fast VM normal lighting                    294.37     319.52
+SSE2 normal lighting                       274.66     258.48
+Portable C normal lighting                 394.50     413.15
+
+Lookup improves 2.0-4.8% across these executors, and SSE2 lighting
+improves 5.9%. Fast-VM lighting regresses 8.5% and portable-C lighting
+regresses 4.7%, so this is not a uniform backend improvement. Classic
+controls stay within 0.4%; all per-mode images match across backends.
+
+A three-run same-build toggle isolates the two lighting regressions.
+The fast VM changes from 331.55 to 329.26 ns/pixel with pruning enabled,
+with 1.7% fewer instructions. The fast-VM slowdown is absent in that
+comparison; compiler/build effects need investigation because the
+unchanged interpreter function has different generated code sizes in
+those binaries. Portable C changes from 474.12 to 514.80 despite 2.1%
+fewer instructions. The latter regression persists under the toggle
+and needs further profiling; the classic controls in this sample change
+by about 1.5% in either direction.
+
+Separate sampling runs of portable-C lighting place about 55% of cycles
+in kernel_run_range and 14% in shader_triangle. Vertex emission falls
+from 5.9% to 5.3% and batch execution from 3.8% to 3.2% with pruning.
+These profiles identify further targets; they do not explain all of the
+elapsed variation or establish that the portable regression is resolved.
+
 The next stages should address the costs the measurements leave exposed:
 
-* Remove unused vertex outputs and reduce vertex copying and triangle
-  setup. The render input mask still includes every written generic
-  varying; point size now has an independent output slot. Preserve all
+* Reduce vertex copying and triangle setup further. Linked pairs now omit
+  unused generic exports; component-level liveness and more compact
+  vertex layouts remain opportunities. Preserve built-in outputs and
   potentially read inputs when relative register addressing is present.
+* Profile the dense-normal regressions in the fast VM and portable C,
+  separating compiler/build effects from the changed vertex workload.
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes and gathered
   span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.

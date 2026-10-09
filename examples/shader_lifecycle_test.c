@@ -34,8 +34,9 @@ make_program(int alternate)
 {
     const char *vertex =
         "#version 110\n"
-        "varying vec4 v, w; void main() { gl_Position = gl_Vertex;"
-        "gl_FrontColor = gl_Color; v = gl_MultiTexCoord0; w = gl_MultiTexCoord1; }\n";
+        "varying vec4 v, w, unused; void main() { gl_Position = gl_Vertex;"
+        "gl_FrontColor = gl_Color; v = gl_MultiTexCoord0; w = gl_MultiTexCoord1;"
+        "unused = normalize(gl_MultiTexCoord0 + vec4(.125)); }\n";
     const char *fragment[3] = {
         "#version 110\n"
         "uniform vec4 tint;\n"

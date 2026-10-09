@@ -709,6 +709,68 @@ texture_layouts(void)
     return 0;
 }
 
+/* An unobserved final varying can have an earlier definition feeding a
+ * live output. Prune roots after lowering, rather than skipping writes. */
+static int
+varying_exports(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[6];
+    struct mesa_kernel *full, *pruned;
+    GLfloat result[2][4][4];
+    GLuint side, i, c, lane;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_VERTEX_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.NumInstructions = 6;
+    instruction(inst, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_VAR0, WRITEMASK_XYZW);
+    instruction(inst + 1, OPCODE_MUL, PROGRAM_OUTPUT, VERT_RESULT_VAR0 + 1, WRITEMASK_XYZW);
+    inst[1].SrcReg[0].Index = inst[1].SrcReg[1].Index = 1;
+    instruction(inst + 2, OPCODE_ADD, PROGRAM_OUTPUT, VERT_RESULT_HPOS, WRITEMASK_XYZW);
+    inst[2].SrcReg[0].File = PROGRAM_OUTPUT;
+    inst[2].SrcReg[0].Index = VERT_RESULT_VAR0;
+    inst[2].SrcReg[1].Index = 2;
+    instruction(inst + 3, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_VAR0, WRITEMASK_XYZW);
+    inst[3].SrcReg[0].Index = 3;
+    instruction(inst + 4, OPCODE_MOV, PROGRAM_OUTPUT, VERT_RESULT_PSIZ, WRITEMASK_X);
+    inst[4].SrcReg[0].Index = 4;
+    instruction(inst + 5, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    full = _mesa_kernel_create(&p);
+    CHECK(full);
+    p.UnusedVaryingOutputs = (1u << VERT_RESULT_VAR0) | (1u << (VERT_RESULT_VAR0 + 1));
+    pruned = _mesa_kernel_create(&p);
+    CHECK(pruned && pruned->count < full->count);
+    CHECK(pruned->output_count == 2 && full->output_count == 4);
+    CHECK(pruned->inputs == ((1u << 0) | (1u << 2) | (1u << 4)));
+    for (c = 0; c < 4; ++c) {
+        CHECK(pruned->output[VERT_RESULT_VAR0][c] == MESA_KERNEL_NONE);
+        CHECK(pruned->output[VERT_RESULT_VAR0+1][c] == MESA_KERNEL_NONE);
+    }
+    for (side = 0; side < 2; ++side) {
+        struct mesa_kernel *k = side ? pruned : full;
+        GLfloat (*values)[4] = calloc(k->count, sizeof(*values));
+        CHECK(values);
+        _mesa_kernel_prepare(k, &p, NULL, values);
+        for (i = 0; i < k->count; ++i)
+            if (k->nodes[i].op == MESA_K_INPUT)
+                for (lane = 0; lane < 4; ++lane)
+                    values[i][lane] = (k->nodes[i].index + 1) *
+                        (k->nodes[i].component + 2) + lane * .125f;
+        _mesa_kernel_execute(k, values);
+        for (c = 0; c < 4; ++c)
+            for (lane = 0; lane < 4; ++lane) {
+                result[side][c][lane] = values[k->output[VERT_RESULT_HPOS][c]][lane];
+                CHECK(result[side][c][lane] == 4 * (c + 2) + lane * .25f);
+                CHECK(values[k->output[VERT_RESULT_PSIZ][0]][lane] == 10 + lane * .125f);
+            }
+        free(values);
+    }
+    CHECK(memcmp(result[0], result[1], sizeof(result[0])) == 0);
+    _mesa_kernel_destroy(full);
+    _mesa_kernel_destroy(pruned);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -1036,6 +1098,7 @@ int main(void)
         CHECK(a && old && cache_value(old, &p, 3.0f));
         _mesa_kernel_cache_release(a);
     }
+    CHECK(varying_exports() == 0);
     CHECK(texture_packets() == 0);
     CHECK(texture_range_pressure() == 0);
     CHECK(texture_color_proof() == 0);

@@ -418,6 +418,37 @@ _slang_update_inputs_outputs(struct gl_program *prog)
 }
 
 
+/* A linked pair owns its vertex program, so its generic export mask can
+ * be specialized without changing other links of the same shader. Keep
+ * the instruction stream intact: outputs may be read by later vertex
+ * instructions, and branch targets must retain their original numbering.
+ * The kernel compiler drops only the final unobservable roots; the older
+ * executors still evaluate the instructions but omit their output copies.
+ */
+static void
+prune_varying_outputs(struct gl_program *vp, const struct gl_program *fp)
+{
+    const char *disable = getenv("OSMESA_DISABLE_VARYING_PRUNE");
+    GLuint i, j;
+    vp->UnusedVaryingOutputs = 0;
+    if (!fp || !fp->Instructions ||
+        (disable && disable[0] && disable[0] != '0'))
+        return;
+    /* InputsRead records only the base of a relative input reference.
+     * Without a proven address range, every varying remains observable. */
+    for (i = 0; i < fp->NumInstructions; ++i) {
+        const struct prog_instruction *inst = fp->Instructions + i;
+        for (j = 0; j < _mesa_num_inst_src_regs(inst->Opcode); ++j)
+            if (inst->SrcReg[j].File == PROGRAM_INPUT && inst->SrcReg[j].RelAddr)
+                return;
+    }
+    for (i = 0; i < MAX_VARYING; ++i)
+        if (!(fp->InputsRead & (1u << (FRAG_ATTRIB_VAR0 + i))))
+            vp->UnusedVaryingOutputs |= vp->OutputsWritten &
+                (1u << (VERT_RESULT_VAR0 + i));
+}
+
+
 /**
  * Scan a vertex program looking for instances of
  * (PROGRAM_INPUT, VERT_ATTRIB_GENERIC0 + oldAttrib) and replace with
@@ -644,6 +675,10 @@ _slang_link(GLcontext *ctx,
 	}
     }
 
+
+    if (shProg->VertexProgram)
+        prune_varying_outputs(&shProg->VertexProgram->Base,
+            shProg->FragmentProgram ? &shProg->FragmentProgram->Base : NULL);
 
     if (fragProg && shProg->FragmentProgram) {
 	/* notify driver that a new fragment program has been compiled/linked */

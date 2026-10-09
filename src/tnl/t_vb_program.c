@@ -361,10 +361,13 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 	_mesa_load_state_parameters(ctx, program->Base.Parameters);
     }
 
-    /* make list of outputs to save some time below */
+    /* Save observable outputs only. Linked generic varyings unused by the
+     * fragment stage need no result-array or emitted-vertex copy. The
+     * instruction stream may still read these outputs. */
     numOutputs = 0;
     for (i = 0; i < VERT_RESULT_MAX; i++) {
-	if (program->Base.OutputsWritten & (1u << i)) {
+	if ((program->Base.OutputsWritten & ~program->Base.UnusedVaryingOutputs) &
+	    (1u << i)) {
 	    outputs[numOutputs++] = i;
 	}
     }

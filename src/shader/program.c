@@ -193,6 +193,7 @@ static struct gl_program *
 	prog->Resident = GL_TRUE;
 	prog->RefCount = 1;
 	prog->Format = GL_PROGRAM_FORMAT_ASCII_ARB;
+	prog->UnusedVaryingOutputs = 0;
 	_mesa_kernel_cache_init(prog);
     }
 
@@ -353,6 +354,7 @@ _mesa_clone_program(GLcontext *ctx, const struct gl_program *prog)
 			    prog->NumInstructions);
     clone->InputsRead = prog->InputsRead;
     clone->OutputsWritten = prog->OutputsWritten;
+    clone->UnusedVaryingOutputs = prog->UnusedVaryingOutputs;
     memcpy(clone->TexturesUsed, prog->TexturesUsed, sizeof(prog->TexturesUsed));
 
     if (prog->Parameters)

@@ -1812,6 +1812,11 @@ struct mesa_kernel_program_cache;
  */
 struct gl_program {
     GLuint Id;
+    /* Link-time proof for generic vertex outputs not read by the paired
+     * fragment shader. Zero keeps all outputs; instructions and built-in
+     * outputs are unchanged. Immutable once the linked program is used.
+     * Next to Id this fits existing pointer-alignment padding on LP64. */
+    GLbitfield UnusedVaryingOutputs;
     GLubyte *String;  /**< Null-terminated program text */
     GLint RefCount;
     GLenum Target;    /**< GL_VERTEX/FRAGMENT_PROGRAM_ARB, GL_FRAGMENT_PROGRAM_NV */

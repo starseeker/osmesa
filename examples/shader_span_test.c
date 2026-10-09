@@ -284,12 +284,13 @@ int main(int argc, char **argv)
     void *framebuffer = malloc(PIXELS * 4 * sizeof(GLfloat));
     int floating, enabled, test, failures = 0;
     const int emit = argc == 2 && !strcmp(argv[1], "--emit");
+    const int prune = argc == 2 && !strcmp(argv[1], "--varyings");
     const int direct = argc == 2 && !strcmp(argv[1], "--direct");
     const int gather = argc == 2 && !strcmp(argv[1], "--gather");
     const int plan = argc == 2 && !strcmp(argv[1], "--plan");
     const int setup = argc == 2 && !strcmp(argv[1], "--setup");
-    if (argc > 2 || (argc == 2 && !direct && !setup && !plan && !gather && !emit)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit]\n", argv[0]);
+    if (argc > 2 || (argc == 2 && !direct && !setup && !plan && !gather && !emit && !prune)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -298,15 +299,17 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune ? "0" : "1");
+            if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune ? "0" : "1", 1);
+            if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_GATHER_SPANS", gather && !enabled ? "1" : "0", 1);
             setenv("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0", 1);
@@ -324,9 +327,9 @@ int main(int argc, char **argv)
                 GLfloat maxDelta = 0;
                 struct snapshot *r = reference + test;
                 if (!p) return 1;
-                /* Emission also tests the legacy VM, whose signed-zero
+                /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -335,8 +338,9 @@ int main(int argc, char **argv)
                         GLfloat delta = fabsf(actual->rgba[i][c] - r->rgba[i][c]);
                         /* Native scalar tails may use different RSQ rounding;
                          * bytes remain exact, floats allow a few ulps. Plan,
-                         * gather and emit keep the arithmetic, so compare bits. */
-                        if (plan || gather || emit ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                         * gather, emit and pruning keep observable arithmetic,
+                         * so compare bits. */
+                        if (plan || gather || emit || prune ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

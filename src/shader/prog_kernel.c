@@ -701,6 +701,16 @@ _mesa_kernel_create(const struct gl_program *program)
                                                 value[c], b->condition[c]);
             }
     }
+    /* Drop final unused exports only after all instructions have read
+     * their sources. A value written to an unused varying can still feed
+     * position or another live output through an earlier output read. */
+    if (program->Target == GL_VERTEX_PROGRAM_ARB) {
+        GLuint i, c;
+        for (i = VERT_RESULT_VAR0; i < VERT_RESULT_MAX; ++i)
+            if (program->UnusedVaryingOutputs & (1u << i))
+                for (c = 0; c < 4; ++c)
+                    k->output[i][c] = MESA_KERNEL_NONE;
+    }
     if (b->failed || !ended || !k->count || !kernel_compact(k)) {
         _mesa_kernel_destroy(k);
         k = NULL;
