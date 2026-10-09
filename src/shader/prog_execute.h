@@ -35,6 +35,12 @@ typedef void (*FetchTexelDerivFunc)(GLcontext *ctx, const GLfloat texcoord[4],
 				    GLfloat lodBias,
 				    GLuint unit, GLfloat color[4]);
 
+/* Two to four active samples, compacted by the invocation adapter. Null
+ * derivatives select the ordinary LOD/bias contract for each coordinate. */
+typedef void (*FetchTexelsFunc)(GLcontext *ctx, GLuint unit, GLuint count,
+    const GLfloat texcoords[][4], const GLfloat lodBias[],
+    const GLfloat *texdx, const GLfloat *texdy, GLfloat colors[][4]);
+
 
 /** The larger of VERT_RESULT_MAX, FRAG_RESULT_MAX */
 #define MAX_PROGRAM_OUTPUTS VERT_RESULT_MAX
@@ -68,6 +74,7 @@ struct gl_program_machine {
     /** Texture fetch functions */
     FetchTexelLodFunc FetchTexelLod;
     FetchTexelDerivFunc FetchTexelDeriv;
+    FetchTexelsFunc FetchTexels;
 };
 
 extern GLboolean

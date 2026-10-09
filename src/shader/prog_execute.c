@@ -1288,6 +1288,53 @@ _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
     return GL_TRUE;
 }
 
+static void
+fast_kernel_sample_packet(const struct gl_program_fast *program,
+    const struct prog_instruction *inst, GLuint mask,
+    const GLfloat coords[4][4], GLfloat colors[4][4])
+{
+    const struct gl_program_machine *machine = program->machine;
+    const GLfloat *dx = NULL, *dy = NULL;
+    const GLfloat (*packed)[4] = coords;
+    GLfloat projected[4][4], sampled[4][4], bias[4] = {0};
+    GLfloat (*result)[4] = mask == 15 ? colors : sampled;
+    GLuint columns[4], count = 4, lane;
+    /* Full ordinary packets can use the scheduler's arrays directly.
+     * Projection and branch masks need temporary coordinate storage. */
+    if (mask != 15 || inst->Opcode == OPCODE_TXP) {
+        count = 0;
+        for (lane = 0; lane < 4; ++lane) {
+            GLfloat *coord = projected[count];
+            if (!(mask & (1u << lane))) continue;
+            COPY_4V(coord, coords[lane]);
+            if (inst->Opcode == OPCODE_TXP && coord[3] != 0.0f) {
+                coord[0] /= coord[3];
+                coord[1] /= coord[3];
+                coord[2] /= coord[3];
+            }
+            columns[count++] = lane;
+        }
+        packed = (const GLfloat (*)[4]) projected;
+    }
+    if (inst->Opcode == OPCODE_TXB) {
+        const struct gl_texture_unit *unit = program->ctx->Texture.Unit + inst->TexSrcUnit;
+        for (lane = 0; lane < count; ++lane) {
+            /* Preserve the scalar path's addition order. */
+            bias[lane] = unit->LodBias + packed[lane][3];
+            if (unit->_Current) bias[lane] += unit->_Current->LodBias;
+        }
+    }
+    if (machine->NumDeriv > 0 && inst->SrcReg[0].File == PROGRAM_INPUT &&
+        inst->SrcReg[0].Index == FRAG_ATTRIB_TEX0 + (GLint) inst->TexSrcUnit) {
+        dx = machine->DerivX[inst->SrcReg[0].Index];
+        dy = machine->DerivY[inst->SrcReg[0].Index];
+    }
+    machine->FetchTexels(program->ctx, inst->TexSrcUnit, count,
+                        packed, bias, dx, dy, result);
+    if (mask != 15)
+        for (lane = 0; lane < count; ++lane) COPY_4V(colors[columns[lane]], sampled[lane]);
+}
+
 /* Keep the existing sampler/LOD contract while packetizing surrounding
  * arithmetic. Sampler uniforms rewrite TexSrcUnit in place, so fetch the
  * current instruction instead of caching its resolved unit in the kernel. */
@@ -1299,6 +1346,10 @@ fast_kernel_sample(void *data, GLuint pc, GLuint mask,
     const struct gl_program_machine *machine = program->machine;
     const struct prog_instruction *inst = machine->CurProgram->Instructions + pc;
     GLuint lane;
+    if (machine->FetchTexels && (mask & (mask - 1))) {
+        fast_kernel_sample_packet(program, inst, mask, coords, colors);
+        return;
+    }
     for (lane = 0; lane < 4; ++lane) {
         GLfloat coord[4], bias = 0.0f;
         if (!(mask & (1u << lane))) continue;

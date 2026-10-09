@@ -248,6 +248,7 @@ init_machine(GLcontext *ctx, struct gl_program_machine *machine)
 
     machine->FetchTexelLod = vp_fetch_texel;
     machine->FetchTexelDeriv = NULL; /* not used by vertex programs */
+    machine->FetchTexels = NULL; /* packet textures are fragment-only */
 }
 
 

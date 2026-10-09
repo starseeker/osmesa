@@ -112,6 +112,59 @@ fetch_texel_deriv(GLcontext *ctx, const GLfloat texcoord[4],
 }
 
 
+/* The span samplers accept arrays, but assume ordered LODs when dividing
+ * minification from magnification. Packets can contain arbitrary branches,
+ * coordinates and biases, so submit only monotonic runs. Unordered (NaN)
+ * LODs remain single samples, preserving the scalar sampler's behavior. */
+static void
+fetch_texels(GLcontext *ctx, GLuint unit, GLuint count,
+             const GLfloat texcoords[][4], const GLfloat lodBias[],
+             const GLfloat *texdx, const GLfloat *texdy, GLfloat colors[][4])
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    const struct gl_texture_object *texObj = ctx->Texture.Unit[unit]._Current;
+    const GLboolean floating = texObj && texObj->Image[0][texObj->BaseLevel] &&
+        texObj->Image[0][texObj->BaseLevel]->TexFormat->DataType == GL_FLOAT &&
+        swrast->TextureSampleF[unit];
+    GLfloat lambda[4];
+    GLchan rgba[4][4];
+    GLuint i, c, first, end;
+    ASSERT(count > 1 && count <= 4);
+    if (texdx && texObj) {
+        const struct gl_texture_image *image = texObj->Image[0][texObj->BaseLevel];
+        for (i = 0; i < count; ++i) {
+            const GLfloat *coord = texcoords[i];
+            /* Match fetch_texel_deriv, including its existing plane contract. */
+            lambda[i] = _swrast_compute_lambda(texdx[0], texdy[0], texdx[1], texdy[1],
+                texdx[3], texdy[2], (GLfloat) image->WidthScale, (GLfloat) image->HeightScale,
+                coord[0], coord[1], coord[3], 1.0f / coord[3]) + lodBias[i];
+        }
+    } else {
+        for (i = 0; i < count; ++i) lambda[i] = texdx ? 0.0f : lodBias[i];
+    }
+    if (texObj)
+        for (i = 0; i < count; ++i)
+            lambda[i] = CLAMP(lambda[i], texObj->MinLod, texObj->MaxLod);
+    for (first = 0; first < count; first = end) {
+        end = first + 1;
+        if (end < count && lambda[end] >= lambda[first]) {
+            do { ++end; } while (end < count && lambda[end] >= lambda[end - 1]);
+        } else if (end < count && lambda[end] <= lambda[first]) {
+            do { ++end; } while (end < count && lambda[end] <= lambda[end - 1]);
+        }
+        if (floating)
+            swrast->TextureSampleF[unit](ctx, texObj, end - first,
+                texcoords + first, lambda + first, colors + first);
+        else
+            swrast->TextureSample[unit](ctx, texObj, end - first,
+                texcoords + first, lambda + first, rgba + first);
+    }
+    if (!floating)
+        for (i = 0; i < count; ++i)
+            for (c = 0; c < 4; ++c) colors[i][c] = CHAN_TO_FLOAT(rgba[i][c]);
+}
+
+
 /**
  * Initialize the virtual fragment program machine state prior to running
  * fragment program on a fragment.  This involves initializing the input
@@ -157,6 +210,8 @@ init_machine(GLcontext *ctx, struct gl_program_machine *machine,
 
     machine->FetchTexelLod = fetch_texel;
     machine->FetchTexelDeriv = fetch_texel_deriv;
+    machine->FetchTexels = SWRAST_CONTEXT(ctx)->FragProgTextureBatchDisabled ?
+        NULL : fetch_texels;
 }
 
 

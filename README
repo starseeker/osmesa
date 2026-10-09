@@ -90,6 +90,10 @@ reach the sampler. The existing C samplers handle projection, bias,
 filtering and texture formats. Callbacks resolve sampler units and texture
 state from the current invocation, including sampler uniforms changed
 after compilation. Constant-coordinate samples still run per invocation.
+Callbacks submit up to four active samples to the span samplers at once,
+splitting arbitrary LODs into monotonic runs to preserve filter selection.
+Set OSMESA_DISABLE_TEXTURE_BATCH=1 to compare per-lane sampler calls with
+the same arithmetic schedule.
 Computed derivatives of texture results use the spatial quad path.
 Implicit LOD retains the old VM's limitations: direct legacy texture
 inputs can supply plane derivatives; generic or computed coordinates
@@ -441,15 +445,16 @@ That small wire workload showed no material end-to-end speedup. The PoP
 vertex result above is a focused shader benchmark, not an application
 throughput claim.
 
-Texture packet validation compares twenty-one shader cases across byte
+Texture packet validation compares twenty-seven shader cases across byte
 and float framebuffers, including 1D/2D/3D, cube-map and shadow textures,
 dependent samples, branch masks, sampler changes, subimage updates,
-projection, mipmap bias, depth, alpha, blending and stencil state. Points
-and lines exercise scalar adapters; finite differences independently
+projection, alternating mipmap bias, depth, alpha, blending and stencil
+state. Five draw configurations include different minification and
+magnification filters under full packets, spatial quads and branch masks.
+Points and lines exercise scalar adapters; finite differences independently
 check derivatives of sampled colors. Discard and loops retain the old VM.
-All 31 JIT-build and 23 non-JIT CTests pass, as do the six focused
-ASan/UBSan compiler/texture tests. Obol passes 474 tests with six skips
-on the existing, SSA and native-requested backends; its four CAD/SG RGB
+All 32 JIT-build and 24 non-JIT CTests pass. Obol passes 474 tests with six
+skips on the existing, SSA and native-requested backends; its four CAD/SG RGB
 outputs remain byte-identical across them.
 
 Texture packet experiment, 2026-10-09
@@ -515,8 +520,47 @@ and relink programs while adapters retain cached code. All 31 JIT and 23
 non-JIT CTests pass, plus eight focused ASan/UBSan compiler, texture and
 lifecycle tests. Obol again passes 474 tests with six skips per backend,
 and its four CAD/SG RGB images match across the existing, SSE2 and native
-configurations. Sampler calls remain scalar C calls within each packet;
-batching them is the next focused texture optimization.
+configurations. At this stage, sampler calls remained scalar C calls
+within each packet, motivating the batching experiment below.
+
+Batched texture callbacks, 2026-10-09
+
+The fragment adapter now gathers active texture coordinates and submits
+them to the existing C span samplers together. Full ordinary packets use
+the scheduler's arrays directly; projected coordinates and partial
+branch masks use compact temporary arrays. Sampler state, float versus
+byte output, bias addition order and legacy derivative inputs retain
+their previous behavior. Single active lanes keep the scalar callback.
+
+Span samplers assume monotonic LODs when splitting minification from
+magnification. Shader packets have no such guarantee, so the callback
+splits them into monotonic runs before sampling. The alternating-bias
+regression detects twenty image mismatches if that split is deliberately
+removed. OSMESA_DISABLE_TEXTURE_BATCH=1 keeps the same arithmetic kernel
+while restoring per-lane sampler calls for comparisons.
+
+Three sequential repetitions with the same commands and reversed backend
+order on the second repetition give these median costs in ns/pixel:
+
+Workload                      SSE2 per-lane   SSE2 batch   Native per-lane   Native batch
+--------------------------    -------------   ----------   ---------------   ------------
+One linear texture lookup             87.72        78.94             82.65          76.91
+Two lookups plus arithmetic           203.63       174.65            151.44         143.86
+Classic texture replace                20.13        22.18             21.67          22.94
+
+GLSL framebuffer hashes match between every configuration. Retired
+process instructions for one lookup fall from 7.121 to 6.291 billion
+(11.7%). The arithmetic workload falls from 14.853 to 13.194 billion in
+SSE2 (11.2%) and from 12.574 to 10.914 billion in native code (13.2%).
+The unchanged classic control stays at 1.664 billion instructions;
+its elapsed-time variation illustrates the host noise. Batching removes
+executed work, but individual native pairs reverse the elapsed ordering,
+and the simpler classic texture path remains much faster.
+
+All 32 JIT and 24 non-JIT CTests pass, together with nine focused ASan/UBSan
+compiler, texture and lifecycle tests. Obol passes 474 tests with six
+existing skips per backend. Its four CAD/SG perspective/orthographic
+images are byte-identical across the existing VM, SSE2 and native modes.
 
 The next stages should address the costs the measurements leave exposed:
 
@@ -528,7 +572,7 @@ The next stages should address the costs the measurements leave exposed:
   arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
-* Measure batched sampler calls and implicit LOD for computed inputs.
+* Optimize sampler inner loops and implicit LOD for computed inputs.
   Structured loops still need a bounded packet control-flow model. Keep
   unsupported programs on the existing VM and validate each extension.
 * Add wider ISA variants and tile workers after the packet/raster contract
@@ -539,8 +583,8 @@ The slang frontend, component IR, C executor and optional DynASM emitter
 provide a self-contained base for that work. A new frontend or an external
 compiler runtime is not required. Triangle spatial quads now share
 paired-row tiles with early tests; framebuffer operations still consume
-spans. Direct tile rasterization, batched texture sampling, structured
-loops and parallel tile execution remain future stages.
+spans. Direct tile rasterization, structured loops and parallel tile
+execution remain future stages.
 
 
 --------------------------------------------------------------------------------

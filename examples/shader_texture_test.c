@@ -15,13 +15,21 @@
 #define WIDTH 67
 #define HEIGHT 43
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 21
-#define DRAWS 4
+#define CASES 27
+#define DRAWS 5
 
 static const GLenum targets[] = {
     GL_TEXTURE_2D, GL_TEXTURE_1D, GL_TEXTURE_3D, GL_TEXTURE_CUBE_MAP,
     GL_TEXTURE_2D /* shadow comparison */
 };
+
+static unsigned
+texture_target(int test)
+{
+    if (test >= 15 && test <= 18) return test - 14;
+    if (test >= 24 && test <= 26) return test - 23;
+    return 0;
+}
 
 struct snapshot {
     GLfloat rgba[PIXELS][4];
@@ -50,6 +58,9 @@ compile(GLenum type, const char *source)
 static GLuint
 program(int test)
 {
+    static const char *samplers[] = {
+        "sampler2D", "sampler1D", "sampler3D", "samplerCube", "sampler2DShadow"
+    };
     const char *vertex =
         "#version 110\nvarying vec4 v; void main() {"
         "gl_Position = gl_Vertex; v = gl_MultiTexCoord0;"
@@ -81,7 +92,22 @@ program(int test)
         "vec4 c = texture2D(tex0, vec2(0.31,0.63));",
         /* The uniform stays dynamic in the compiled program. At zero,
          * the image also checks the VM fallback for points and lines. */
-        "vec4 a = texture2D(tex0, v.xy); vec4 c = a + zero*dFdx(a);"
+        "vec4 a = texture2D(tex0, v.xy); vec4 c = a + zero*dFdx(a);",
+        /* Packet LODs need not be monotonic. Alternate minification and
+         * magnification along spans, across quads and under branch masks. */
+        "float b = mod(floor(gl_FragCoord.x),2.0)*4.0-1.25;"
+        "vec4 c = texture2D(tex0, v.xy, b);",
+        "float b = mod(floor(gl_FragCoord.x)+floor(gl_FragCoord.y),2.0)*4.0-1.25;"
+        "vec4 a = texture2D(tex0, v.xy, b); vec4 c = a + zero*dFdx(a);",
+        "float b = mod(floor(gl_FragCoord.x),2.0)*4.0-1.25;"
+        "vec4 c = vec4(0.2); if (mod(floor(gl_FragCoord.x),3.0) != 1.0)"
+        "c = texture2D(tex0, v.xy, b);",
+        "float b = mod(floor(gl_FragCoord.x),2.0)*4.0-1.25;"
+        "vec4 c = texture1D(tex0, v.x, b);",
+        "float b = mod(floor(gl_FragCoord.x),2.0)*4.0-1.25;"
+        "vec4 c = texture3D(tex0, v.xyz, b);",
+        "float b = mod(floor(gl_FragCoord.x),2.0)*4.0-1.25;"
+        "vec4 c = textureCube(tex0, vec3(v.xy-0.7, v.z-0.2), b);"
     };
     char fragment[2000];
     GLuint vs, fs, p;
@@ -89,8 +115,7 @@ program(int test)
     snprintf(fragment, sizeof(fragment),
         "#version 110\nvarying vec4 v; uniform %s tex0, tex1;"
         "uniform float bias, zero; uniform int loops; void main() { %s %s = c; }",
-        test == 15 ? "sampler1D" : test == 16 ? "sampler3D" :
-        test == 17 ? "samplerCube" : test == 18 ? "sampler2DShadow" : "sampler2D",
+        samplers[texture_target(test)],
         test < CASES ? expressions[test] : test == CASES ?
             "vec4 c = vec4(0.5 + 0.25*dFdx(texture2D(tex0, v.xy).rgb), 1.0);" :
             "vec4 c = vec4(0.5 + 0.25*dFdy(texture2D(tex0, v.xy).rgb), 1.0);",
@@ -212,6 +237,7 @@ render(GLuint p, const GLuint objects[2], GLenum target, int shadow,
         glBindTexture(target, objects[(i + (draw >> 1)) & 1]);
         glTexParameteri(target, GL_TEXTURE_MAG_FILTER, draw ? GL_LINEAR : GL_NEAREST);
         glTexParameteri(target, GL_TEXTURE_MIN_FILTER,
+                        draw == 4 ? GL_NEAREST_MIPMAP_NEAREST :
                         draw > 1 ? GL_LINEAR_MIPMAP_LINEAR : draw ? GL_LINEAR : GL_NEAREST);
         glTexEnvf(GL_TEXTURE_FILTER_CONTROL, GL_TEXTURE_LOD_BIAS, .25f*i);
         if (draw == 2 && target == GL_TEXTURE_2D && !shadow) {
@@ -377,7 +403,7 @@ int main(int argc, char **argv)
                 textures(objects[target], floating, targets[target], target == 4);
             for (test = 0; test < CASES; ++test) {
                 GLuint p = program(test);
-                target = test >= 15 && test <= 18 ? test - 14 : 0;
+                target = texture_target(test);
                 if (!p) return 1;
                 for (draw = 0; draw < DRAWS; ++draw) {
                     struct snapshot *r = reference + test*DRAWS + draw;
