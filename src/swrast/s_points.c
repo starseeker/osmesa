@@ -196,6 +196,10 @@ _swrast_choose_point(GLcontext *ctx)
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     GLboolean rgbMode = ctx->Visual.rgbMode;
+    /* Generic shader inputs need copying even when no legacy texture
+     * coordinates are read. Otherwise points reuse stale span scratch. */
+    const GLboolean attribs = ctx->Texture._EnabledCoordUnits ||
+	ctx->FragmentProgram._Current;
 
     if (ctx->RenderMode==GL_RENDER) {
 	if (ctx->Point.PointSprite) {
@@ -210,7 +214,7 @@ _swrast_choose_point(GLcontext *ctx)
 	    if (rgbMode) {
 		if (ctx->Point._Attenuated || ctx->VertexProgram.PointSizeEnabled) {
 		    USE(atten_antialiased_rgba_point);
-		} else if (ctx->Texture._EnabledCoordUnits) {
+		} else if (attribs) {
 		    USE(antialiased_tex_rgba_point);
 		} else {
 		    USE(antialiased_rgba_point);
@@ -220,7 +224,7 @@ _swrast_choose_point(GLcontext *ctx)
 	    }
 	} else if (ctx->Point._Attenuated || ctx->VertexProgram.PointSizeEnabled) {
 	    if (rgbMode) {
-		if (ctx->Texture._EnabledCoordUnits) {
+		if (attribs) {
 		    if (ctx->Point.SmoothFlag) {
 			USE(atten_antialiased_rgba_point);
 		    } else {
@@ -233,7 +237,7 @@ _swrast_choose_point(GLcontext *ctx)
 		/* ci, atten */
 		USE(atten_general_ci_point);
 	    }
-	} else if (ctx->Texture._EnabledCoordUnits && rgbMode) {
+	} else if (attribs && rgbMode) {
 	    /* textured */
 	    USE(textured_rgba_point);
 	} else if (ctx->Point._Size != 1.0) {

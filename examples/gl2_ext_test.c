@@ -3292,6 +3292,69 @@ test_glsl_line_varying(int W, int H)
 }
 
 /* ------------------------------------------------------------------ */
+/* Generic point inputs must not depend on legacy texture coordinates. */
+static void
+test_glsl_point_varying(int W, int H)
+{
+    const char *vert =
+	"#version 110\nvarying vec4 v; void main() {"
+	"gl_Position = gl_Vertex; v = gl_MultiTexCoord0; }";
+    const char *frag =
+	"#version 110\nvarying vec4 v; void main() { gl_FragColor = v; }";
+    const GLfloat colors[2][4] = {{.25f,.5f,.75f,1}, {.75f,.125f,.25f,1}};
+    GLuint p = make_program(vert, frag);
+    int mode, point, c, failed = 0;
+    printf("Test 18c: GLSL point generic varyings\n");
+    if (!p) { ++g_failed; return; }
+    glPushAttrib(GL_ALL_ATTRIB_BITS);
+    glViewport(0, 0, W, H);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_ALPHA_TEST);
+    glDisable(GL_BLEND);
+    glDisable(GL_STENCIL_TEST);
+    glDisable(GL_SCISSOR_TEST);
+    glDisable(GL_DITHER);
+    glDisable(GL_POINT_SPRITE);
+    glDisable(GL_VERTEX_PROGRAM_POINT_SIZE);
+    glUseProgram(p);
+    for (mode = 0; mode < 5; ++mode) {
+	GLfloat attenuation[3] = {mode >= 3 ? .5f : 1.0f, 0, 0};
+	GLubyte pixel[4];
+	glPointSize(mode == 0 ? 1 : 5);
+	glPointParameterfv(GL_POINT_DISTANCE_ATTENUATION, attenuation);
+	if (mode == 2 || mode == 4) glEnable(GL_POINT_SMOOTH);
+	else glDisable(GL_POINT_SMOOTH);
+	glClearColor(0, 0, 0, 0);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glBegin(GL_POINTS);
+	for (point = 0; point < 2; ++point) {
+	    GLfloat w = point ? 2.0f : 1.0f;
+	    GLfloat x = (2.0f*(W/4 + point*(W/2) + .5f)/W - 1)*w;
+	    GLfloat y = (2.0f*(H/2 + .5f)/H - 1)*w;
+	    glMultiTexCoord4fv(GL_TEXTURE0, colors[point]);
+	    glVertex4f(x, y, 0, w);
+	}
+	glEnd();
+	for (point = 0; point < 2; ++point) {
+	    glReadPixels(W/4 + point*(W/2), H/2, 1, 1, GL_RGBA,
+			 GL_UNSIGNED_BYTE, pixel);
+	    for (c = 0; c < 3; ++c)
+		if (abs((int) pixel[c] - (int) (colors[point][c]*255 + .5f)) > 1) {
+		    fprintf(stderr, "  FAIL: point mode %d input %d channel %d: %u\n",
+			    mode, point, c, (unsigned) pixel[c]);
+		    failed = 1;
+		}
+	}
+    }
+    failed |= check_gl_error("GLSL point generic varyings");
+    glUseProgram(0);
+    glDeleteProgram(p);
+    glPopAttrib();
+    if (failed) ++g_failed;
+    else printf("  PASS: generic inputs for size-one, large, smooth and attenuated points\n");
+}
+
+/* ------------------------------------------------------------------ */
 /* Test 18d: dFdx/dFdy of a perspective-correct varying               */
 /* ------------------------------------------------------------------ */
 static void
@@ -4514,6 +4577,7 @@ main(void)
     test_glsl_uniform_struct_texture(W, H);
     test_glsl_drawelements(W, H);
     test_glsl_line_varying(W, H);
+    test_glsl_point_varying(W, H);
     test_glsl_perspective_derivatives(W, H);
     test_glsl_obol_cad_shading(W, H);
     test_glsl_obol_pop_specialized(W, H);
