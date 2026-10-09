@@ -511,7 +511,8 @@ struct gl_program_fast {
     GLboolean batchSupported;
     GLboolean fragmentSimdSupported;
     GLbitfield fragmentInputMask;
-    struct mesa_kernel *kernel;
+    const struct mesa_kernel *kernel;
+    struct mesa_kernel_cache_entry *kernelCache;
     GLfloat (*kernelValues)[4];
     GLboolean kernelFragmentBatch;
 };
@@ -840,14 +841,14 @@ _mesa_create_fast_program(GLcontext *ctx,
         const char *enable = getenv("OSMESA_SHADER_KERNEL");
         const char *disable;
         if (enable && enable[0] && enable[0] != '0')
-            fast->kernel = _mesa_kernel_create(program);
+            fast->kernelCache = _mesa_kernel_cache_acquire(program,
+                                                           &fast->kernel);
         if (enable && enable[0] && enable[0] != '0' &&
             getenv("OSMESA_KERNEL_DUMP")) _mesa_print_program(program);
         if (fast->kernel) {
             fast->kernelValues = (GLfloat (*)[4])
                 calloc(fast->kernel->count, sizeof(*fast->kernelValues));
             if (!fast->kernelValues) {
-                _mesa_kernel_destroy(fast->kernel);
                 fast->kernel = NULL;
             } else if (program->Target == GL_VERTEX_PROGRAM_ARB) {
                 disable = getenv("OSMESA_DISABLE_FAST_VERTEX_BATCH");
@@ -873,7 +874,7 @@ _mesa_destroy_fast_program(struct gl_program_fast *program)
     if (!program)
 	return;
     free(program->instructions);
-    _mesa_kernel_destroy(program->kernel);
+    _mesa_kernel_cache_release(program->kernelCache);
     free(program->kernelValues);
     free(program);
 }

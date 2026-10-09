@@ -235,6 +235,7 @@ typedef struct {
     const struct gl_program *FragProgFastSource;
     const struct prog_instruction *FragProgFastInstructions;
     GLuint FragProgFastInstructionCount;
+    unsigned long long FragProgFastSerial;
     GLboolean FragProgUniformsDirty;
     GLboolean FragProgStatsEnabled;
     unsigned long long FragProgSimdGroups;

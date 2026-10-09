@@ -2,6 +2,7 @@
 #define GL_GLEXT_PROTOTYPES
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <math.h>
 #include <OSMesa/gl.h>
 #include <OSMesa/glext.h>
@@ -150,6 +151,51 @@ main(void)
     glUniform4f(glGetUniformLocation(programs[1], "tint"), .2f, .4f, .6f, 1);
     tint[0] = .2f; tint[1] = .4f; tint[2] = .6f;
     if (!draw_and_check(tint, ambient[0], 1, 1)) goto cleanup;
+
+    /* Relink the same object, then rebind it in each sharing context. The
+     * new executable has fresh uniform storage even if allocations reuse
+     * the old instruction or program addresses. */
+    for (pass = 0; pass < 4; ++pass) {
+        GLint linked;
+        glLinkProgram(programs[1]);
+        glGetProgramiv(programs[1], GL_LINK_STATUS, &linked);
+        if (!linked) goto cleanup;
+        for (ctx = 1; ctx >= 0; --ctx) {
+            if (!OSMesaMakeCurrent(contexts[ctx], buffers[ctx],
+                                   GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) goto cleanup;
+            glUseProgram(0);
+            glUseProgram(programs[1]);
+            if (ctx == 1)
+                glUniform4fv(glGetUniformLocation(programs[1], "tint"), 1, tint);
+            if (!draw_and_check(tint, ambient[ctx], 1, 0)) goto cleanup;
+        }
+    }
+    {
+        const char *source[2] = {
+            "!!ARBfp1.0\nMOV result.color, program.env[0];\nEND\n",
+            "!!ARBfp1.0\nMOV result.color, program.local[0];\nEND\n"
+        };
+        const GLfloat colors[2][4] = {{.2f, .4f, .6f, 1}, {.7f, .3f, .1f, 1}};
+        const GLfloat white[4] = {1, 1, 1, 1};
+        GLuint arb;
+        int ok = 1;
+        glUseProgram(0);
+        glGenProgramsARB(1, &arb);
+        glBindProgramARB(GL_FRAGMENT_PROGRAM_ARB, arb);
+        glEnable(GL_FRAGMENT_PROGRAM_ARB);
+        glProgramEnvParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 0, colors[0]);
+        glProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, 0, colors[1]);
+        for (pass = 0; pass < 8 && ok; ++pass) {
+            int version = pass % 2;
+            glProgramStringARB(GL_FRAGMENT_PROGRAM_ARB,
+                GL_PROGRAM_FORMAT_ASCII_ARB, (GLsizei) strlen(source[version]),
+                source[version]);
+            ok = draw_and_check(colors[version], white, 0, 0);
+        }
+        glDisable(GL_FRAGMENT_PROGRAM_ARB);
+        glDeleteProgramsARB(1, &arb);
+        if (!ok) goto cleanup;
+    }
     failed = 0;
 cleanup:
     if (OSMesaGetCurrentContext()) {

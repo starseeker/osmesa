@@ -98,6 +98,7 @@ set(osmesa_srcs
   shader/prog_execute.c
   shader/prog_instruction.c
   shader/prog_kernel.c
+  shader/prog_kernel_cache.c
   shader/prog_kernel_jit.c
   shader/prog_parameter.c
   shader/prog_print.c

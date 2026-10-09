@@ -232,6 +232,7 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
     GLuint i;
 
     if (swrast->FragProgFastSource != &program->Base ||
+	swrast->FragProgFastSerial != program->Base.Serial ||
 	swrast->FragProgFastInstructions != program->Base.Instructions ||
 	swrast->FragProgFastInstructionCount !=
 	    program->Base.NumInstructions) {
@@ -242,6 +243,7 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
 	swrast->FragProgFastInstructions = program->Base.Instructions;
 	swrast->FragProgFastInstructionCount =
 	    program->Base.NumInstructions;
+        swrast->FragProgFastSerial = program->Base.Serial;
         swrast->FragProgUniformsDirty = GL_TRUE;
     }
     fast = swrast->FragProgFast;

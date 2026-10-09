@@ -38,6 +38,7 @@
 #include "shader/prog_instruction.h"
 #include "shader/prog_statevars.h"
 #include "shader/prog_execute.h"
+#include "shader/prog_kernel.h"
 #include "swrast/s_context.h"
 #include "swrast/s_texfilter.h"
 
@@ -68,6 +69,7 @@ struct vp_stage_data {
     const struct gl_program *fastProgramSource;
     const struct prog_instruction *fastProgramInstructions;
     GLuint fastProgramInstructionCount;
+    unsigned long long fastProgramSerial;
 };
 
 
@@ -215,6 +217,7 @@ _tnl_program_string(GLcontext *ctx, GLenum target, struct gl_program *program)
     GLuint i;
 
     (void) target;
+    _mesa_kernel_cache_invalidate(program);
     for (i = 0; i < tnl->pipeline.nr_stages; ++i) {
 	struct tnl_pipeline_stage *stage = &tnl->pipeline.stages[i];
 	struct vp_stage_data *store;
@@ -382,6 +385,7 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     map_textures(ctx, program);
     init_machine(ctx, machine);
     if (store->fastProgramSource != &program->Base ||
+	store->fastProgramSerial != program->Base.Serial ||
 	store->fastProgramInstructions != program->Base.Instructions ||
 	store->fastProgramInstructionCount != program->Base.NumInstructions) {
 	_mesa_destroy_fast_program(store->fastProgram);
@@ -392,6 +396,7 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
 	store->fastProgramSource = &program->Base;
 	store->fastProgramInstructions = program->Base.Instructions;
 	store->fastProgramInstructionCount = program->Base.NumInstructions;
+	store->fastProgramSerial = program->Base.Serial;
     } else {
 	/* The general interpreter normally installs these on entry; the
 	 * persistent fast VM needs current context pointers refreshed here. */

@@ -74,6 +74,10 @@ colors directly, retaining the normal depth, stencil and blend pipeline.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance and live value counts.
 The backend is opt-in while its execution and compilation costs are being
 evaluated. Unsupported programs keep the established interpreter paths.
+Immutable kernels are cached by program version and backend options and
+shared across contexts. Adapters retain old code until they release it;
+uniform snapshots and invocation scratch remain context-owned. Replacing
+a program invalidates its cache, including remembered compiler rejections.
 
 Configure with `-DOSMESA_ENABLE_SHADER_JIT=ON` to build the optional x64
 DynASM experiment. In addition to `OSMESA_SHADER_KERNEL=1`, set
@@ -149,6 +153,12 @@ with both the existing and native backends:
   RenderSceneFactories.ShadowSceneRendersVisibleGeometry
   CadSubpixelProxyContracts.AuthoredWireStylesSurviveViewsAndRasterPaths
 
+Subsequent built-in uniform-structure fixes restore the shadow scene.
+The latest native run has 473 passes, six skips and only the authored-wire
+failure, which also occurs with the kernel backend disabled. Cache tests
+add concurrent execution with private scratch, retained code across
+replacement/deletion, shared-context relinking and ARB source replacement.
+
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
 That small wire workload showed no material end-to-end speedup. The PoP
@@ -157,10 +167,9 @@ throughput claim.
 
 The next stages should address the costs the measurements leave exposed:
 
-* Cache immutable kernels by program version/backend rather than only the
-  most recently used program in each context. Keep uniform values and
-  invocation scratch separate. Refresh uniform preludes at validated draw
-  boundaries and specialize input/output packing for the live components.
+* Specialize input/output packing for the live components. Immutable
+  program caching and render-batch uniform preludes are now implemented;
+  one-pixel spans still pay general invocation setup for four lanes.
 * Add a masked 2x2 quad adapter and then tile coverage in C. Helper lanes
   must be evaluated before coverage/depth masks suppress writes so computed
   derivatives and texture gradients have the correct neighbors. Current

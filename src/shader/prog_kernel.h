@@ -68,4 +68,15 @@ _mesa_kernel_execute(const struct mesa_kernel *kernel,
 extern void _mesa_kernel_native_create(struct mesa_kernel *kernel);
 extern void _mesa_kernel_native_destroy(struct mesa_kernel *kernel);
 
+/* The program owns a cache reference; each invocation adapter retains an
+ * entry so replacement/deletion cannot free code still held by a context. */
+struct mesa_kernel_cache_entry;
+extern void _mesa_kernel_cache_init(struct gl_program *program);
+extern void _mesa_kernel_cache_invalidate(struct gl_program *program);
+extern void _mesa_kernel_cache_destroy(struct gl_program *program);
+extern struct mesa_kernel_cache_entry *
+_mesa_kernel_cache_acquire(const struct gl_program *program,
+                            const struct mesa_kernel **kernel);
+extern void _mesa_kernel_cache_release(struct mesa_kernel_cache_entry *entry);
+
 #endif

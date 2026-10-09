@@ -3,6 +3,7 @@
  * No GL context or host instruction set is required for these checks.
  */
 #include "glheader.h"
+#include "glapi/glthread.h"
 #include "shader/prog_kernel.h"
 #include "shader/prog_instruction.h"
 #include "shader/prog_parameter.h"
@@ -26,6 +27,100 @@ instruction(struct prog_instruction *i, gl_inst_opcode op,
         i->SrcReg[s].File = PROGRAM_INPUT;
         i->SrcReg[s].Swizzle = SWIZZLE_NOOP;
     }
+}
+
+static int
+cache_value(const struct mesa_kernel *k, const struct gl_program *p,
+            GLfloat expected)
+{
+    GLfloat (*values)[4] = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+    GLuint i, lane;
+    int ok = 1;
+    if (!values) return 0;
+    _mesa_kernel_prepare(k, p, NULL, values);
+    for (i = 0; i < k->count; ++i)
+        if (k->nodes[i].op == MESA_K_INPUT)
+            for (lane = 0; lane < 4; ++lane)
+                values[i][lane] = k->nodes[i].index ? 2.0f : 1.0f;
+    _mesa_kernel_execute(k, values);
+    for (lane = 0; lane < 4; ++lane)
+        ok &= values[k->output[0][0]][lane] == expected;
+    free(values);
+    return ok;
+}
+
+struct cache_worker {
+    const struct gl_program *program;
+    const struct mesa_kernel *kernel;
+    int failed;
+};
+
+static void
+cache_worker_run(struct cache_worker *worker)
+{
+    GLuint i;
+    for (i = 0; i < 100; ++i) {
+        const struct mesa_kernel *k;
+        struct mesa_kernel_cache_entry *entry =
+            _mesa_kernel_cache_acquire(worker->program, &k);
+        if (!entry || k != worker->kernel ||
+            !cache_value(k, worker->program, 3.0f)) worker->failed = 1;
+        _mesa_kernel_cache_release(entry);
+    }
+}
+
+#if defined(PTHREADS)
+static void *
+cache_worker_main(void *data)
+{
+    cache_worker_run((struct cache_worker *) data);
+    return NULL;
+}
+#elif defined(WIN32_THREADS)
+static DWORD WINAPI
+cache_worker_main(void *data)
+{
+    cache_worker_run((struct cache_worker *) data);
+    return 0;
+}
+#endif
+
+static int
+cache_threads(const struct gl_program *p, const struct mesa_kernel *k)
+{
+    struct cache_worker workers[4];
+    GLuint i, started = 0;
+    int ok = 1;
+#if defined(PTHREADS)
+    pthread_t threads[4];
+#elif defined(WIN32_THREADS)
+    HANDLE threads[4];
+#endif
+    for (i = 0; i < 4; ++i) {
+        workers[i].program = p;
+        workers[i].kernel = k;
+        workers[i].failed = 0;
+#if defined(PTHREADS)
+        if (pthread_create(threads + i, NULL, cache_worker_main, workers + i))
+            break;
+#elif defined(WIN32_THREADS)
+        threads[i] = CreateThread(NULL, 0, cache_worker_main, workers + i, 0, NULL);
+        if (!threads[i]) break;
+#else
+        cache_worker_run(workers + i);
+#endif
+        ++started;
+    }
+    for (i = 0; i < started; ++i) {
+#if defined(PTHREADS)
+        if (pthread_join(threads[i], NULL)) ok = 0;
+#elif defined(WIN32_THREADS)
+        if (WaitForSingleObject(threads[i], INFINITE) != WAIT_OBJECT_0) ok = 0;
+        CloseHandle(threads[i]);
+#endif
+        if (workers[i].failed) ok = 0;
+    }
+    return ok && started == 4;
 }
 
 int main(void)
@@ -308,6 +403,51 @@ int main(void)
         sub[9].BranchTarget = 3;
         CHECK(!_mesa_kernel_create(&p));
     }
-    puts("Kernel compiler, portable and SIMD execution passed");
+    /* Cached code is shared, but an adapter holding the old version must
+     * remain valid when its program is replaced or deleted. */
+    {
+        struct mesa_kernel_cache_entry *a, *b, *c;
+        const struct mesa_kernel *old, *same, *replacement;
+        unsigned long long serial;
+        p.Instructions = inst;
+        p.NumInstructions = 2;
+        instruction(inst, OPCODE_ADD, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+        inst[0].SrcReg[1].Index = 1;
+        instruction(inst + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        _mesa_kernel_cache_init(&p);
+        serial = p.Serial;
+        a = _mesa_kernel_cache_acquire(&p, &old);
+        b = _mesa_kernel_cache_acquire(&p, &same);
+        CHECK(a && b == a && old && same == old);
+        CHECK(cache_value(old, &p, 3.0f));
+        CHECK(cache_threads(&p, old));
+        _mesa_kernel_cache_release(b);
+        inst[0].Opcode = OPCODE_SUB;
+        _mesa_kernel_cache_invalidate(&p);
+        CHECK(p.Serial != serial);
+        c = _mesa_kernel_cache_acquire(&p, &replacement);
+        CHECK(c && c != a && replacement && replacement != old);
+        _mesa_kernel_cache_destroy(&p);
+        CHECK(cache_value(old, &p, 3.0f));
+        CHECK(cache_value(replacement, &p, -1.0f));
+        _mesa_kernel_cache_release(a);
+        _mesa_kernel_cache_release(c);
+
+        /* Rejected programs are cached too, and allocation failure of the
+         * owner can still use a standalone entry with the same lifetime. */
+        _mesa_kernel_cache_init(&p);
+        inst[0].Opcode = OPCODE_TEX;
+        a = _mesa_kernel_cache_acquire(&p, &old);
+        b = _mesa_kernel_cache_acquire(&p, &same);
+        CHECK(a && a == b && !old && !same);
+        _mesa_kernel_cache_destroy(&p);
+        _mesa_kernel_cache_release(a);
+        _mesa_kernel_cache_release(b);
+        inst[0].Opcode = OPCODE_ADD;
+        a = _mesa_kernel_cache_acquire(&p, &old);
+        CHECK(a && old && cache_value(old, &p, 3.0f));
+        _mesa_kernel_cache_release(a);
+    }
+    puts("Kernel compiler, cache lifetimes, portable and SIMD execution passed");
     return 0;
 }

@@ -1804,6 +1804,7 @@ enum register_file {
 /** Vertex and fragment instructions */
 struct prog_instruction;
 struct gl_program_parameter_list;
+struct mesa_kernel_program_cache;
 
 
 /**
@@ -1818,6 +1819,10 @@ struct gl_program {
     GLboolean Resident;
 
     struct prog_instruction *Instructions;
+    /* A new serial also distinguishes deleted/reallocated program objects.
+     * Compiled kernels contain no context pointers or mutable uniforms. */
+    unsigned long long Serial;
+    struct mesa_kernel_program_cache *KernelCache;
 
     GLbitfield InputsRead;     /**< Bitmask of which input regs are read */
     GLbitfield OutputsWritten; /**< Bitmask of which output regs are written to */

@@ -35,6 +35,7 @@
 #include "program.h"
 #include "prog_parameter.h"
 #include "prog_instruction.h"
+#include "prog_kernel.h"
 
 
 /**
@@ -192,6 +193,7 @@ static struct gl_program *
 	prog->Resident = GL_TRUE;
 	prog->RefCount = 1;
 	prog->Format = GL_PROGRAM_FORMAT_ASCII_ARB;
+	_mesa_kernel_cache_init(prog);
     }
 
     return prog;
@@ -271,6 +273,8 @@ _mesa_delete_program(GLcontext *ctx, struct gl_program *prog)
 
     if (prog == &_mesa_DummyProgram)
 	return;
+
+    _mesa_kernel_cache_destroy(prog);
 
     if (prog->String)
 	free(prog->String);
