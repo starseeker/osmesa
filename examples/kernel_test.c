@@ -283,7 +283,7 @@ texture_packets(void)
         struct sample_check check = {0};
         GLfloat (*values)[4];
         GLuint i, lane, c;
-        CHECK(k && k->texture_count == 2 && !k->native);
+        CHECK(k && k->texture_count == 2 && !k->native && !k->texture_color);
         if (!variant) {
             k->simd = GL_FALSE;
             for (i = 0; i < k->stage_count; ++i) k->stages[i].native = NULL;
@@ -324,7 +324,7 @@ texture_packets(void)
         struct sample_check check = {0};
         GLfloat (*values)[4];
         GLuint i, lane;
-        CHECK(k && k->texture_count == 1);
+        CHECK(k && k->texture_count == 1 && !k->texture_color);
         values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
         CHECK(values);
         _mesa_kernel_prepare(k, &p, NULL, values);
@@ -436,6 +436,61 @@ texture_range_pressure(void)
     return 0;
 }
 
+/* A sample may bypass the scheduler only when its complete, unmodified
+ * result is the sole output. Uniform coordinate arithmetic is prepared
+ * at draw time; varying arithmetic and derivative inputs still execute. */
+static int
+texture_color_proof(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[5];
+    GLuint test;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.Instructions = inst;
+    for (test = 0; test < 10; ++test) {
+        struct mesa_kernel *k;
+        p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+        p.NumInstructions = 4;
+        instruction(inst, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+        inst[0].SrcReg[0].Index = inst[0].SrcReg[1].Index = FRAG_ATTRIB_VAR0;
+        instruction(inst + 1, OPCODE_TEX, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+        inst[1].SrcReg[0].File = PROGRAM_TEMPORARY;
+        instruction(inst + 2, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+        inst[2].SrcReg[0].File = PROGRAM_TEMPORARY;
+        inst[2].SrcReg[0].Index = 1;
+        instruction(inst + 3, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        switch (test) {
+        case 1: inst[0].SrcReg[0].Swizzle = SWIZZLE_XXXX; break;
+        case 2: inst[0].SrcReg[0].NegateBase = NEGATE_XYZW; break;
+        case 3: inst[0].Opcode = OPCODE_ADD; break;
+        case 4:
+            inst[0].Opcode = OPCODE_ADD;
+            inst[0].SrcReg[0].File = inst[0].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+            inst[0].SrcReg[0].Index = 0;
+            inst[0].SrcReg[1].Index = 1;
+            break;
+        case 5: inst[2].SrcReg[0].Swizzle = MAKE_SWIZZLE4(SWIZZLE_Y, SWIZZLE_X, SWIZZLE_Z, SWIZZLE_W); break;
+        case 6: inst[2].SrcReg[0].NegateBase = NEGATE_XYZW; break;
+        case 7: inst[0].Opcode = OPCODE_DDX; break;
+        case 8: inst[2].DstReg.WriteMask = WRITEMASK_XYZ; break;
+        case 9:
+            instruction(inst + 3, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_DEPR, WRITEMASK_Z);
+            instruction(inst + 4, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+            p.NumInstructions = 5;
+            p.OutputsWritten |= 1u << FRAG_RESULT_DEPR;
+            break;
+        }
+        k = _mesa_kernel_create(&p);
+        if (!k || k->texture_color != (test == 0 || test == 1 || test == 4))
+            fprintf(stderr, "Texture-result proof case %u: accepted=%u, shortcut=%u\n",
+                    test, k != NULL, k ? k->texture_color : 0);
+        CHECK(k && k->texture_color == (test == 0 || test == 1 || test == 4));
+        _mesa_kernel_destroy(k);
+    }
+    return 0;
+}
+
 struct texture_bits_check {
     GLuint coordinates[4][4], colors[4][4];
     GLuint mask, calls;
@@ -497,6 +552,7 @@ texture_layouts(void)
                 instruction(inst + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
                 k = _mesa_kernel_create(&p);
                 CHECK(k && k->texture_count == 1 && k->stage_count == 1);
+                CHECK(k->texture_color == (live == WRITEMASK_XYZW));
                 if (!variant) k->simd = GL_FALSE;
                 memcpy(patterns, bits, sizeof(patterns));
                 /* Scalar float assignments may quiet signaling NaNs on
@@ -883,6 +939,7 @@ int main(void)
     }
     CHECK(texture_packets() == 0);
     CHECK(texture_range_pressure() == 0);
+    CHECK(texture_color_proof() == 0);
     CHECK(texture_layouts() == 0);
     puts("Kernel compiler, cache lifetimes, portable and SIMD execution passed");
     return 0;

@@ -515,6 +515,7 @@ struct gl_program_fast {
     struct mesa_kernel_cache_entry *kernelCache;
     GLfloat (*kernelValues)[4];
     GLboolean kernelFragmentBatch;
+    GLboolean kernelTextureSpan;
     GLcontext *ctx;
 };
 
@@ -861,6 +862,9 @@ compile_kernel:
                 disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
                 fast->kernelFragmentBatch =
                     !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_TEXTURE_SPAN");
+                fast->kernelTextureSpan =
+                    !(disable && disable[0] && disable[0] != '0');
             }
         }
     }
@@ -1135,6 +1139,146 @@ fast_span_four(GLfloat *current, GLfloat step, GLuint lanes, GLfloat value[4])
 
 static INLINE void
 fast_kernel_execute_fragment(const struct gl_program_fast *program, GLuint mask);
+
+/* A proven texture-result kernel can feed the sampler directly, without
+ * round trips through component scratch and the four-lane scheduler. Keep
+ * temporary storage bounded independently of the framebuffer width. */
+GLboolean
+_mesa_execute_texture_fragment_span(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4])
+{
+    const struct mesa_kernel *k = program ? program->kernel : NULL;
+    const struct gl_program_machine *machine;
+    const struct mesa_kernel_texture *texture;
+    const struct prog_instruction *inst;
+    const GLfloat *dx = NULL, *dy = NULL;
+    GLfloat current[4], step[4], q, dq, inverse = 0.0f;
+    GLboolean varying[4], fixedQ;
+    GLuint base, c, lane;
+    if (!k || !k->texture_color || !program->kernelFragmentBatch ||
+        !program->kernelTextureSpan || (k->inputs & ~span->available) ||
+        !program->machine->FetchTextureSpan)
+        return GL_FALSE;
+    machine = program->machine;
+    texture = k->textures;
+    /* Validate every input before any color write. Built-in colors, fog
+     * and window coordinates have separate interpolation contracts. */
+    for (c = 0; c < 4; ++c) {
+        const GLuint value = texture->source[c];
+        const struct mesa_kernel_node *n = k->nodes + value;
+        varying[c] = !n->uniform;
+        if (n->uniform) current[c] = program->kernelValues[value][0];
+        else if (n->index == FRAG_ATTRIB_FOGC && n->component == 1) {
+            current[c] = span->facing;
+            varying[c] = GL_FALSE;
+        } else {
+            if (n->op != MESA_K_INPUT || n->index < FRAG_ATTRIB_TEX0 ||
+                n->index >= FRAG_ATTRIB_MAX) return GL_FALSE;
+            current[c] = span->start[n->index][n->component];
+            step[c] = span->stepX[n->index][n->component];
+        }
+    }
+    q = span->start[FRAG_ATTRIB_WPOS][3];
+    dq = span->stepX[FRAG_ATTRIB_WPOS][3];
+    fixedQ = q != 0.0f && fast_span_fixed(q, dq);
+    if (fixedQ) {
+        inverse = 1.0f / q;
+        fixedQ = !IS_INF_OR_NAN(inverse);
+    }
+    /* Sampler uniforms can change the instruction's unit after compilation.
+     * Retain the existing direct-input analytic-LOD contract as well. */
+    inst = machine->CurProgram->Instructions + texture->instruction;
+    if (machine->NumDeriv > 0 && inst->SrcReg[0].File == PROGRAM_INPUT &&
+        inst->SrcReg[0].Index == FRAG_ATTRIB_TEX0 + (GLint) inst->TexSrcUnit) {
+        dx = machine->DerivX[inst->SrcReg[0].Index];
+        dy = machine->DerivY[inst->SrcReg[0].Index];
+    }
+    for (base = 0; base < count; base += MAX_PROGRAM_TEXTURE_BATCH) {
+        const GLuint size = MIN2(MAX_PROGRAM_TEXTURE_BATCH, count - base);
+        GLfloat coords[MAX_PROGRAM_TEXTURE_BATCH][4];
+        GLfloat sampled[MAX_PROGRAM_TEXTURE_BATCH][4], bias[MAX_PROGRAM_TEXTURE_BATCH] = {0};
+        GLuint columns[MAX_PROGRAM_TEXTURE_BATCH], at, active = 0;
+        for (at = 0; at < size; at += 4) {
+            const GLuint lanes = MIN2(4, size - at);
+            GLfloat w[4], reciprocal[4], components[4][4];
+            GLuint covered = 0;
+#if MESA_FAST_PROGRAM_SIMD
+            __m128 value[4], inverseQ;
+#endif
+            for (lane = 0; lane < lanes; ++lane)
+                covered += mask[base + at + lane] != 0;
+            if (!covered) {
+                /* Advance rejected pixels with the same repeated additions,
+                 * but never divide their coordinates or invoke a sampler. */
+                if (!fixedQ) for (lane = 0; lane < lanes; ++lane) q += dq;
+                for (c = 0; c < 4; ++c)
+                    if (varying[c])
+                        for (lane = 0; lane < lanes; ++lane) current[c] += step[c];
+                continue;
+            }
+            active += covered;
+            if (!fixedQ) fast_span_four(&q, dq, lanes, w);
+#if MESA_FAST_PROGRAM_SIMD
+            if (k->simd) {
+                inverseQ = fixedQ ? _mm_set1_ps(inverse) :
+                    _mm_div_ps(_mm_set1_ps(1.0f), _mm_loadu_ps(w));
+                for (c = 0; c < 4; ++c) {
+                    if (varying[c]) {
+                        fast_span_four(current + c, step[c], lanes, components[c]);
+                        value[c] = _mm_mul_ps(_mm_loadu_ps(components[c]), inverseQ);
+                    } else value[c] = _mm_set1_ps(current[c]);
+                }
+                _MM_TRANSPOSE4_PS(value[0], value[1], value[2], value[3]);
+                /* The last packet may be padded, within this fixed-size
+                 * block. Only its real covered pixels reach the sampler. */
+                for (lane = 0; lane < 4; ++lane)
+                    _mm_storeu_ps(coords[at + lane], value[lane]);
+            } else
+#endif
+            {
+                for (lane = 0; lane < lanes; ++lane)
+                    reciprocal[lane] = fixedQ ? inverse : 1.0f / w[lane];
+                for (c = 0; c < 4; ++c) {
+                    if (varying[c]) fast_span_four(current + c, step[c], lanes, components[c]);
+                    for (lane = 0; lane < lanes; ++lane)
+                        coords[at + lane][c] = varying[c] ?
+                            components[c][lane] * reciprocal[lane] : current[c];
+                }
+            }
+        }
+        if (!active) continue;
+        if (active != size) {
+            GLuint packed = 0;
+            for (at = 0; at < size; ++at)
+                if (mask[base + at]) {
+                    if (packed != at) COPY_4V(coords[packed], coords[at]);
+                    columns[packed++] = at;
+                }
+        }
+        if (inst->Opcode == OPCODE_TXP) {
+            for (at = 0; at < active; ++at)
+                if (coords[at][3] != 0.0f) {
+                    coords[at][0] /= coords[at][3];
+                    coords[at][1] /= coords[at][3];
+                    coords[at][2] /= coords[at][3];
+                }
+        } else if (inst->Opcode == OPCODE_TXB) {
+            const struct gl_texture_unit *unit = program->ctx->Texture.Unit + inst->TexSrcUnit;
+            for (at = 0; at < active; ++at) {
+                bias[at] = unit->LodBias + coords[at][3];
+                if (unit->_Current) bias[at] += unit->_Current->LodBias;
+            }
+        }
+        machine->FetchTextureSpan(program->ctx, inst->TexSrcUnit, active,
+            (const GLfloat (*)[4]) coords, bias, dx, dy,
+            active == size ? colors + base : sampled);
+        if (active != size)
+            for (at = 0; at < active; ++at)
+                COPY_4V(colors[base + columns[at]], sampled[at]);
+    }
+    return GL_TRUE;
+}
 
 GLboolean
 _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,

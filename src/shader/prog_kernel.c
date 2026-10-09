@@ -729,6 +729,23 @@ _mesa_kernel_create(const struct gl_program *program)
             }
             k->uniform_color = uniform;
             if (copy) k->color_input = input;
+            if (k->texture_count == 1 && k->stage_count == 1 &&
+                k->output_count == 1 && !k->quad && !k->derivatives) {
+                const struct mesa_kernel_texture *t = k->textures;
+                const struct mesa_kernel_node *predicate = k->nodes + t->source[4];
+                GLboolean sample = predicate->op == MESA_K_CONST &&
+                    predicate->literal == 1.0f;
+                /* Prove the shortcut from component dependencies, not
+                 * shader text. Uniform coordinate expressions have already
+                 * run in the draw prelude; varying ones must be input leaves. */
+                for (c = 0; c < 4; ++c) {
+                    const struct mesa_kernel_node *coord = k->nodes + t->source[c];
+                    sample &= t->result[c] != MESA_KERNEL_NONE &&
+                        k->output[FRAG_RESULT_COLR][c] == t->result[c] &&
+                        (coord->uniform || coord->op == MESA_K_INPUT);
+                }
+                k->texture_color = sample;
+            }
         }
         _mesa_kernel_native_create(k);
     }

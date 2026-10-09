@@ -95,6 +95,12 @@ splitting arbitrary LODs into monotonic runs to preserve filter selection.
 SSE2 transposes coordinates and results between component-oriented shader
 scratch and pixel-oriented sampler arrays. The portable C path remains
 available through OSMESA_DISABLE_KERNEL_SIMD=1.
+Complete color shaders which directly return one unconditional texture
+sample can interpolate into batches of up to 32 samples, bypassing kernel
+scratch and storing sampled float colors directly. Coordinate inputs and
+uniform expressions are supported; varying coordinate arithmetic retains
+the packet schedule. OSMESA_DISABLE_TEXTURE_SPAN=1 restores that schedule
+for comparison. OSMESA_DISABLE_TEXTURE_BATCH=1 disables both batch sizes.
 When minification and magnification use the same filter, the chosen sampler
 ignores LOD. Shader callbacks omit derivative-based LOD, clamping and run
 partitioning in that case. OSMESA_FORCE_TEXTURE_LOD=1 restores that work
@@ -1029,6 +1035,80 @@ images match across backends and the preceding stage. All 1,007 exported
 symbols are unchanged. The final fixture-only portability adjustment was
 rechecked in the kernel tests and sanitizer builds.
 
+Sample pure texture-result shaders in bounded spans, 2026-10-09
+
+The compiler now recognizes a complete color output supplied by one
+unconditional texture sample. The proof checks component dependencies,
+including dead-code removal and coordinate aliases; shader text is not
+matched. Prepared uniform expressions and direct inputs can supply sample
+coordinates. Branches, modified sample results, varying arithmetic,
+derivatives and additional outputs retain the existing executor.
+
+Eligible triangle spans interpolate straight into bounded 32-sample arrays
+and send complete covered batches directly to the float color span. This
+removes coordinate/result round trips through shader scratch, reduces
+callback frequency and amortizes sampler setup. Repeated additions and
+perspective calculation retain their order. Rejected pixels still advance
+interpolation, but never sample; partial batches compact active coordinates
+and scatter colors only to covered positions. Projection, bias, current
+sampler bindings, LOD run splitting and HDR sampling retain the existing
+rules. No framebuffer operation or color conversion is bypassed.
+
+The ordinary packet and larger span callbacks instantiate the same C
+sampling code with separate scratch bounds. Earlier shared-function
+versions increased instruction costs in shaders that could not use the
+shortcut. Keeping the four-sample callback's local arrays and separating
+the span adapter avoids most of that code-generation spillover. Storage is
+bounded independently of framebuffer width; no library or runtime compiler
+is added. OSMESA_DISABLE_TEXTURE_SPAN=1 selects the previous schedule,
+while OSMESA_DISABLE_TEXTURE_BATCH=1 restores scalar sampling throughout.
+
+Compiler fixtures check positive and negative eligibility cases, including
+partial outputs, result swizzles, coordinate arithmetic and extra depth
+writes. Public texture comparisons now cover 34 GLSL cases and seven draws,
+adding coordinate aliases, changing uniform expressions, varying bias and
+zero/negative projection divisors. Three --span CTests compare byte and
+float readbacks bitwise against the preceding packet path, together with
+depth, stencil and occlusion-query results. Existing comparisons against
+the VM, direct interpolation, filter paths and scalar sampling remain.
+
+Six balanced repetitions pinned to CPU 2 compare the saved 8ebf66f library
+with the final build's shortcut disabled and enabled, covering all six
+backend orders. Native requests render 1024x768 for 36 timed frames after
+three warm-ups on grid 1 and 18 frames after two warm-ups on grid 32.
+Median costs are ns/pixel; all per-mode framebuffer hashes match:
+
+Workload / grid                          Parent   Disabled    Enabled
+------------------------------------- -------- ---------- ----------
+GLSL linear lookup / 1                   38.40      38.53      29.79
+GLSL two lookups plus arithmetic / 1     75.84      75.15      73.97
+Classic texture control / 1              20.80      21.57      21.80
+GLSL linear lookup / 32                  54.68      53.06      46.12
+GLSL two lookups plus arithmetic / 32    93.38      94.88      94.57
+Classic texture control / 32             26.20      26.03      26.41
+
+The eligible single-lookup workload takes 22%/16% less time than the parent
+and 23%/13% less than the disabled shortcut on grids 1/32. Its process
+instructions fall by 31%/20% against the parent. Arithmetic texture shaders
+retain the packet path: their instruction counts rise by less than 0.3%,
+with mixed elapsed changes. The unchanged classic control varies by up to
+5%; it has a different framebuffer from GLSL and is a throughput reference,
+not an equivalent-output test. Absolute timings also varied substantially
+between sessions. These results support this specialized path locally,
+not general GLSL parity with classic or a gain on every CPU.
+
+A separate 96-frame profile of the enabled large-triangle lookup spends
+about 57% of sampled cycles in the sampler, 25% in direct interpolation,
+7% in the sampling callback and 7% in color conversion. Further work can
+target those loops as well as extending batching to more shader programs.
+
+All 58 JIT and 44 non-JIT CTests pass, as do 22 focused ASan/UBSan fixtures.
+Standalone kernel fixtures pass with Clang and with GCC's intrinsic path
+compiled out; Clang also compiles the changed invocation and sampler files
+as C99. Obol passes 474 tests with six existing skips per backend. Four
+CAD/SG images match across backends and the preceding stage, and all 1,007
+exported library symbols remain unchanged.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
@@ -1039,11 +1119,9 @@ The next stages should address the costs the measurements leave exposed:
   arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
-* Reduce texture callback frequency and intermediate storage. Recognize
-  pure texture-result kernels from the component IR and sample bounded
-  spans directly, preserving interpolation, masks and float outputs.
-  Extend larger batches to arithmetic/texture stages after validating the
-  simpler case. Optimize sampler loops and implicit LOD for computed inputs.
+* Extend bounded sampler batches beyond the implemented pure texture-result
+  path to arithmetic/texture stages. Optimize sampler loops across pixels
+  and implicit LOD for computed inputs.
   Structured loops still need a bounded packet control-flow model. Keep
   unsupported programs on the existing VM and validate each extension.
 * Add wider ISA variants and tile workers after the packet/raster contract

@@ -35,8 +35,9 @@ typedef void (*FetchTexelDerivFunc)(GLcontext *ctx, const GLfloat texcoord[4],
 				    GLfloat lodBias,
 				    GLuint unit, GLfloat color[4]);
 
-/* Two to four active samples, compacted by the invocation adapter. Null
+/* Active samples, compacted by the invocation adapter. Null
  * derivatives select the ordinary LOD/bias contract for each coordinate. */
+#define MAX_PROGRAM_TEXTURE_BATCH 32
 typedef void (*FetchTexelsFunc)(GLcontext *ctx, GLuint unit, GLuint count,
     const GLfloat texcoords[][4], const GLfloat lodBias[],
     const GLfloat *texdx, const GLfloat *texdy, GLfloat colors[][4]);
@@ -75,6 +76,8 @@ struct gl_program_machine {
     FetchTexelLodFunc FetchTexelLod;
     FetchTexelDerivFunc FetchTexelDeriv;
     FetchTexelsFunc FetchTexels;
+    /* Larger batches use separate scratch from the usual 2-4 samples. */
+    FetchTexelsFunc FetchTextureSpan;
 };
 
 extern GLboolean
@@ -141,6 +144,13 @@ struct gl_fragment_span_inputs {
  * derivative planes for this span. Rejection leaves colors untouched. */
 extern GLboolean
 _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4]);
+
+/* Directly sample bounded spans for proven texture-result kernels, with
+ * the same interpolation and rejection contract as the general adapter. */
+extern GLboolean
+_mesa_execute_texture_fragment_span(const struct gl_program_fast *program,
     const struct gl_fragment_span_inputs *span, const GLubyte *mask,
     GLuint count, GLfloat (*colors)[4]);
 

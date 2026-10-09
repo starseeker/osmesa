@@ -69,6 +69,8 @@ struct mesa_kernel {
     /* Complete color-only programs can bypass per-packet invocation setup. */
     GLint color_input;
     GLboolean uniform_color;
+    /* One unconditional sample supplies all color channels unchanged. */
+    GLboolean texture_color;
     void (*native)(GLfloat (*)[4]);
     void *native_code;
     size_t native_size;

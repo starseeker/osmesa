@@ -125,63 +125,15 @@ fetch_texel_deriv(GLcontext *ctx, const GLfloat texcoord[4],
 }
 
 
-/* The span samplers accept arrays, but assume ordered LODs when dividing
- * minification from magnification. When LOD matters, submit only monotonic
- * runs: packets can contain arbitrary branches, coordinates and biases.
- * Unordered (NaN) LODs remain single samples, preserving scalar behavior. */
-static void
-fetch_texels(GLcontext *ctx, GLuint unit, GLuint count,
-             const GLfloat texcoords[][4], const GLfloat lodBias[],
-             const GLfloat *texdx, const GLfloat *texdy, GLfloat colors[][4])
-{
-    SWcontext *swrast = SWRAST_CONTEXT(ctx);
-    const struct gl_texture_object *texObj = ctx->Texture.Unit[unit]._Current;
-    const GLboolean floating = texObj && texObj->Image[0][texObj->BaseLevel] &&
-        texObj->Image[0][texObj->BaseLevel]->TexFormat->DataType == GL_FLOAT &&
-        swrast->TextureSampleF[unit];
-    const GLboolean needLambda = texture_needs_lod(swrast, texObj);
-    GLfloat lambda[4];
-    GLchan rgba[4][4];
-    GLuint i, c, first, end;
-    ASSERT(count > 1 && count <= 4);
-    if (needLambda) {
-        if (texdx && texObj) {
-            const struct gl_texture_image *image = texObj->Image[0][texObj->BaseLevel];
-            for (i = 0; i < count; ++i) {
-                const GLfloat *coord = texcoords[i];
-                /* Match fetch_texel_deriv, including its existing plane contract. */
-                lambda[i] = _swrast_compute_lambda(texdx[0], texdy[0], texdx[1], texdy[1],
-                    texdx[3], texdy[2], (GLfloat) image->WidthScale, (GLfloat) image->HeightScale,
-                    coord[0], coord[1], coord[3], 1.0f / coord[3]) + lodBias[i];
-            }
-        } else {
-            for (i = 0; i < count; ++i) lambda[i] = texdx ? 0.0f : lodBias[i];
-        }
-        if (texObj)
-            for (i = 0; i < count; ++i)
-                lambda[i] = CLAMP(lambda[i], texObj->MinLod, texObj->MaxLod);
-    }
-    for (first = 0; first < count; first = end) {
-        /* Without LOD, one call handles even nonmonotonic per-lane bias.
-         * Samplers which choose a filter or mip level retain ordered runs. */
-        const GLfloat *lod = needLambda ? lambda + first : NULL;
-        end = needLambda ? first + 1 : count;
-        if (end < count && lambda[end] >= lambda[first]) {
-            do { ++end; } while (end < count && lambda[end] >= lambda[end - 1]);
-        } else if (end < count && lambda[end] <= lambda[first]) {
-            do { ++end; } while (end < count && lambda[end] <= lambda[end - 1]);
-        }
-        if (floating)
-            swrast->TextureSampleF[unit](ctx, texObj, end - first,
-                texcoords + first, lod, colors + first);
-        else
-            swrast->TextureSample[unit](ctx, texObj, end - first,
-                texcoords + first, lod, rgba + first);
-    }
-    if (!floating)
-        for (i = 0; i < count; ++i)
-            for (c = 0; c < 4; ++c) colors[i][c] = CHAN_TO_FLOAT(rgba[i][c]);
-}
+#define TEXTURE_BATCH_FUNCTION fetch_texels
+#define TEXTURE_BATCH_CAPACITY 4
+#define TEXTURE_BATCH_MINIMUM 2
+#include "s_fragprog_texels.h"
+
+#define TEXTURE_BATCH_FUNCTION fetch_texture_span
+#define TEXTURE_BATCH_CAPACITY MAX_PROGRAM_TEXTURE_BATCH
+#define TEXTURE_BATCH_MINIMUM 1
+#include "s_fragprog_texels.h"
 
 
 /**
@@ -231,6 +183,8 @@ init_machine(GLcontext *ctx, struct gl_program_machine *machine,
     machine->FetchTexelDeriv = fetch_texel_deriv;
     machine->FetchTexels = SWRAST_CONTEXT(ctx)->FragProgTextureBatchDisabled ?
         NULL : fetch_texels;
+    machine->FetchTextureSpan = SWRAST_CONTEXT(ctx)->FragProgTextureBatchDisabled ?
+        NULL : fetch_texture_span;
 }
 
 
@@ -588,7 +542,9 @@ _swrast_shade_kernel_span(GLcontext *ctx, SWspan *span)
          * Initialize once per span instead of once per gathered packet. */
         init_machine(ctx, &swrast->FragProgMachine,
                      ctx->FragmentProgram._Current, span, 0);
-        if (!_mesa_execute_interpolated_fragment_span(program, &planes,
+        if (!_mesa_execute_texture_fragment_span(program, &planes,
+                span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]) &&
+            !_mesa_execute_interpolated_fragment_span(program, &planes,
                 span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]))
             return GL_FALSE;
         span->array->ChanType = GL_FLOAT;
