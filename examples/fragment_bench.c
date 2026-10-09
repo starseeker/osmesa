@@ -85,6 +85,19 @@ static const char *face_fragment_shader =
     "    gl_FragColor = vec4(col, v_color.a);\n"
     "}\n";
 
+static const char *texture_fragment_shader =
+    "#version 110\nuniform sampler2D u_tex; varying vec3 v_worldPos;\n"
+    "void main() { gl_FragColor = texture2D(u_tex, v_worldPos.xy); }\n";
+
+static const char *texture_math_fragment_shader =
+    "#version 110\nuniform sampler2D u_tex; varying vec3 v_worldPos;\n"
+    "void main() { vec2 uv = v_worldPos.xy;"
+    "vec4 a = texture2D(u_tex, uv);"
+    "vec4 b = texture2D(u_tex, uv.yx*0.7+0.13);"
+    "vec3 n = normalize(a.rgb+0.1);"
+    "float light = 0.2+0.8*max(dot(n,vec3(0.2,0.3,0.4)),0.0);"
+    "gl_FragColor = vec4(b.rgb*light,1.0); }\n";
+
 static double
 now_seconds(void)
 {
@@ -189,6 +202,8 @@ prepare_program(GLuint program)
     if (location >= 0) glUniform4fv(location, 1, color);
     location = glGetUniformLocation(program, "u_lightVec");
     if (location >= 0) glUniform3fv(location, 1, light);
+    location = glGetUniformLocation(program, "u_tex");
+    if (location >= 0) glUniform1i(location, 0);
     location = glGetUniformLocation(program, "u_lightColor");
     if (location >= 0) glUniform3fv(location, 1, light_color);
     location = glGetUniformLocation(program, "u_viewTowardEye");
@@ -233,6 +248,12 @@ run_mode(const char *name, GLuint program, GLint width, GLint height,
     const double pixels = (double) width * (double) height * frames;
     if (strcmp(name, "fixed") == 0)
 	prepare_fixed();
+    else if (strcmp(name, "texture-fixed") == 0) {
+        glUseProgram(0);
+        glDisable(GL_LIGHTING);
+        glEnable(GL_TEXTURE_2D);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+    }
     else if (strcmp(name, "unlit") == 0) {
 	glUseProgram(0);
 	glDisable(GL_LIGHTING);
@@ -279,6 +300,7 @@ main(int argc, char **argv)
     GLubyte *framebuffer = NULL;
     OSMesaContext context = NULL;
     GLuint buffer = 0, pass_program = 0, normal_program = 0, face_program = 0;
+    GLuint texture = 0, texture_program = 0;
     GLint i;
     int ok = 1;
     for (i = 1; i < argc; ++i) {
@@ -302,7 +324,7 @@ main(int argc, char **argv)
 	} else if (strcmp(argv[i], "--varying-normals") == 0) {
 	    varyingNormals = 1;
 	} else if (strcmp(argv[i], "--help") == 0) {
-	    printf("usage: %s [--mode all|fixed|unlit|pass|normal|face] "
+	    printf("usage: %s [--mode all|fixed|unlit|pass|normal|face|texture|texture-math|texture-fixed] "
 		   "[--width N] [--height N] [--frames N] [--warmup N] "
 		   "[--grid N] [--varying-normals]\n",
 		   argv[0]);
@@ -315,9 +337,10 @@ main(int argc, char **argv)
     if (strcmp(mode, "all") != 0 && strcmp(mode, "fixed") != 0 &&
 	strcmp(mode, "unlit") != 0 &&
 	strcmp(mode, "pass") != 0 && strcmp(mode, "normal") != 0 &&
-	strcmp(mode, "face") != 0) {
+	strcmp(mode, "face") != 0 && strcmp(mode, "texture") != 0 &&
+        strcmp(mode, "texture-math") != 0 && strcmp(mode, "texture-fixed") != 0) {
 	fprintf(stderr,
-		"mode must be all, fixed, unlit, pass, normal, or face\n");
+		"mode must be all, fixed, unlit, pass, normal, face, texture, texture-math, or texture-fixed\n");
 	return 1;
     }
     if ((size_t) width > SIZE_MAX / 4 / (size_t) height) {
@@ -398,6 +421,33 @@ main(int argc, char **argv)
 			  (const GLvoid *) 0);
     glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(GLfloat),
 			  (const GLvoid *) (uintptr_t) (3 * sizeof(GLfloat)));
+    if (!strncmp(mode, "texture", 7)) {
+        GLubyte image[64*64*4];
+        for (i = 0; i < 64*64; ++i) {
+            image[4*i] = (GLubyte) (i*13);
+            image[4*i+1] = (GLubyte) (i*29);
+            image[4*i+2] = (GLubyte) (i*47);
+            image[4*i+3] = 255;
+        }
+        glGenTextures(1, &texture);
+        glBindTexture(GL_TEXTURE_2D, texture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 64, 64, 0,
+                     GL_RGBA, GL_UNSIGNED_BYTE, image);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        glTexCoordPointer(2, GL_FLOAT, 6*sizeof(GLfloat), (const GLvoid *) 0);
+        if (strcmp(mode, "texture-fixed")) {
+            texture_program = make_program(!strcmp(mode, "texture-math") ?
+                texture_math_fragment_shader : texture_fragment_shader);
+            if (!texture_program) { ok = 0; goto cleanup; }
+        }
+        if (!run_mode(mode, texture_program, width, height, warmup, frames,
+                      framebuffer, framebuffer_size)) ok = 0;
+        goto cleanup;
+    }
     pass_program = make_program(pass_fragment_shader);
     normal_program = make_program(normal_fragment_shader);
     face_program = make_program(face_fragment_shader);
@@ -431,6 +481,11 @@ cleanup:
     if (pass_program) glDeleteProgram(pass_program);
     if (normal_program) glDeleteProgram(normal_program);
     if (face_program) glDeleteProgram(face_program);
+    if (texture_program) glDeleteProgram(texture_program);
+    if (texture) {
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glDeleteTextures(1, &texture);
+    }
     if (context) OSMesaDestroyContext(context);
     free(framebuffer);
     free(vertices);

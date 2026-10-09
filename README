@@ -150,6 +150,12 @@ the normal shader must normalize interpolated values per fragment. Its
 image is not equivalent to the fixed mode's per-vertex Gouraud lighting;
 compare hashes between GLSL executors for this workload. The default
 constant-normal benchmark is unchanged.
+Explicit `texture` and `texture-math` modes measure one linear-filtered
+lookup and two lookups with lighting arithmetic, respectively.
+`texture-fixed` provides a classic texture-replace throughput control.
+Its framebuffer differs from the GLSL texture mode, so compare hashes
+within each mode across backends. These workloads are separate from the
+default `all` selection.
 
 Shader backend experiment, 2026-10-08
 
@@ -443,6 +449,42 @@ All 31 JIT-build and 23 non-JIT CTests pass, as do the six focused
 ASan/UBSan compiler/texture tests. Obol passes 474 tests with six skips
 on the existing, SSA and native-requested backends; its four CAD/SG RGB
 outputs remain byte-identical across them.
+
+Texture packet experiment, 2026-10-09
+
+Three sequential repetitions on the same host/build use 1024x768 pixels,
+two triangles, twelve measured frames and three warm-up frames. Backend
+order reverses on the second repetition. No build or test runs alongside
+the benchmark. Median elapsed costs in ns/pixel are:
+
+Workload                     Existing   Portable C     SSE2   Native request
+--------------------------   --------   ----------   ------   --------------
+One linear texture lookup      134.88        88.79     62.10           84.08
+Two lookups plus arithmetic    549.25       216.41    180.53          202.15
+Classic texture replace         22.14        21.43     21.48           22.18
+
+Commands, repeated for each backend:
+
+  examples/fragment_bench --mode texture --frames 12 --warmup 3
+  examples/fragment_bench --mode texture-math --frames 12 --warmup 3
+  examples/fragment_bench --mode texture-fixed --frames 12 --warmup 3
+
+The portable environment adds OSMESA_DISABLE_KERNEL_SIMD=1 to
+OSMESA_SHADER_KERNEL=1. GLSL framebuffer hashes match across all four
+backends. The separate classic control also retains its own hash.
+Retired process instructions, including initialization and warm-up, fall
+from 10.715 to 7.064 billion for one lookup and from 45.953 to 14.747
+billion for the arithmetic workload (existing/SSE2), reductions of 34%
+and 68%. Measure these counts with `perf stat -e instructions:u` around
+the same commands.
+
+Native requests still use the same C/SSE2 texture schedule and retire
+essentially identical instructions to SSE2. Their different elapsed
+medians do not measure native texture code. Timing variation remains
+substantial: the SSE2 one-lookup runs span 59.55-85.69 ns/pixel. The
+classic control is still materially faster for its simpler workload;
+native arithmetic ranges and batched sampler calls remain worthwhile
+next measurements.
 
 The next stages should address the costs the measurements leave exposed:
 
