@@ -403,6 +403,13 @@ _swrast_fragment_program_inputs(GLcontext *ctx, GLbitfield *inputs)
 }
 
 GLboolean
+_swrast_fragment_copies_primary_color(GLcontext *ctx)
+{
+    return _mesa_fast_fragment_copies_primary_color(prepare_fragment_program(ctx));
+}
+
+
+GLboolean
 _swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span)
 {
 #ifdef FE_TONEAREST

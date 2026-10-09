@@ -55,6 +55,11 @@ _swrast_shade_kernel_span(GLcontext *ctx, SWspan *span);
 extern GLboolean
 _swrast_fragment_color_passthrough(GLcontext *ctx, const SWspan *span);
 
+/* Complete immutable output proof for choosing color-only raster setup.
+ * The current fragment program must exist; adapter state is refreshed. */
+extern GLboolean
+_swrast_fragment_copies_primary_color(GLcontext *ctx);
+
 extern void
 _swrast_begin_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows);
 

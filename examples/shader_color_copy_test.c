@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * Compare primary-color passthrough with the established float adapter.
+ * Compare primary-color passthrough with the established float adapter,
+ * or compare color-only triangle setup with the general setup (--setup).
  * Snapshot every draw so later overdraw cannot hide a mismatch. Reuse and
  * relink the same program across accepted and rejected output contracts.
  */
@@ -29,14 +30,14 @@
 enum test_case {
     SMOOTH, FLAT, BLEND, MASKED, DEPTH, LOGIC, ALPHA_GREATER, ALPHA_EQUAL,
     POINTS, LINES, POINT_COVERAGE, LINE_COVERAGE, POLYGON_COVERAGE,
-    SHADER_DEPTH, DISCARD, UNIFORM, RESTORED, PIXELS_DRAW, PIXELS_UNIFORM, PIXELS_COPY,
+    SHADER_DEPTH, DISCARD, UNIFORM, RESTORED, DEAD_INPUTS, PIXELS_DRAW, PIXELS_UNIFORM, PIXELS_COPY,
     BITMAP, FOG, ROUND_UP, ROUND_DOWN, ROUND_ZERO, ROUND_SSE, CASES
 };
 static const char *names[CASES] = {
     "smooth", "flat", "blend", "masked", "depth", "logic",
     "alpha greater", "alpha equal", "points", "lines", "point coverage",
     "line coverage", "polygon coverage", "shader depth", "discard",
-    "uniform", "restored copy", "draw pixels", "uniform pixels", "copy pixels", "bitmap", "ARB fog",
+    "uniform", "restored copy", "dead inputs", "draw pixels", "uniform pixels", "copy pixels", "bitmap", "ARB fog",
     "round upward", "round downward", "round toward zero", "independent SSE rounding"
 };
 
@@ -50,7 +51,11 @@ static int
 link_program(GLuint p, GLuint *vertexShader, GLuint *fragmentShader, int test)
 {
     GLuint vs, fs;
-    const char *vertex =
+    const char *vertex = test == DEAD_INPUTS ?
+        "#version 110\nvarying vec4 unused; void main() { gl_Position=gl_Vertex;"
+        "gl_FrontColor=gl_Color; gl_BackColor=gl_Color.bgra;"
+        "gl_FrontSecondaryColor=gl_SecondaryColor; gl_BackSecondaryColor=gl_SecondaryColor;"
+        "gl_FogFragCoord=0.4; gl_TexCoord[0]=gl_MultiTexCoord0; unused=gl_MultiTexCoord1; }" :
         "#version 110\nvoid main() { gl_Position=gl_Vertex;"
         "gl_FrontColor=gl_Color; gl_BackColor=gl_Color.bgra; }";
     const char *extra = test == SHADER_DEPTH ? "gl_FragDepth=0.35;" :
@@ -72,6 +77,13 @@ link_program(GLuint p, GLuint *vertexShader, GLuint *fragmentShader, int test)
     snprintf(fragment, sizeof(fragment),
         "#version 110\nuniform float gain;"
         "void main() { gl_FragColor=gl_Color; %s }", extra);
+    if (test == DEAD_INPUTS) {
+        /* The compiled output proof can remove these input dependencies
+         * even while the original program's input metadata retains them. */
+        source = "#version 110\nvarying vec4 unused; void main() {"
+            "gl_FragColor=unused+gl_SecondaryColor+vec4(gl_FogFragCoord)+gl_TexCoord[0];"
+            "gl_FragColor=gl_Color; }";
+    }
     glShaderSource(vs, 1, &vertex, NULL);
     glCompileShader(vs);
     glGetShaderiv(vs, GL_COMPILE_STATUS, &ok);
@@ -143,6 +155,12 @@ state(int test)
         /* Between byte values: rounding the reference would change the
          * result of EQUAL for alpha=128, so the float fallback is required. */
         glAlphaFunc(test == ALPHA_EQUAL ? GL_EQUAL : GL_GREATER, 128.1f/255);
+    }
+    /* Force the float adapter while omitted planes are still named by the
+     * original fragment instructions. The output proof must suffice. */
+    if (test == DEAD_INPUTS) {
+        glEnable(GL_ALPHA_TEST);
+        glAlphaFunc(GL_GREATER, .2f);
     }
     if (test == POINT_COVERAGE) glEnable(GL_POINT_SMOOTH);
     if (test == LINE_COVERAGE) glEnable(GL_LINE_SMOOTH);
@@ -225,13 +243,21 @@ int main(int argc, char **argv)
     struct snapshot *actual = calloc(1, sizeof(*actual));
     void *buffer = malloc(PIXELS*4*sizeof(GLfloat));
     FILE *trace = NULL;
+    const char *toggle = "OSMESA_DISABLE_COLOR_PASSTHROUGH";
+    int arg;
     unsigned type, enabled, test, index, failures = 0;
     const int savedRounding = fegetround();
 #if TEST_SSE_ROUNDING
     const unsigned savedSse = _mm_getcsr();
 #endif
-    if (argc == 3 && !strcmp(argv[1], "--snapshot")) trace = fopen(argv[2], "wb");
-    if (!reference || !actual || !buffer || (argc != 1 && !trace)) return 1;
+    for (arg = 1; arg < argc; ++arg) {
+        if (!strcmp(argv[arg], "--setup")) toggle = "OSMESA_DISABLE_SHADER_SETUP";
+        else if (!strcmp(argv[arg], "--snapshot") && arg + 1 < argc && !trace) {
+            trace = fopen(argv[++arg], "wb");
+            if (!trace) return 1;
+        } else return 1;
+    }
+    if (!reference || !actual || !buffer) return 1;
     for (type = 0; type < 3; ++type) {
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
@@ -239,9 +265,9 @@ int main(int argc, char **argv)
             const char *fog = "!!ARBfp1.0\nOPTION ARB_fog_linear;\n"
                               "MOV result.color, fragment.color;\nEND\n";
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_COLOR_PASSTHROUGH", enabled ? "0" : "1");
+            _putenv_s(toggle, enabled ? "0" : "1");
 #else
-            setenv("OSMESA_DISABLE_COLOR_PASSTHROUGH", enabled ? "0" : "1", 1);
+            setenv(toggle, enabled ? "0" : "1", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, buffer, types[type], WIDTH, HEIGHT)) return 1;

@@ -3023,6 +3023,74 @@ these controls. All 96 timing runs retain their hashes and all eight saved
 image pairs match. This fixes source replacement and prevents compiler
 state growth; the controls establish no general rendering speedup.
 
+Primary-color triangle setup
+
+A GLSL fragment program whose complete compiled output is an unmodified
+primary color can use color-only triangle setup. This retains the same
+edge walker, depth and color interpolation, and span/framebuffer pipeline,
+but omits specular, fog and generic attribute planes. Fog and polygon
+antialiasing retain their existing paths. W interpolation remains because
+the ordinary float adapter still computes window coordinates, including
+when alpha testing, non-byte buffers or rounding rules prevent the byte
+span shortcut. The chooser refreshes the immutable program proof before
+selecting the variant; uniforms and source replacement keep their normal
+validation and lifetime rules.
+
+OSMESA_DISABLE_SHADER_SETUP=1 disables this setup along with the earlier
+shader-only setup. OSMESA_DISABLE_COLOR_PASSTHROUGH independently controls
+the byte span shortcut. The public color-copy fixture accepts --setup to
+compare general and color-only setup, with the same exact color, depth,
+stencil and sample-count checks. A 27th case writes a temporary result
+from secondary color, fog, texture coordinates and a generic varying,
+then overwrites it with primary color. Alpha testing forces the float
+adapter. A debugger confirms the new triangle variant executes with
+those original input bits still present and a proven primary-color result.
+
+Ten parent/current trace pairs match across both fixture modes and all
+five backends; three further pairs match with early varying preparation,
+tiles, constant/direct spans and byte passthrough disabled. All 123 JIT
+and 93 non-JIT tests pass, plus 17 targeted ASan/UBSan checks. Valgrind
+reports no errors or leaks with byte passthrough disabled throughout the
+setup comparison. Clang compiles the changed production units and fixture.
+Obol passes 474 rendering tests with six skips under reference, decoded
+and native requests; all 80 consumer images match 0ad0ec9. All 1,007 public
+exports remain unchanged.
+
+Six alternating repetitions compare 0ad0ec9 with the reduced setup on
+CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven
+timed frames. Correctness jobs and builds finish before timing, and
+profiles run separately. Warm-frame milliseconds, as medians of run
+medians (small/dense means 2,048/524,288 triangles):
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+Classic unlit                          2.26 /  2.23         41.84 / 41.79
+GLSL unlit / default decoded VM        5.37 /  5.36         70.53 / 70.71
+GLSL unlit / native kernel             2.57 /  2.42         53.16 / 49.72
+GLSL normal / native kernel            5.94 /  5.85         70.92 / 71.29
+
+Native unlit improves 5.7%/6.5%, with 2.8%/5.1% fewer process instructions
+and 3.0%/6.8% fewer cycles. The controls' instruction counts remain within
+0.01%; dense normal is 0.5% slower with 0.6% more cycles. Native unlit is
+now about 9%/19% behind classic in this comparison. Cold native frames
+remain 26.24/74.84 ms versus classic's 6.45/48.65 ms.
+
+Six additional alternating repetitions toggle shader setup in the same
+binary. Portable C changes from 2.59/70.07 to 2.47/68.49 ms; native changes
+from 2.60/54.41 to 2.42/50.37 ms, improvements of 6.7%/7.4%, with 2.8%/5.1%
+fewer instructions and 3.8%/5.8% fewer cycles. Classic changes from
+2.23/43.11 to 2.28/41.82 ms while its instruction counts are unchanged,
+illustrating the wall-time variation in these runs. All 96 parent/current
+and 72 disabled/enabled runs retain hashes; all 14 saved image pairs match.
+
+Separate native profiles put the reduced triangle function at 34.8% of
+dense samples, versus 38.4% for general_triangle in the parent. Element
+fetching and vertex-batch execution account for 10.5% and 9.0% of current
+dense samples; clipping and vertex packing remain substantial too. Small
+frames spend 22.4% in span writes, 12.3% in color interpolation and 3.9% in
+rounding-mode queries. These retain concrete opportunities in vertex data
+movement and draw-batch validation without widening the shader proof.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -3040,9 +3108,9 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes and gathered
   span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.
-  Proven primary-color copies can now retain byte colors, but still pass
-  through general raster setup; use the matched unlit controls to improve
-  that path without attributing gains to reduced lighting work.
+  Proven primary-color copies now retain byte colors and use reduced
+  triangle setup; remaining edge walking, vertex data movement and
+  per-span validation costs still need work against the matched controls.
 * Extend the span-invariance proof and direct interpolation to more input
   contracts. Reduce per-span machine setup and packet overhead before moving
   ordinary arithmetic shaders to tiles. Extend computed derivatives

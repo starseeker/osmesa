@@ -879,6 +879,19 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #include "s_tritemp.h"
 
 
+/* A proven primary-color result needs no specular or generic planes.
+ * Keep W for the ordinary float fragment adapter when span passthrough
+ * is ineligible (alpha testing, other buffer types or rounding modes).
+ * Color interpolation and all span/framebuffer operations stay shared. */
+#define NAME color_shader_triangle
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_RGB 1
+#define INTERP_ALPHA 1
+#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#include "s_tritemp.h"
+
+
 /* Reuse the edge walker's coverage and row interpolation setup. Adjacent
  * even/odd rows share spatial shader quads and flush before this returns. */
 #define NAME quad_triangle
@@ -1112,6 +1125,13 @@ _swrast_choose_triangle(GLcontext *ctx)
 
         if (_swrast_fragment_tiles_supported(ctx)) {
             USE(quad_triangle);
+            return;
+        }
+
+        if (ctx->Shader.CurrentProgram && ctx->FragmentProgram._Current &&
+            !swrast->_FogEnabled && !swrast->FragProgSetupDisabled &&
+            _swrast_fragment_copies_primary_color(ctx)) {
+            USE(color_shader_triangle);
             return;
         }
 
