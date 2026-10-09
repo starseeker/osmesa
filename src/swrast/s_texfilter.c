@@ -972,12 +972,13 @@ sample_2d_linear_f(GLcontext *ctx,
     if (img->Border) {
 	i0 += img->Border;  i1 += img->Border;
 	j0 += img->Border;  j1 += img->Border;
-    } else {
-	if (i0 < 0 || i0 >= width)  useBorderColor |= I0BIT;
-	if (i1 < 0 || i1 >= width)  useBorderColor |= I1BIT;
-	if (j0 < 0 || j0 >= height) useBorderColor |= J0BIT;
-	if (j1 < 0 || j1 >= height) useBorderColor |= J1BIT;
     }
+    /* Clamp-to-border can produce a neighbor beyond an explicit image
+     * border too. Its zero weight does not make an out-of-bounds fetch safe. */
+    if (i0 < 0 || i0 >= img->Width)  useBorderColor |= I0BIT;
+    if (i1 < 0 || i1 >= img->Width)  useBorderColor |= I1BIT;
+    if (j0 < 0 || j0 >= img->Height) useBorderColor |= J0BIT;
+    if (j1 < 0 || j1 >= img->Height) useBorderColor |= J1BIT;
 
     if (useBorderColor & (I0BIT | J0BIT)) COPY_4V(t00, tObj->BorderColor);
     else img->FetchTexelf(img, i0, j0, 0, t00);
@@ -1026,14 +1027,29 @@ sample_2d_nearest(GLcontext *ctx,
 
 
 
+static INLINE const GLchan *
+direct_rgba_texels(GLcontext *ctx, const struct gl_texture_image *img)
+{
+    /* Only the canonical GLchan layout and fetch function permit raw
+     * reads. Driver overrides, converted formats and float images retain
+     * their fetch callbacks. The pointer is local to this sampler call. */
+    if (img->TexFormat == &_mesa_texformat_rgba &&
+        img->FetchTexelc == _mesa_texformat_rgba.FetchTexel2D &&
+        !SWRAST_CONTEXT(ctx)->TextureDirectDisabled)
+        return (const GLchan *) img->Data;
+    return NULL;
+}
+
+
 /**
  * Return the texture sample for coordinate (s,t) using GL_LINEAR filter.
  * New sampling code contributed by Lynn Quam <quam@ai.sri.com>.
  */
 static INLINE void
-sample_2d_linear(GLcontext *ctx,
+sample_2d_linear_texels(GLcontext *ctx,
 		 const struct gl_texture_object *tObj,
 		 const struct gl_texture_image *img,
+		 const GLchan *data,
 		 const GLfloat texcoord[4],
 		 GLchan rgba[])
 {
@@ -1058,11 +1074,28 @@ sample_2d_linear(GLcontext *ctx,
 	i1 += img->Border;
 	j0 += img->Border;
 	j1 += img->Border;
-    } else {
-	if (i0 < 0 || i0 >= width)   useBorderColor |= I0BIT;
-	if (i1 < 0 || i1 >= width)   useBorderColor |= I1BIT;
-	if (j0 < 0 || j0 >= height)  useBorderColor |= J0BIT;
-	if (j1 < 0 || j1 >= height)  useBorderColor |= J1BIT;
+    }
+    /* Check physical bounds after adding the stored border, including the
+     * unused neighbor at an exact clamp-to-border limit. */
+    if (i0 < 0 || i0 >= img->Width)  useBorderColor |= I0BIT;
+    if (i1 < 0 || i1 >= img->Width)  useBorderColor |= I1BIT;
+    if (j0 < 0 || j0 >= img->Height) useBorderColor |= J0BIT;
+    if (j1 < 0 || j1 >= img->Height) useBorderColor |= J1BIT;
+
+    if (data) {
+        /* Keep the ordinary wrap/border coordinates and interpolation
+         * rounding. Form a data pointer only for an in-bounds texel, and
+         * honor row padding just as FetchTexel2D does. */
+        const GLchan *p00 = (useBorderColor & (I0BIT | J0BIT)) ? tObj->_BorderChan :
+            data + 4 * ((ptrdiff_t) img->RowStride * j0 + i0);
+        const GLchan *p10 = (useBorderColor & (I1BIT | J0BIT)) ? tObj->_BorderChan :
+            data + 4 * ((ptrdiff_t) img->RowStride * j0 + i1);
+        const GLchan *p01 = (useBorderColor & (I0BIT | J1BIT)) ? tObj->_BorderChan :
+            data + 4 * ((ptrdiff_t) img->RowStride * j1 + i0);
+        const GLchan *p11 = (useBorderColor & (I1BIT | J1BIT)) ? tObj->_BorderChan :
+            data + 4 * ((ptrdiff_t) img->RowStride * j1 + i1);
+        lerp_rgba_2d(rgba, FRAC(u), FRAC(v), p00, p10, p01, p11);
+        return;
     }
 
     /* fetch four texel colors */
@@ -1092,15 +1125,24 @@ sample_2d_linear(GLcontext *ctx,
     lerp_rgba_2d(rgba, a, b, t00, t10, t01, t11);
 }
 
+static INLINE void
+sample_2d_linear(GLcontext *ctx, const struct gl_texture_object *tObj,
+                 const struct gl_texture_image *img,
+                 const GLfloat texcoord[4], GLchan rgba[])
+{
+    sample_2d_linear_texels(ctx, tObj, img, direct_rgba_texels(ctx, img), texcoord, rgba);
+}
+
 
 /*
  * As above, but we know WRAP_S == REPEAT and WRAP_T == REPEAT.
  * We don't have to worry about the texture border.
  */
 static INLINE void
-sample_2d_linear_repeat(GLcontext *ctx,
+sample_2d_linear_repeat_texels(GLcontext *ctx,
 			const struct gl_texture_object *tObj,
 			const struct gl_texture_image *img,
+			const GLchan *data,
 			const GLfloat texcoord[4],
 			GLchan rgba[])
 {
@@ -1122,6 +1164,14 @@ sample_2d_linear_repeat(GLcontext *ctx,
     COMPUTE_LINEAR_REPEAT_TEXEL_LOCATION(texcoord[0], u, width,  i0, i1);
     COMPUTE_LINEAR_REPEAT_TEXEL_LOCATION(texcoord[1], v, height, j0, j1);
 
+    if (data) {
+        const GLchan *row0 = data + 4 * (ptrdiff_t) img->RowStride * j0;
+        const GLchan *row1 = data + 4 * (ptrdiff_t) img->RowStride * j1;
+        lerp_rgba_2d(rgba, FRAC(u), FRAC(v), row0 + 4*i0, row0 + 4*i1,
+                     row1 + 4*i0, row1 + 4*i1);
+        return;
+    }
+
     img->FetchTexelc(img, i0, j0, 0, t00);
     img->FetchTexelc(img, i1, j0, 0, t10);
     img->FetchTexelc(img, i0, j1, 0, t01);
@@ -1130,6 +1180,14 @@ sample_2d_linear_repeat(GLcontext *ctx,
     a = FRAC(u);
     b = FRAC(v);
     lerp_rgba_2d(rgba, a, b, t00, t10, t01, t11);
+}
+
+static INLINE void
+sample_2d_linear_repeat(GLcontext *ctx, const struct gl_texture_object *tObj,
+                        const struct gl_texture_image *img,
+                        const GLfloat texcoord[4], GLchan rgba[])
+{
+    sample_2d_linear_repeat_texels(ctx, tObj, img, direct_rgba_texels(ctx, img), texcoord, rgba);
 }
 
 
@@ -1265,17 +1323,20 @@ sample_linear_2d(GLcontext *ctx,
 {
     GLuint i;
     struct gl_texture_image *image = tObj->Image[0][tObj->BaseLevel];
+    /* Resolve the layout once for a span or shader packet. Mipmap paths
+     * use the wrappers above to resolve each selected level separately. */
+    const GLchan *data = direct_rgba_texels(ctx, image);
     (void) lambda;
     if (tObj->WrapS == GL_REPEAT &&
 	tObj->WrapT == GL_REPEAT &&
 	image->Border == 0 &&
 	image->_IsPowerOfTwo) {
 	for (i=0; i<n; i++) {
-	    sample_2d_linear_repeat(ctx, tObj, image, texcoords[i], rgba[i]);
+	    sample_2d_linear_repeat_texels(ctx, tObj, image, data, texcoords[i], rgba[i]);
 	}
     } else {
 	for (i=0; i<n; i++) {
-	    sample_2d_linear(ctx, tObj, image, texcoords[i], rgba[i]);
+	    sample_2d_linear_texels(ctx, tObj, image, data, texcoords[i], rgba[i]);
 	}
     }
 }

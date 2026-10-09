@@ -382,8 +382,9 @@ int main(int argc, char **argv)
     int floating, enabled, test, draw, failures = 0;
     int scalar = argc == 2 && !strcmp(argv[1], "--scalar");
     int direct = argc == 2 && !strcmp(argv[1], "--direct");
-    if (argc != 1 && !scalar && !direct) {
-        fprintf(stderr, "usage: %s [--scalar|--direct]\n", argv[0]);
+    int sampler = argc == 2 && !strcmp(argv[1], "--sampler");
+    if (argc != 1 && !scalar && !direct && !sampler) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--sampler]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -400,11 +401,13 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
+            if (!sampler) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
             if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
+            if (sampler) _putenv_s("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1");
 #else
-            setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
+            if (!sampler) setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
             if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
+            if (sampler) setenv("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
             if (!ctx || !OSMesaMakeCurrent(ctx, framebuffer,
@@ -446,7 +449,13 @@ int main(int argc, char **argv)
                 glUseProgram(0);
                 glDeleteProgram(p);
             }
-            if (floating && enabled && !scalar) failures += texture_gradients(objects[0]);
+            if (floating && enabled && !scalar) {
+                const char *kernel = getenv("OSMESA_SHADER_KERNEL");
+                /* The ordinary VM's sampler comparison does not opt into
+                 * spatial derivatives; those belong to the kernel executor. */
+                if (kernel && kernel[0] && kernel[0] != '0')
+                    failures += texture_gradients(objects[0]);
+            }
             for (target = 0; target < 5; ++target) glDeleteTextures(2, objects[target]);
             OSMesaDestroyContext(ctx);
         }

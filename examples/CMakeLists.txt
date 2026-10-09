@@ -42,6 +42,18 @@ target_include_directories(kernel_test PRIVATE
 target_link_libraries(kernel_test ${M_LIBRARY} Threads::Threads)
 add_test(NAME osmesa_kernel COMMAND kernel_test)
 
+# Exercise the real C sampler with padded rows and driver fetch overrides
+# without exposing private library symbols. Cover all GLchan layouts.
+foreach (bits 8 16 32)
+  add_executable(texture_filter_test_${bits}
+    texture_filter_test.c ../src/swrast/s_texfilter.c)
+  target_include_directories(texture_filter_test_${bits} PRIVATE
+    ../src/main ../src/glapi ../src/shader)
+  target_compile_definitions(texture_filter_test_${bits} PRIVATE CHAN_BITS=${bits})
+  target_link_libraries(texture_filter_test_${bits} ${M_LIBRARY})
+  add_test(NAME osmesa_texture_filter_${bits} COMMAND texture_filter_test_${bits})
+endforeach ()
+
 add_executable(shader_quad_test shader_quad_test.c)
 target_link_libraries(shader_quad_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_quad_test PRIVATE GL_DLL_IMPORTS)
@@ -121,6 +133,10 @@ add_test(NAME osmesa_shader_texture_direct COMMAND shader_texture_test --direct)
 add_test(NAME osmesa_shader_texture_direct_portable COMMAND shader_texture_test --direct)
 set_tests_properties(osmesa_shader_texture_direct_portable PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_KERNEL_SIMD=1")
+add_test(NAME osmesa_texture_sampler COMMAND shader_texture_test --sampler)
+set_tests_properties(osmesa_texture_sampler PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+add_test(NAME osmesa_texture_sampler_kernel COMMAND shader_texture_test --sampler)
+set_tests_properties(osmesa_texture_sampler_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_texture_native COMMAND shader_texture_test)
   set_tests_properties(osmesa_shader_texture_native PROPERTIES
@@ -128,6 +144,9 @@ if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_texture_direct_native COMMAND shader_texture_test --direct)
   set_tests_properties(osmesa_shader_texture_direct_native PROPERTIES
     ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_texture_sampler_native COMMAND shader_texture_test --sampler)
+  set_tests_properties(osmesa_texture_sampler_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
 add_executable(shader_lifecycle_test shader_lifecycle_test.c)

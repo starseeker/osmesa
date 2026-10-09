@@ -94,6 +94,11 @@ Callbacks submit up to four active samples to the span samplers at once,
 splitting arbitrary LODs into monotonic runs to preserve filter selection.
 Set OSMESA_DISABLE_TEXTURE_BATCH=1 to compare per-lane sampler calls with
 the same arithmetic schedule.
+The shared C bilinear sampler reads canonical GLchan RGBA images directly
+when their standard fetch function is active, retaining row strides,
+wrap modes, borders and mipmap interpolation. Custom fetch functions and
+other storage formats use the generic callbacks. Set
+OSMESA_DISABLE_DIRECT_TEXELS=1 to compare this optimization with callbacks.
 Computed derivatives of texture results use the spatial quad path.
 Implicit LOD retains the old VM's limitations: direct legacy texture
 inputs can supply plane derivatives; generic or computed coordinates
@@ -456,7 +461,7 @@ state. Five draw configurations include different minification and
 magnification filters under full packets, spatial quads and branch masks.
 Points and lines exercise scalar adapters; finite differences independently
 check derivatives of sampled colors. Discard and loops retain the old VM.
-All 35 JIT-build and 26 non-JIT CTests pass. Obol passes 474 tests with six
+All 41 JIT-build and 31 non-JIT CTests pass. Obol passes 474 tests with six
 skips on the existing, SSA and native-requested backends; its four CAD/SG RGB
 outputs remain byte-identical across them.
 
@@ -613,6 +618,61 @@ All 35 JIT and 26 non-JIT CTests pass, along with fifteen focused
 ASan/UBSan compiler, interpolation, texture and lifecycle tests. Obol
 passes 474 tests with six existing skips on each backend. The four
 CAD/SG perspective/orthographic RGB outputs remain byte-identical.
+
+Direct RGBA reads during bilinear filtering, 2026-10-09
+
+The shared sampler now resolves canonical RGBA storage once per ordinary
+span/packet, or for each image selected by mipmap filtering. It uses the
+same wrap coordinates and interpolation routines, but reads the four
+texels directly instead of dispatching four fetch callbacks. Selection
+checks both the canonical format and its standard 2D fetch function, so
+driver overrides keep their behavior. Data pointers are local to a sampler
+call; texture redefinitions do not leave a cached address behind.
+
+New tests exposed an existing out-of-bounds fetch at a clamp-to-border
+limit when an image has an explicit stored border. Both the channel and
+float bilinear helpers now check physical image bounds after adding that
+border. Even a neighbor with zero interpolation weight must be safe to
+fetch. Tests give stored and constant border colors different values and
+check the edge result independently.
+
+The internal sampler fixture performs 147,456 comparisons per channel
+layout (8-, 16- and 32-bit), covering eight wrap modes in both dimensions,
+NPOT and power-of-two sizes, one-texel images, padded rows, explicit
+borders, base/mip levels, packet/span lengths, and fetch/format overrides.
+Fetch counters prove that eligible images skip callbacks and overridden
+images still invoke them. The public texture fixture's --sampler mode
+also compares both settings on the existing VM, SSE2 and native backends.
+
+Three alternating repetitions of the previous benchmark procedure use
+OSMESA_DISABLE_DIRECT_TEXELS=1 for the callback control. One lookup drops
+from 5.606 to 4.635 billion retired process instructions (17.3%). Texture
+arithmetic drops from 12.584 to 10.643 billion in SSE2 (15.4%), and from
+10.298 to 8.357 billion in native code (18.8%). Hashes match for each
+workload and grid. Native-requested median costs in ns/pixel are:
+
+Workload / grid                     Fetch callbacks   Direct RGBA reads
+--------------------------------   ---------------   -----------------
+One linear lookup / 1                         35.35               33.42
+Two lookups plus arithmetic / 1                72.33               66.55
+Classic texture replace / 1                    17.47               17.60
+One linear lookup / 32                        47.97               44.42
+Two lookups plus arithmetic / 32               87.84               83.05
+Classic texture replace / 32                   20.85               21.08
+
+On the smaller grid, instruction reductions remain 14.5% for one lookup
+and 16.8% for native texture arithmetic. The large-triangle SSE2 arithmetic
+elapsed medians are effectively unchanged (84.93/85.05), despite fewer
+instructions. The host was faster during this experiment than in the
+previous stage; compare paired settings within a run, not elapsed times
+between stages. The simpler classic texture control remains faster.
+
+All 41 JIT and 31 non-JIT CTests pass, plus eighteen focused ASan/UBSan
+compiler, sampler, texture and lifecycle tests. Obol passes 474 tests with
+six existing skips on each backend; its four CAD/SG RGB images remain
+byte-identical. A fresh one-lookup cycle profile places 52% in bilinear
+sampling and 11% in output color conversion, making filtering arithmetic
+the next major texture optimization target.
 
 The next stages should address the costs the measurements leave exposed:
 
