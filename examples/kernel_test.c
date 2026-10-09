@@ -126,7 +126,7 @@ cache_threads(const struct gl_program *p, const struct mesa_kernel *k)
 /* Exercise values near the limits of float and integer representations,
  * including subnormals and the point where every float is integral. */
 static int
-floor_vectors(void)
+floor_vectors(gl_inst_opcode opcode)
 {
     static const GLuint bits[] = {
         0x00000000, 0x80000000, 0x00000001, 0x80000001,
@@ -146,7 +146,7 @@ floor_vectors(void)
     p.Target = GL_VERTEX_PROGRAM_ARB;
     p.Instructions = inst;
     p.NumInstructions = 2;
-    instruction(inst, OPCODE_FLR, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+    instruction(inst, opcode, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
     instruction(inst + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
     k = _mesa_kernel_create(&p);
     CHECK(k);
@@ -161,7 +161,13 @@ floor_vectors(void)
         _mesa_kernel_execute(k, values);
         for (c = 0; c < 4; ++c)
             for (lane = 0; lane < 4; ++lane) {
-                GLfloat expected = (GLfloat) floor(samples[step + lane]);
+                const GLfloat sample = samples[step + lane];
+                GLfloat expected = (GLfloat) floor(sample);
+                if (opcode == OPCODE_INT)
+                    expected = sample >= -2147483648.0f && sample < 2147483648.0f ?
+                        (sample == 0.0f ? 0.0f : truncf(sample)) : -2147483648.0f;
+                /* Integer conversion turns negative fractions into +0. */
+                if (opcode == OPCODE_INT && expected == 0.0f) expected = 0.0f;
                 GLfloat actual = values[k->output[0][c]][lane];
                 CHECK((actual != actual && expected != expected) ||
                       memcmp(&actual, &expected, sizeof(actual)) == 0);
@@ -230,6 +236,68 @@ quad_derivatives(void)
     inst[2].DstReg.Index = 2;
     k = _mesa_kernel_create(&p);
     CHECK(k && !k->quad);
+    _mesa_kernel_destroy(k);
+    return 0;
+}
+
+/* A selected input is a computed value: its derivative uses quad neighbors,
+ * even when the draw's uniform guard is true. Do not substitute the input's
+ * analytic gradient while simplifying an active path. */
+static int
+guarded_derivatives(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[8];
+    struct mesa_kernel *k;
+    GLfloat (*values)[4];
+    const GLfloat input[4] = {1, 3, 4, 8};
+    const GLfloat dx[4] = {2, 2, 4, 4}, dy[4] = {3, 5, 3, 5};
+    GLuint i, lane, enabled, mode;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.NumInstructions = 8;
+    instruction(inst, OPCODE_MOV, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+    inst[0].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    inst[0].SrcReg[0].Index = 1;
+    instruction(inst + 1, OPCODE_MOV, PROGRAM_TEMPORARY, 1, WRITEMASK_X);
+    inst[1].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    inst[1].CondUpdate = 1;
+    instruction(inst + 2, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+    inst[2].SrcReg[0].File = PROGRAM_UNDEFINED;
+    inst[2].DstReg.CondMask = COND_NE;
+    inst[2].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    inst[2].BranchTarget = 6;
+    instruction(inst + 3, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+    instruction(inst + 4, OPCODE_DDX, PROGRAM_OUTPUT, 0, WRITEMASK_X);
+    inst[4].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[4].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    inst[5] = inst[4];
+    inst[5].Opcode = OPCODE_DDY;
+    inst[5].DstReg.WriteMask = WRITEMASK_Y;
+    instruction(inst + 6, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    instruction(inst + 7, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    k = _mesa_kernel_create(&p);
+    CHECK(k && k->quad);
+    values = calloc(k->count, sizeof(*values));
+    CHECK(values);
+    for (enabled = 0; enabled < 3; ++enabled)
+        for (mode = 0; mode < 3; ++mode) {
+            struct mesa_kernel executor = *k;
+            p.LocalParams[0][0] = enabled & 1;
+            _mesa_kernel_prepare(k, &p, NULL, values);
+            for (i = 0; i < k->count; ++i)
+                if (k->nodes[i].op == MESA_K_INPUT)
+                    memcpy(values[i], input, sizeof(input));
+            if (mode) executor.native = NULL;
+            if (mode == 2) executor.simd = GL_FALSE;
+            _mesa_kernel_execute(&executor, values);
+            for (lane = 0; lane < 4; ++lane) {
+                CHECK(values[k->output[0][0]][lane] == (enabled & 1 ? dx[lane] : 0));
+                CHECK(values[k->output[0][1]][lane] == (enabled & 1 ? dy[lane] : 0));
+            }
+        }
+    free(values);
     _mesa_kernel_destroy(k);
     return 0;
 }
@@ -984,6 +1052,246 @@ uniform_guard_packets(void)
     return 0;
 }
 
+/* Keep many vectors alive across pow's native helper call, and change
+ * relative uniform addresses without recompiling the shared kernel. */
+static int
+indexed_power_packets(void)
+{
+    const GLfloat addresses[] = {-2, -.25f, 0, .9f, 1, 1.9f, 2, 3, 4,
+                                  MAX_PROGRAM_ENV_PARAMS};
+    const GLuint files[] = {PROGRAM_UNIFORM, PROGRAM_ENV_PARAM, PROGRAM_LOCAL_PARAM};
+    struct gl_program p;
+    struct gl_program_parameter_list parameters;
+    struct prog_instruction inst[64];
+    GLfloat params[3][4], env[MAX_PROGRAM_ENV_PARAMS][4];
+    GLuint file, pc, i, c, lane, test, mode, cases = 0;
+    memset(&p, 0, sizeof(p));
+    memset(&parameters, 0, sizeof(parameters));
+    memset(env, 0, sizeof(env));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.Parameters = &parameters;
+    p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+    parameters.NumParameters = 3;
+    parameters.ParameterValues = params;
+    for (file = 0; file < sizeof(files)/sizeof(files[0]); ++file) {
+        struct mesa_kernel *k;
+        GLfloat (*values)[4];
+        pc = 0;
+        for (i = 0; i < 20; ++i) {
+            instruction(inst + pc, OPCODE_ADD, PROGRAM_TEMPORARY, i, WRITEMASK_XYZW);
+            inst[pc].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+            inst[pc++].SrcReg[1].Index = i + 1;
+            for (c = 0; c < 4; ++c) p.LocalParams[i + 1][c] = i + c + 1;
+        }
+        instruction(inst + pc, OPCODE_ARL, PROGRAM_ADDRESS, 0, WRITEMASK_X);
+        inst[pc].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+        inst[pc++].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+        instruction(inst + pc, OPCODE_POW, PROGRAM_TEMPORARY, 20, WRITEMASK_XYZW);
+        inst[pc].SrcReg[0].File = PROGRAM_TEMPORARY;
+        inst[pc].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+        inst[pc].SrcReg[1].File = files[file];
+        inst[pc].SrcReg[1].RelAddr = 1;
+        inst[pc].SrcReg[1].Index = -1;
+        inst[pc++].SrcReg[1].Swizzle = SWIZZLE_YYYY;
+        instruction(inst + pc, OPCODE_INT, PROGRAM_TEMPORARY, 21, WRITEMASK_XYZW);
+        inst[pc++].SrcReg[0].Index = 1;
+        instruction(inst + pc, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+        inst[pc].SrcReg[0].File = inst[pc].SrcReg[1].File = PROGRAM_TEMPORARY;
+        inst[pc].SrcReg[0].Index = 20;
+        inst[pc++].SrcReg[1].Index = 21;
+        for (i = 0; i < 20; ++i) {
+            instruction(inst + pc, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+            inst[pc].SrcReg[0].File = PROGRAM_OUTPUT;
+            inst[pc].SrcReg[0].Index = FRAG_RESULT_COLR;
+            inst[pc].SrcReg[1].File = PROGRAM_TEMPORARY;
+            inst[pc++].SrcReg[1].Index = i;
+        }
+        instruction(inst + pc++, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        p.NumInstructions = pc;
+        k = _mesa_kernel_create(&p);
+        CHECK(k);
+        values = malloc(k->count * sizeof(*values));
+        CHECK(values);
+        for (test = 0; test < sizeof(addresses)/sizeof(addresses[0]); ++test)
+            for (mode = 0; mode < 3; ++mode) {
+                struct mesa_kernel executor = *k;
+                const GLint index = (GLint) floor(addresses[test]) - 1;
+                GLfloat exponent;
+                p.LocalParams[0][0] = addresses[test];
+                for (i = 0; i < 3; ++i) {
+                    params[i][1] = test & 1 ? (GLfloat) i - 1 : .5f * i;
+                    env[i][1] = params[i][1];
+                }
+                /* Exercise the far boundary of ENV independently of the
+                 * shorter program parameter list, with the negative base. */
+                env[MAX_PROGRAM_ENV_PARAMS - 1][1] = 2;
+                exponent = files[file] == PROGRAM_ENV_PARAM ?
+                    (index >= 0 && index < MAX_PROGRAM_ENV_PARAMS ? env[index][1] : 0) :
+                    (index >= 0 && index < 3 ? params[index][1] : 0);
+                _mesa_kernel_prepare(k, &p, (const GLfloat (*)[4]) env, values);
+                for (i = 0; i < k->count; ++i)
+                    if (k->nodes[i].op == MESA_K_INPUT)
+                        for (lane = 0; lane < 4; ++lane)
+                            values[i][lane] = k->nodes[i].index ?
+                                lane - 1.75f + k->nodes[i].component :
+                                lane - 2.0f + k->nodes[i].component * .25f;
+                if (mode) executor.native = NULL;
+                if (mode == 2) executor.simd = GL_FALSE;
+                _mesa_kernel_execute(&executor, values);
+                for (lane = 0; lane < 4; ++lane)
+                    for (c = 0; c < 4; ++c) {
+                        GLfloat expected = (GLfloat) pow((double) (lane - 1.0f), exponent);
+                        const GLfloat actual = values[k->output[FRAG_RESULT_COLR][c]][lane];
+                        expected += (GLfloat) (GLint) (lane - 1.75f + c);
+                        for (i = 0; i < 20; ++i)
+                            expected += (lane - 2.0f + c * .25f) + p.LocalParams[i + 1][c];
+                        CHECK(actual == expected || (isnan(actual) && isnan(expected)));
+                    }
+                ++cases;
+            }
+        free(values);
+        _mesa_kernel_destroy(k);
+    }
+    printf("Indexed uniforms, integer conversion and pow spills: %u packets\n", cases);
+    return 0;
+}
+
+/* Each lane retires at its own threshold, including a break nested in an
+ * IF. Observe the accumulator and induction variable after loop exit. */
+static int
+bounded_loop_packets(void)
+{
+    struct gl_program p;
+    struct gl_program_parameter_list parameters;
+    struct prog_instruction inst[20];
+    const GLfloat thresholds[] = {-1, 0, .5f, 1, 2, 2.5f, 3, 4, 5};
+    GLfloat params[5][4] = {{0, 1, 4, 2}, {1, 1, 1, 1}, {2, 2, 2, 2},
+                           {3, 3, 3, 3}, {4, 4, 4, 4}};
+    struct mesa_kernel *k;
+    GLfloat (*values)[4];
+    GLuint pc = 0, begin, end, branch1, branch2, branch3, ifpc, endifpc;
+    GLuint i, c, lane, test, mode, cases = 0;
+    memset(&p, 0, sizeof(p));
+    memset(&parameters, 0, sizeof(parameters));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.Parameters = &parameters;
+    p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+    parameters.NumParameters = 5;
+    parameters.ParameterValues = params;
+    instruction(inst + pc, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+    inst[pc].SrcReg[0].File = PROGRAM_CONSTANT;
+    inst[pc++].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    instruction(inst + pc, OPCODE_MOV, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    inst[pc].SrcReg[0].File = PROGRAM_CONSTANT;
+    inst[pc++].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    begin = pc++;
+    instruction(inst + begin, OPCODE_BGNLOOP, PROGRAM_UNDEFINED, 0, 0);
+    instruction(inst + pc, OPCODE_SGE, PROGRAM_TEMPORARY, 2, WRITEMASK_X);
+    inst[pc].CondUpdate = 1;
+    inst[pc].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[pc].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    inst[pc].SrcReg[1].File = PROGRAM_CONSTANT;
+    inst[pc++].SrcReg[1].Swizzle = SWIZZLE_ZZZZ;
+    branch1 = pc++;
+    instruction(inst + branch1, OPCODE_BRK, PROGRAM_UNDEFINED, 0, 0);
+    inst[branch1].DstReg.CondMask = COND_NE;
+    inst[branch1].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    inst[pc] = inst[begin + 1];
+    inst[pc].SrcReg[1].File = PROGRAM_INPUT;
+    inst[pc++].SrcReg[1].Swizzle = SWIZZLE_XXXX;
+    branch2 = pc++;
+    inst[branch2] = inst[branch1];
+    inst[pc] = inst[begin + 1];
+    inst[pc++].SrcReg[1].Swizzle = SWIZZLE_WWWW;
+    ifpc = pc++;
+    instruction(inst + ifpc, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+    inst[ifpc].SrcReg[0].File = PROGRAM_UNDEFINED;
+    inst[ifpc].DstReg.CondMask = COND_NE;
+    inst[ifpc].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    instruction(inst + pc, OPCODE_SGT, PROGRAM_TEMPORARY, 2, WRITEMASK_X);
+    inst[pc].CondUpdate = 1;
+    inst[pc].SrcReg[0].Index = 2;
+    inst[pc].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    inst[pc].SrcReg[1].File = PROGRAM_CONSTANT;
+    inst[pc++].SrcReg[1].Swizzle = SWIZZLE_XXXX;
+    branch3 = pc++;
+    inst[branch3] = inst[branch1];
+    endifpc = pc++;
+    instruction(inst + endifpc, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    inst[ifpc].BranchTarget = endifpc;
+    instruction(inst + pc, OPCODE_ARL, PROGRAM_ADDRESS, 0, WRITEMASK_X);
+    inst[pc].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[pc++].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    instruction(inst + pc, OPCODE_MAD, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    inst[pc].SrcReg[0].Index = 1;
+    inst[pc].SrcReg[1].File = PROGRAM_UNIFORM;
+    inst[pc].SrcReg[1].Index = 1;
+    inst[pc].SrcReg[1].RelAddr = 1;
+    inst[pc].SrcReg[2].File = PROGRAM_TEMPORARY;
+    inst[pc++].SrcReg[2].Index = 1;
+    instruction(inst + pc, OPCODE_ADD, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+    inst[pc].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[pc].SrcReg[0].Swizzle = SWIZZLE_XXXX;
+    inst[pc].SrcReg[1].File = PROGRAM_CONSTANT;
+    inst[pc++].SrcReg[1].Swizzle = SWIZZLE_YYYY;
+    end = pc++;
+    instruction(inst + end, OPCODE_ENDLOOP, PROGRAM_UNDEFINED, 0, 0);
+    inst[begin].BranchTarget = end;
+    inst[end].BranchTarget = begin;
+    inst[branch1].BranchTarget = inst[branch2].BranchTarget = inst[branch3].BranchTarget = end + 1;
+    instruction(inst + pc, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[pc].SrcReg[0].File = inst[pc].SrcReg[1].File = PROGRAM_TEMPORARY;
+    inst[pc].SrcReg[0].Index = 1;
+    inst[pc++].SrcReg[1].Swizzle = SWIZZLE_XXXX;
+    instruction(inst + pc++, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    p.NumInstructions = pc;
+    k = _mesa_kernel_create(&p);
+    CHECK(k);
+    values = malloc(k->count * sizeof(*values));
+    CHECK(values);
+    for (test = 0; test < sizeof(thresholds)/sizeof(thresholds[0]); ++test)
+        for (mode = 0; mode < 3; ++mode) {
+            struct mesa_kernel executor = *k;
+            _mesa_kernel_prepare(k, &p, NULL, values);
+            for (i = 0; i < k->count; ++i)
+                if (k->nodes[i].op == MESA_K_INPUT)
+                    for (lane = 0; lane < 4; ++lane) {
+                        const GLuint attr = k->nodes[i].index;
+                        values[i][lane] = attr == 0 ? thresholds[(test + lane) % 9] :
+                            attr == 2 ? (lane & 1 ? 1.0f : 0.0f) :
+                            1 + lane * .25f + k->nodes[i].component;
+                    }
+            if (mode) executor.native = NULL;
+            if (mode == 2) executor.simd = GL_FALSE;
+            _mesa_kernel_execute(&executor, values);
+            for (lane = 0; lane < 4; ++lane) {
+                const GLfloat threshold = thresholds[(test + lane) % 9];
+                GLuint trips = 0;
+                while (trips < 4 && trips < threshold && !(trips >= 2 && (lane & 1))) ++trips;
+                for (c = 0; c < 4; ++c)
+                    CHECK(values[k->output[FRAG_RESULT_COLR][c]][lane] ==
+                        (trips * (trips + 1) / 2) * (1 + lane * .25f + c) + trips);
+            }
+            ++cases;
+        }
+    free(values);
+    _mesa_kernel_destroy(k);
+    /* No static bound, a malformed back edge, and helper-sensitive loop
+     * derivatives must reject atomically rather than truncate execution. */
+    inst[begin + 1].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+    CHECK(_mesa_kernel_create(&p) == NULL);
+    inst[begin + 1].SrcReg[1].File = PROGRAM_CONSTANT;
+    inst[end].BranchTarget = begin + 1;
+    CHECK(_mesa_kernel_create(&p) == NULL);
+    inst[end].BranchTarget = begin;
+    inst[end - 2].Opcode = OPCODE_DDX;
+    CHECK(_mesa_kernel_create(&p) == NULL);
+    printf("Bounded loops and lane retirement: %u packets\n", cases);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -993,8 +1301,12 @@ int main(void)
     GLuint i, lane;
     CHECK(portable_packets() == 0);
     CHECK(uniform_guard_packets() == 0);
-    CHECK(floor_vectors() == 0);
+    CHECK(indexed_power_packets() == 0);
+    CHECK(bounded_loop_packets() == 0);
+    CHECK(floor_vectors(OPCODE_FLR) == 0);
+    CHECK(floor_vectors(OPCODE_INT) == 0);
     CHECK(quad_derivatives() == 0);
+    CHECK(guarded_derivatives() == 0);
     memset(&p, 0, sizeof(p));
     p.Target = GL_VERTEX_PROGRAM_ARB;
     p.Instructions = inst;

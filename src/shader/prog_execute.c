@@ -1010,6 +1010,25 @@ compile_kernel:
                                                            &fast->kernel);
         if (enable && enable[0] && enable[0] != '0' &&
             getenv("OSMESA_KERNEL_DUMP")) _mesa_print_program(program);
+        if (fast->kernel && !fast->kernel->native_code &&
+            fast->kernel->count > fast->kernel->uniform_count + fast->kernel->input_count) {
+            const char *interpret = getenv("OSMESA_KERNEL_INTERPRET_LOOPS");
+            if (!(interpret && interpret[0] && interpret[0] != '0')) {
+                GLuint pc;
+                /* Unrolling makes native loops fast, but interpreting their
+                 * expanded SSA can cost more than the original VM loop.
+                 * Keep that executor unless the loop folds to uniform work
+                 * or the diagnostic override explicitly requests SSA.
+                 */
+                for (pc = 0; pc < program->NumInstructions; ++pc)
+                    if (program->Instructions[pc].Opcode == OPCODE_BGNLOOP) {
+                        if (getenv("OSMESA_KERNEL_STATS"))
+                            fprintf(stderr, "OSMesa kernel: expanded loop retains VM without native code\n");
+                        fast->kernel = NULL;
+                        break;
+                    }
+            }
+        }
         if (fast->kernel) {
             const struct mesa_kernel *k = fast->kernel;
             fast->kernelInputs.groups = k->input_groups;

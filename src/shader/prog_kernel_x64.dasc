@@ -131,6 +131,47 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
             | movaps xmm0, xmm4
             | divps xmm0, xmm1
             break;
+        case MESA_K_INT:
+            | cvttps2dq xmm0, xmm0
+            | cvtdq2ps xmm0, xmm0
+            break;
+        case MESA_K_POW:
+#ifdef _WIN32
+            /* Keep Windows entries leaf functions until nonleaf unwind
+             * metadata is supported. The C/SSE2 executor handles pow. */
+            return GL_FALSE;
+#else
+            /* The helper reads scratch, including operands whose last
+             * use is this instruction. Nothing remains resident across
+             * a call: all SysV vector registers are caller-saved. */
+            for (i = 0; i < 10; ++i) {
+                const GLuint old = Dst->resident[i];
+                if (old == MESA_KERNEL_NONE) continue;
+                if (Dst->last_use[old] >= step) {
+                    | movups [rax + old * 16], xmm(i + 6)
+                }
+                Dst->registers[old] = -1;
+                Dst->resident[i] = MESA_KERNEL_NONE;
+            }
+            /* Entry RSP is eight bytes off 16-byte alignment. Saving the
+             * scratch pointer supplies the required alignment for call. */
+            | push rax
+            | mov rdi, rax
+            | mov esi, id
+            | mov edx, n->src[0]
+            | mov ecx, n->src[1]
+            | mov64 r11, (uintptr_t) &kernel_native_pow
+            | call r11
+            | pop rax
+            | mov edx, 0x3f800000
+            | movd xmm4, edx
+            | pshufd xmm4, xmm4, 0
+            | mov edx, 0x80000000
+            | movd xmm5, edx
+            | pshufd xmm5, xmm5, 0
+            | movups xmm0, [rax + id * 16]
+            break;
+#endif
         case MESA_K_ADD:
             | addps xmm0, xmm1
             break;

@@ -2498,11 +2498,113 @@ retain their image hashes, and all 16 saved parent/current image pairs
 match. Classic's simpler per-vertex lighting remains faster than the
 per-fragment shaded workload.
 
+Bounded loops and indexed uniforms
+
+The component compiler now proves finite loop bounds before expanding
+loop bodies into SSA. A separate proof ignores possible early exits and
+requires a certain exit for all continuing invocations. Expansion retains
+per-lane exit masks, nested loops and values observed after a break. Mask
+simplification keeps induction variables uniform for continuing lanes,
+including lanes that retire at different iterations. Boolean identities
+apply only to proven +0/+1 values; ordinary floating-point arithmetic is
+not reassociated.
+
+Compilation remains bounded by 256 loop condition visits, 65,536 total
+instruction visits across proofs and expansion, and 16,384 SSA values.
+Unknown or excessive bounds, CONT, varying array addresses, and loops
+containing derivatives retain the VM. Direct and computed derivatives
+outside loops retain their existing analytic/spatial contracts, including
+values selected by uniform branches. These are conservative compiler
+limits, not limits on programs the library can execute.
+
+ARL and uniform relative parameter reads now feed the draw prelude.
+Current parameter storage and values are read for each draw; cached code
+captures no context pointers or uniform snapshots. Relative LOCAL reads
+use the parameter list like the VM, and out-of-range addresses read zero.
+Integer conversion and POW have portable C, packet and SSE2 implementations.
+The x64 SysV emitter calls the same double-precision libm pow used by the
+VM, with explicit float rounding, stack alignment and live-register spills.
+Windows cannot generate native kernels containing POW until the backend
+has nonleaf unwind metadata. Expanded loops with varying arithmetic prefer
+the existing VM when native code is unavailable: interpreting the expanded
+SSA is slower on the measured Obol workloads. OSMESA_KERNEL_INTERPRET_LOOPS=1
+explicitly enables the C/SSE2 loop graph for validation and further tuning.
+Uniform-only loops can still use the draw prelude. No external compiler
+runtime is introduced; vendored minilua/DynASM continue generating the
+emitter during the build.
+
+The direct fixture checks changing indexed parameter storage, negative and
+upper-bound indices, integer conversion edge cases, 20 vectors live across
+pow calls, per-lane retirement and unsupported-bound rejection. A public
+float-target fixture checks 4,096 points against independent C results,
+including nested limits, changing weights and power exponents. Both loop
+programs compile natively. A guarded-derivative regression preserves the
+spatial derivative contract. Testing also uncovered and separately fixed
+compound-assignment swizzles in the frontend, with 64 cases in both stages.
+
+Full suites pass 108 tests with JIT and 82 without it, plus 23 targeted
+ASan/UBSan tests. The loop fixtures explicitly request interpreted SSA
+where appropriate so VM selection cannot conceal a broken C/SSE2 loop
+executor. Obol passes 474 tests with six skips under reference, decoded
+and native requests. All five shaded modes, two geometry sizes and five
+backend settings match saved parent images. Nine per-draw traces match
+ca89433 (the separate frontend fix), including ordinary, uncached-span
+and scalar invocation in C, SSE2 and native modes. Comparing with the
+older 4665f98 instead exposes the corrected c.gb result permutation in
+one derivative fixture. The library retains its 1,007 dynamic exports.
+
+Six alternating repetitions compare ca89433 with native loop execution on
+CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven
+measured frames. Builds, tests and profiling finish before timing. The
+normal/face/classic controls use the same ordering. Warm-frame milliseconds:
+
+Native generic mode                Triangles       Parent      Current
+-------------------------------- ---------- ------------ ------------
+Authored normal                       2,048        89.50        28.29
+Face normal                           2,048       106.05        33.42
+Spotlight                             2,048       104.60        28.31
+Authored normal                     524,288       158.78       161.47
+Face normal                         524,288       179.04       175.01
+Spotlight                           524,288       172.86       161.75
+
+Small generic frames improve 68.4%/68.5%/72.9%, with process instruction
+reductions of 77.0%/75.8%/80.0%. Dense results are mixed: authored-normal
+generic is 1.7% slower, face-normal is 2.2% faster and spotlight is 6.4%
+faster. Dense instructions fall 18.6%/16.6%/24.0%; cycles change by
++1.6%/-1.6%/-6.8%. These are not universal wins for dense geometry.
+
+The simpler authored-normal control is unchanged at 6.16/6.14 ms small
+and 90.68/90.89 ms dense. Face controls are 8.57/8.47 and 86.76/86.63 ms.
+Their instruction counts are effectively unchanged after limiting Boolean
+conjunction simplification to loops, preserving ordinary uniform demand
+analysis. Classic is 2.25/2.26 and 61.85/64.59 ms, with unchanged instruction
+counts despite the 4.4% dense timing increase. Build and timing effects
+remain material when interpreting small differences. Classic still does
+simpler per-vertex lighting; generic uses two per-fragment lights.
+
+An exploratory run found that interpreting expanded loop SSA can more
+than double dense frame time. The final non-native selection therefore
+keeps the original VM loop. Three alternating repetitions under portable
+and SSE2 requests confirm this choice: warm medians are 2.6-13.6% lower
+than the parent, while process instructions range from 3.4% lower to 0.1%
+higher. No VM algorithm changed here; these differences also include
+build effects and newly supported non-loop operations. All 144 final
+native and 72 non-native runs retain image hashes, and all 24 saved
+parent/current image pairs match.
+
+A separate 40-frame profile of final native dense generic rendering puts
+21.0% of sampled cycles in shader_triangle, 8.7% in emit_float_attributes
+and 3.8% in the fragment-span adapter. These measurements point toward
+triangle rasterization/setup, vertex emission and small-packet dispatch
+as further targets. Native loop compilation alone does not remove them.
+Clang's native and scalar fixtures pass, and Valgrind reports no errors
+or leaks in the public loop and private spill/compiler fixtures.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Propagate conditional input liveness into raster/vertex setup and
   sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
-  Generic lighting still needs native loops and indexed-uniform support.
+  Larger dynamic loops and varying array addresses still retain the VM.
 * Extend the shaded consumer to CAD assemblies, imported models and state
   changes; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
@@ -2523,7 +2625,7 @@ The next stages should address the costs the measurements leave exposed:
 * Extend sampler specialization and implicit LOD for computed inputs.
   Extend bounded arithmetic/texture batches to further input contracts and
   spatial quads after validating helper-lane and derivative behavior.
-  Structured loops still need a bounded packet control-flow model. Keep
+  General dynamic loops still need runtime packet control flow. Keep
   unsupported programs on the existing VM and validate each extension.
 * Add wider ISA variants and tile workers after the packet/raster contract
   is stable. Tile ownership must preserve primitive order for blending;
@@ -2533,7 +2635,7 @@ The slang frontend, component IR, C executor and optional DynASM emitter
 provide a self-contained base for that work. A new frontend or an external
 compiler runtime is not required. Triangle spatial quads now share
 paired-row tiles with early tests; framebuffer operations still consume
-spans. Direct tile rasterization, structured loops and parallel tile
+spans. Direct tile rasterization, general dynamic loops and parallel tile
 execution remain future stages.
 
 

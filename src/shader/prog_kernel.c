@@ -30,8 +30,25 @@ struct kernel_builder {
     GLuint capacity;
     GLboolean failed;
     GLuint condition[4];
+    GLuint address;
+    GLuint active;
+    GLuint one;
+    GLboolean loop_values;
+    GLboolean preserve_inputs;
     GLuint texture_serial;
+    GLuint probe_depth;
 };
+
+/* Avoid undefined C conversion for nonrepresentable inputs. GLSL leaves
+ * those integer conversions undefined; use the SSE2 indefinite result
+ * consistently in the portable executor as well. Both zero signs yield
+ * integer zero, unlike floating-point truncation. */
+static GLfloat
+kernel_int(GLfloat value)
+{
+    return value >= -2147483648.0f && value < 2147483648.0f ?
+        (GLfloat) (GLint) value : -2147483648.0f;
+}
 
 static GLuint
 kernel_arity(enum mesa_kernel_op op)
@@ -50,6 +67,7 @@ kernel_scalar(enum mesa_kernel_op op, GLfloat a, GLfloat b, GLfloat c)
     case MESA_K_NEG: return -a;
     case MESA_K_ABS: return (GLfloat) fabs(a);
     case MESA_K_FLOOR: return (GLfloat) floor(a);
+    case MESA_K_INT: return kernel_int(a);
     case MESA_K_RCP: return 1.0f / a;
     case MESA_K_RSQ: return 1.0f / (GLfloat) sqrt(fabs(a));
     case MESA_K_ADD: return a + b;
@@ -57,6 +75,7 @@ kernel_scalar(enum mesa_kernel_op op, GLfloat a, GLfloat b, GLfloat c)
     case MESA_K_MUL: return a * b;
     case MESA_K_MIN: return a < b ? a : b;
     case MESA_K_MAX: return a > b ? a : b;
+    case MESA_K_POW: return (GLfloat) pow((double) a, (double) b);
     case MESA_K_EQ: return a == b ? 1.0f : 0.0f;
     case MESA_K_NE: return a != b ? 1.0f : 0.0f;
     case MESA_K_LT: return a < b ? 1.0f : 0.0f;
@@ -178,6 +197,18 @@ kernel_op(struct kernel_builder *b, enum mesa_kernel_op op,
                 return n.src[absorbing ? i : 1 - i];
             }
     }
+    /* Canonicalize Boolean conjunctions before later loop iterations add
+     * more guards. In particular a ? a : +0 is exactly a, including its
+     * sign bit; arbitrary floating-point values cannot use this rule.
+     * Keep ordinary branch selects outside loops: their lazy operands
+     * let demand analysis omit uniform-disabled arithmetic and inputs. */
+    if (b->loop_values && op == MESA_K_SELECT && b->kernel->nodes[a].boolean &&
+        b->kernel->nodes[c].boolean && b->kernel->nodes[d].op == MESA_K_CONST &&
+        b->kernel->nodes[d].boolean && value[2] == 0.0f)
+        return kernel_op(b, MESA_K_MIN, a, c, 0);
+    if (b->loop_values && op == MESA_K_SELECT && d == a && b->kernel->nodes[a].boolean &&
+        b->kernel->nodes[c].op == MESA_K_CONST && value[1] == 1.0f)
+        return a;
     if (op == MESA_K_SELECT && b->kernel->nodes[c].op == MESA_K_CONST &&
         b->kernel->nodes[d].op == MESA_K_CONST &&
         b->kernel->nodes[c].boolean && b->kernel->nodes[d].boolean) {
@@ -194,6 +225,9 @@ kernel_op(struct kernel_builder *b, enum mesa_kernel_op op,
 }
 
 static GLuint
+kernel_value_active(const struct kernel_builder *b, GLuint value);
+
+static GLuint
 kernel_source(struct kernel_builder *b,
               const struct prog_src_register *s, GLuint component)
 {
@@ -202,7 +236,31 @@ kernel_source(struct kernel_builder *b,
     const GLuint swizzle = GET_SWZ(s->Swizzle, component);
     const GLint index = s->Index;
     memset(&n, 0, sizeof(n));
-    if (s->RelAddr || index < 0 || swizzle > 3) goto reject;
+    if (swizzle > 3) goto reject;
+    if (s->RelAddr) {
+        const GLuint address = kernel_value_active(b, b->address);
+        /* Only uniform addresses belong in the draw prelude. Varying
+         * indexing retains the VM; cached code owns no parameter pointer. */
+        if (address >= b->kernel->count ||
+            !b->kernel->nodes[address].uniform) goto reject;
+        switch (s->File) {
+        case PROGRAM_ENV_PARAM: break;
+        case PROGRAM_LOCAL_PARAM: case PROGRAM_STATE_VAR:
+        case PROGRAM_UNIFORM: case PROGRAM_NAMED_PARAM: case PROGRAM_CONSTANT:
+            if (!b->source->Parameters) goto reject;
+            break;
+        default: goto reject;
+        }
+        n.op = MESA_K_PARAM_INDEX;
+        /* Relative LOCAL addresses use the parameter list in the VM. */
+        n.file = s->File == PROGRAM_LOCAL_PARAM ? PROGRAM_UNIFORM : s->File;
+        n.index = (GLuint) index;
+        n.component = swizzle;
+        n.src[0] = address;
+        value = kernel_intern(b, n);
+        goto modifiers;
+    }
+    if (index < 0) goto reject;
     switch (s->File) {
     case PROGRAM_TEMPORARY:
         if (index >= MAX_PROGRAM_TEMPS) goto reject;
@@ -247,6 +305,8 @@ kernel_source(struct kernel_builder *b,
         break;
     default: goto reject;
     }
+modifiers:
+    value = kernel_value_active(b, value);
     /* Slang can copy a whole vec4 after defining only xyz. Unwritten
      * components are undefined, and frequently disappear in DCE. Give
      * those components a stable value without rejecting the live xyz. */
@@ -274,11 +334,20 @@ kernel_component(struct kernel_builder *b,
     case OPCODE_DDY: {
         struct mesa_kernel_node n;
         memset(&n, 0, sizeof(n));
-        if (b->source->Target != GL_FRAGMENT_PROGRAM_ARB) {
+        /* A bound proof ignores possible early exits. Cross-lane values
+         * could then differ from execution with retired helper lanes;
+         * keep loops containing derivatives on the established VM. */
+        if (b->source->Target != GL_FRAGMENT_PROGRAM_ARB || b->probe_depth) {
             b->failed = GL_TRUE;
             return MESA_KERNEL_NONE;
         }
+        /* Preserve the established distinction between analytic input
+         * derivatives and spatial derivatives of computed/selected values.
+         * Resolving a guarded select to its active input here could change
+         * perspective gradients into a different derivative contract. */
+        b->preserve_inputs = GL_TRUE;
         a = kernel_source(b, s, component);
+        b->preserve_inputs = GL_FALSE;
         if (a == MESA_KERNEL_NONE) return a;
         if (b->kernel->nodes[a].uniform) return kernel_literal(b, 0.0f);
         if (b->kernel->nodes[a].op != MESA_K_INPUT)
@@ -307,6 +376,10 @@ kernel_component(struct kernel_builder *b,
         a = kernel_source(b, s, 0);
         return kernel_op(b, inst->Opcode == OPCODE_RCP ?
                          MESA_K_RCP : MESA_K_RSQ, a, 0, 0);
+    case OPCODE_POW:
+        a = kernel_source(b, s, 0);
+        c = kernel_source(b, s + 1, 0);
+        return kernel_op(b, MESA_K_POW, a, c, 0);
     case OPCODE_XPD:
         if (component == 3) return kernel_literal(b, 1.0f);
         a = kernel_source(b, s, (component + 1) % 3);
@@ -323,6 +396,7 @@ kernel_component(struct kernel_builder *b,
     case OPCODE_MOV: return a;
     case OPCODE_ABS: return kernel_op(b, MESA_K_ABS, a, 0, 0);
     case OPCODE_FLR: return kernel_op(b, MESA_K_FLOOR, a, 0, 0);
+    case OPCODE_INT: return kernel_op(b, MESA_K_INT, a, 0, 0);
     case OPCODE_FRC:
         c = kernel_op(b, MESA_K_FLOOR, a, 0, 0);
         return kernel_op(b, MESA_K_SUB, a, c, 0);
@@ -385,7 +459,7 @@ kernel_opcode_supported(gl_inst_opcode op)
     case OPCODE_XPD: case OPCODE_ADD: case OPCODE_SUB: case OPCODE_MUL:
     case OPCODE_MAD: case OPCODE_MIN: case OPCODE_MAX: case OPCODE_SEQ:
     case OPCODE_SNE: case OPCODE_SLT: case OPCODE_SLE: case OPCODE_SGT:
-    case OPCODE_SGE:
+    case OPCODE_SGE: case OPCODE_INT: case OPCODE_POW:
     case OPCODE_DDX: case OPCODE_DDY:
     case OPCODE_TEX: case OPCODE_TXP: case OPCODE_TXB:
         return GL_TRUE;
@@ -411,7 +485,79 @@ kernel_condition(struct kernel_builder *b, GLuint mask, GLuint component)
     default: b->failed = GL_TRUE; return MESA_KERNEL_NONE;
     }
     if (component > 3) { b->failed = GL_TRUE; return MESA_KERNEL_NONE; }
-    return kernel_op(b, op, b->condition[component], zero, 0);
+    return kernel_op(b, op, kernel_value_active(b, b->condition[component]), zero, 0);
+}
+
+/* Structured active masks are conjunctions. This limited implication
+ * proof lets repeated ARL writes keep a uniform address when a nested
+ * varying branch writes the same value already installed by its parent.
+ * Failure to prove implication merely retains the ordinary select. */
+static GLboolean
+kernel_mask_contains(const struct mesa_kernel *k, GLuint mask, GLuint parent,
+                     GLuint *remaining)
+{
+    const struct mesa_kernel_node *n, *p;
+    if (mask == parent) return GL_TRUE;
+    if (!*remaining || mask >= k->count || parent >= k->count) return GL_FALSE;
+    --*remaining;
+    n = k->nodes + mask;
+    p = k->nodes + parent;
+    if (n->op == MESA_K_CONST && n->literal == 0.0f) return GL_TRUE;
+    if (p->op == MESA_K_CONST && p->literal != 0.0f) return GL_TRUE;
+    /* A merge can express the same mask as an explicit conjunction.
+     * Prove both required terms rather than requiring the complete
+     * parent expression to occur literally in the newer mask's DAG. */
+    if ((p->op == MESA_K_SELECT && k->nodes[p->src[2]].op == MESA_K_CONST &&
+         k->nodes[p->src[2]].literal == 0.0f) ||
+        ((p->op == MESA_K_MUL || p->op == MESA_K_MIN) && p->boolean))
+        return kernel_mask_contains(k, mask, p->src[0], remaining) &&
+               kernel_mask_contains(k, mask, p->src[1], remaining);
+    if (n->op == MESA_K_SELECT && k->nodes[n->src[2]].op == MESA_K_CONST &&
+        k->nodes[n->src[2]].literal == 0.0f)
+        return kernel_mask_contains(k, n->src[0], parent, remaining) ||
+               kernel_mask_contains(k, n->src[1], parent, remaining);
+    if (n->op == MESA_K_SELECT && k->nodes[n->src[1]].op == MESA_K_CONST &&
+        k->nodes[n->src[1]].literal == 0.0f)
+        return kernel_mask_contains(k, n->src[2], parent, remaining);
+    if ((n->op == MESA_K_MUL || n->op == MESA_K_MIN) && n->boolean)
+        return kernel_mask_contains(k, n->src[0], parent, remaining) ||
+               kernel_mask_contains(k, n->src[1], parent, remaining);
+    return GL_FALSE;
+}
+
+static GLboolean
+kernel_mask_implies(const struct mesa_kernel *k, GLuint mask, GLuint parent,
+                    GLuint visits)
+{
+    /* Shared mask DAGs can revisit a node through both children. Bound
+     * total visits, not just recursion depth, to avoid exponential work. */
+    return kernel_mask_contains(k, mask, parent, &visits);
+}
+
+static GLuint
+kernel_value_active(const struct kernel_builder *b, GLuint value)
+{
+    const struct mesa_kernel *k = b->kernel;
+    GLuint depth;
+    if (!b->loop_values || b->preserve_inputs) return value;
+    /* A uniform masked write defines one value for every invocation that
+     * can reach its use. Ignore the retained value of retired invocations
+     * when that uniform guard is implied by the current active mask. This
+     * keeps loop counters and conditions uniform across early exits.
+     * Guards are simplified only inside proven loops, whose bodies exclude
+     * cross-lane derivatives. Elsewhere preserve ordinary branch demand
+     * analysis and helper-lane behavior. */
+    for (depth = 0; depth < 64 && value < k->count; ++depth) {
+        const struct mesa_kernel_node *n = k->nodes + value;
+        /* A counter's first masked increment can collapse to its +0/+1
+         * active mask. Continuing invocations know that value is one. */
+        if (n->op != MESA_K_CONST && n->boolean &&
+            kernel_mask_implies(k, b->active, value, 64)) return b->one;
+        if (n->op != MESA_K_SELECT ||
+            !kernel_mask_implies(k, b->active, n->src[0], 64)) break;
+        value = n->src[1];
+    }
+    return value;
 }
 
 /* Compile immutable vector bindings after liveness has removed unused
@@ -674,52 +820,186 @@ kernel_compact(struct mesa_kernel *k)
     return kernel_group_inputs(k) && kernel_texture_stages(k);
 }
 
-struct mesa_kernel *
-_mesa_kernel_create(const struct gl_program *program)
+/* Bound expansion independently of graph size. A proof pass ignores
+ * possible breaks and follows the remaining paths until it proves that
+ * all continuing invocations exit. Unknown or excessive bounds retain
+ * the VM. Nested loops share the same overall compilation-step budget. */
+#define KERNEL_MAX_LOOP_UNROLL 256
+
+static GLuint
+kernel_lower(struct kernel_builder *b, GLuint first, GLuint probe_end,
+              GLuint *steps, GLuint *last_pc);
+
+static GLuint
+kernel_loop_bound(const struct kernel_builder *source, GLuint begin, GLuint end,
+                   GLuint *steps)
 {
     struct kernel_builder *b;
     struct mesa_kernel *k;
-    GLuint pc;
-    GLuint active, live, zero, depth = 0, call_depth = 0, steps = 0;
+    GLuint bound = 0, pc;
+    if (source->probe_depth == MAX_PROGRAM_CALL_DEPTH) return 0;
+    b = (struct kernel_builder *) malloc(sizeof(*b));
+    k = (struct mesa_kernel *) malloc(sizeof(*k));
+    if (!b || !k) { free(b); free(k); return 0; }
+    *b = *source;
+    ++b->probe_depth;
+    *k = *source->kernel;
+    /* These are unfinalized builders: only nodes and hash storage are
+     * owned so far. The proof cannot mutate the real shader's SSA state. */
+    k->nodes = (struct mesa_kernel_node *) malloc(b->capacity * sizeof(*k->nodes));
+    b->hash = (GLuint *) malloc(KERNEL_HASH_SIZE * sizeof(*b->hash));
+    b->kernel = k;
+    if (k->nodes && b->hash) {
+        GLuint reg, c;
+        memcpy(k->nodes, source->kernel->nodes, k->count * sizeof(*k->nodes));
+        memcpy(b->hash, source->hash, KERNEL_HASH_SIZE * sizeof(*b->hash));
+        /* Prove the bound for invocations entering this loop. In a nested
+         * loop, an initialized counter can otherwise retain the previous
+         * iteration's value in already retired lanes. The proof excludes
+         * cross-lane derivatives, so those lanes cannot affect its bound. */
+        b->loop_values = GL_TRUE;
+        for (reg = 0; reg < MAX_PROGRAM_TEMPS; ++reg)
+            for (c = 0; c < 4; ++c)
+                b->temporary[reg][c] = kernel_value_active(b, b->temporary[reg][c]);
+        for (reg = 0; reg < MESA_KERNEL_OUTPUTS; ++reg)
+            for (c = 0; c < 4; ++c)
+                k->output[reg][c] = kernel_value_active(b, k->output[reg][c]);
+        for (c = 0; c < 4; ++c)
+            b->condition[c] = kernel_value_active(b, b->condition[c]);
+        b->address = kernel_value_active(b, b->address);
+        bound = kernel_lower(b, begin + 1, end, steps, &pc);
+    }
+    free(k->nodes);
+    free(b->hash);
+    free(k);
+    free(b);
+    return bound;
+}
+
+static GLuint
+kernel_lower(struct kernel_builder *b, GLuint first, GLuint probe_end,
+              GLuint *steps, GLuint *last_pc)
+{
+    const struct gl_program *program = b->source;
+    struct mesa_kernel *k = b->kernel;
+    const GLboolean probe = probe_end != MESA_KERNEL_NONE;
+    GLuint zero = kernel_literal(b, 0.0f), active = kernel_literal(b, 1.0f);
+    GLuint live = active, pc, depth = 0, call_depth = 0, loop_depth = 0;
     struct {
         GLuint parent, predicate, if_pc, else_pc;
     } stack[MAX_PROGRAM_CALL_DEPTH];
     struct {
-        GLuint return_pc, target, active, live, if_depth;
+        GLuint return_pc, target, active, live, if_depth, loop_depth;
     } calls[MAX_PROGRAM_CALL_DEPTH];
+    struct {
+        GLuint begin, end, bound, iteration, parent, live, if_depth, call_depth;
+    } loops[MAX_PROGRAM_CALL_DEPTH];
     GLboolean ended = GL_FALSE;
-    if (!program || !program->Instructions ||
-        (program->Target != GL_VERTEX_PROGRAM_ARB &&
-         program->Target != GL_FRAGMENT_PROGRAM_ARB)) return NULL;
-    b = (struct kernel_builder *) calloc(1, sizeof(*b));
-    k = (struct mesa_kernel *) calloc(1, sizeof(*k));
-    if (!b || !k) { free(b); free(k); return NULL; }
-    b->kernel = k;
-    {
-        const char *disable = getenv("OSMESA_DISABLE_KERNEL_SIMD");
-        k->simd = KERNEL_SSE2 &&
-            !(disable && disable[0] && disable[0] != '0');
+    b->one = active;
+    if (probe) {
+        memset(loops, 0, sizeof(loops));
+        loops[0].begin = first - 1;
+        loops[0].end = probe_end;
+        loops[0].bound = KERNEL_MAX_LOOP_UNROLL;
+        loops[0].parent = loops[0].live = active;
+        loop_depth = 1;
     }
-    b->source = program;
-    b->hash = (GLuint *) calloc(KERNEL_HASH_SIZE, sizeof(GLuint));
-    if (!b->hash) { free(b); free(k); return NULL; }
-    memset(b->temporary, 0xff, sizeof(b->temporary));
-    memset(k->output, 0xff, sizeof(k->output));
-    zero = kernel_literal(b, 0.0f);
-    active = kernel_literal(b, 1.0f);
-    live = active;
-    for (pc = 0; pc < 4; ++pc) b->condition[pc] = zero;
-    for (pc = 0; pc < program->NumInstructions && !b->failed; ++pc) {
+    for (pc = first; pc < program->NumInstructions && !b->failed; ++pc) {
         const struct prog_instruction *inst = program->Instructions + pc;
         GLuint value[4], c, *destination;
         /* Bound inlining separately from SSA size: repeated no-op calls
          * must not turn shader compilation into unbounded work. */
-        if (++steps > 65536) break;
+        if (++*steps > 65536) break;
+        b->active = active;
+        b->loop_values = loop_depth != 0;
         if (inst->Opcode == OPCODE_END) {
-            ended = depth == 0 && call_depth == 0;
+            ended = depth == 0 && call_depth == 0 && loop_depth == 0 && !probe;
             break;
         }
         if (inst->Opcode == OPCODE_NOP) continue;
+        if (inst->Opcode == OPCODE_ARL) {
+            GLuint value;
+            const struct mesa_kernel_node *old;
+            if (inst->DstReg.File != PROGRAM_ADDRESS || inst->DstReg.Index != 0 ||
+                inst->DstReg.CondMask != COND_TR || inst->CondUpdate ||
+                inst->SaturateMode != SATURATE_OFF) break;
+            value = kernel_op(b, MESA_K_FLOOR, kernel_source(b, inst->SrcReg, 0), 0, 0);
+            if (b->failed) break;
+            old = k->nodes + b->address;
+            if (old->op != MESA_K_SELECT || old->src[1] != value ||
+                !kernel_mask_implies(k, active, old->src[0], 64))
+                b->address = kernel_op(b, MESA_K_SELECT, active, value, b->address);
+            continue;
+        }
+        if (inst->Opcode == OPCODE_BGNLOOP) {
+            GLuint bound;
+            GLint end = inst->BranchTarget;
+            if (loop_depth == MAX_PROGRAM_CALL_DEPTH || end <= (GLint) pc ||
+                (GLuint) end >= program->NumInstructions ||
+                program->Instructions[end].Opcode != OPCODE_ENDLOOP ||
+                program->Instructions[end].BranchTarget != (GLint) pc)
+                break;
+            bound = kernel_loop_bound(b, pc, (GLuint) end, steps);
+            if (!bound) break;
+            loops[loop_depth].begin = pc;
+            loops[loop_depth].end = end;
+            loops[loop_depth].bound = bound;
+            loops[loop_depth].iteration = 0;
+            loops[loop_depth].parent = active;
+            loops[loop_depth].live = active;
+            loops[loop_depth].if_depth = depth;
+            loops[loop_depth].call_depth = call_depth;
+            ++loop_depth;
+            continue;
+        }
+        if (inst->Opcode == OPCODE_BRK) {
+            GLuint condition = zero;
+            if (!loop_depth || call_depth != loops[loop_depth - 1].call_depth ||
+                inst->BranchTarget != (GLint) loops[loop_depth - 1].end + 1)
+                break;
+            for (c = 0; c < 4; ++c) {
+                GLuint test = kernel_condition(b, inst->DstReg.CondMask,
+                    GET_SWZ(inst->DstReg.CondSwizzle, c));
+                condition = kernel_op(b, MESA_K_MAX, condition, test, 0);
+            }
+            if (b->failed) break;
+            if (probe && loop_depth == 1) {
+                /* Ignore possible exits while proving a finite bound for
+                 * the invocations that keep iterating. Accept an exit only
+                 * when every such invocation certainly takes it. */
+                if (k->nodes[active].op == MESA_K_CONST &&
+                    k->nodes[active].literal != 0.0f &&
+                    k->nodes[condition].op == MESA_K_CONST &&
+                    k->nodes[condition].literal != 0.0f)
+                    return loops[0].iteration + 1;
+                continue;
+            }
+            condition = kernel_op(b, MESA_K_SELECT, active, condition, zero);
+            loops[loop_depth - 1].live = kernel_op(b, MESA_K_SELECT,
+                condition, zero, loops[loop_depth - 1].live);
+            active = kernel_op(b, MESA_K_SELECT,
+                loops[loop_depth - 1].live, active, zero);
+            continue;
+        }
+        if (inst->Opcode == OPCODE_ENDLOOP) {
+            if (!loop_depth || loops[loop_depth - 1].end != pc ||
+                depth != loops[loop_depth - 1].if_depth ||
+                call_depth != loops[loop_depth - 1].call_depth ||
+                inst->BranchTarget != (GLint) loops[loop_depth - 1].begin)
+                break;
+            if (++loops[loop_depth - 1].iteration < loops[loop_depth - 1].bound) {
+                active = kernel_op(b, MESA_K_SELECT, live,
+                    loops[loop_depth - 1].live, zero);
+                pc = loops[loop_depth - 1].begin;
+            } else {
+                if (probe && loop_depth == 1) break;
+                active = kernel_op(b, MESA_K_SELECT, live,
+                    loops[--loop_depth].parent, zero);
+                if (loop_depth) active = kernel_op(b, MESA_K_SELECT,
+                    loops[loop_depth - 1].live, active, zero);
+            }
+            continue;
+        }
         if (inst->Opcode == OPCODE_CAL) {
             GLint target = inst->BranchTarget;
             GLboolean recursive = GL_FALSE;
@@ -736,6 +1016,7 @@ _mesa_kernel_create(const struct gl_program *program)
             calls[call_depth].active = active;
             calls[call_depth].live = live;
             calls[call_depth].if_depth = depth;
+            calls[call_depth].loop_depth = loop_depth;
             ++call_depth;
             live = active;
             pc = target; /* Skip BGNSUB; the for loop advances to its body. */
@@ -750,7 +1031,8 @@ _mesa_kernel_create(const struct gl_program *program)
             continue;
         }
         if (inst->Opcode == OPCODE_ENDSUB) {
-            if (!call_depth || depth != calls[call_depth - 1].if_depth)
+            if (!call_depth || depth != calls[call_depth - 1].if_depth ||
+                loop_depth != calls[call_depth - 1].loop_depth)
                 break;
             --call_depth;
             active = calls[call_depth].active;
@@ -786,6 +1068,8 @@ _mesa_kernel_create(const struct gl_program *program)
             active = kernel_op(b, MESA_K_SELECT,
                 stack[depth - 1].parent, inverse, zero);
             active = kernel_op(b, MESA_K_SELECT, live, active, zero);
+            if (loop_depth) active = kernel_op(b, MESA_K_SELECT,
+                loops[loop_depth - 1].live, active, zero);
             continue;
         }
         if (inst->Opcode == OPCODE_ENDIF) {
@@ -800,6 +1084,8 @@ _mesa_kernel_create(const struct gl_program *program)
                        (GLint) pc + 1) break;
             active = stack[--depth].parent;
             active = kernel_op(b, MESA_K_SELECT, live, active, zero);
+            if (loop_depth) active = kernel_op(b, MESA_K_SELECT,
+                loops[loop_depth - 1].live, active, zero);
             continue;
         }
         if (!kernel_opcode_supported(inst->Opcode) ||
@@ -834,6 +1120,39 @@ _mesa_kernel_create(const struct gl_program *program)
                                                 value[c], b->condition[c]);
             }
     }
+    *last_pc = pc;
+    return !b->failed && ended;
+}
+
+struct mesa_kernel *
+_mesa_kernel_create(const struct gl_program *program)
+{
+    struct kernel_builder *b;
+    struct mesa_kernel *k;
+    GLuint pc;
+    GLuint zero, steps = 0;
+    GLboolean ended = GL_FALSE;
+    if (!program || !program->Instructions ||
+        (program->Target != GL_VERTEX_PROGRAM_ARB &&
+         program->Target != GL_FRAGMENT_PROGRAM_ARB)) return NULL;
+    b = (struct kernel_builder *) calloc(1, sizeof(*b));
+    k = (struct mesa_kernel *) calloc(1, sizeof(*k));
+    if (!b || !k) { free(b); free(k); return NULL; }
+    b->kernel = k;
+    {
+        const char *disable = getenv("OSMESA_DISABLE_KERNEL_SIMD");
+        k->simd = KERNEL_SSE2 &&
+            !(disable && disable[0] && disable[0] != '0');
+    }
+    b->source = program;
+    b->hash = (GLuint *) calloc(KERNEL_HASH_SIZE, sizeof(GLuint));
+    if (!b->hash) { free(b); free(k); return NULL; }
+    memset(b->temporary, 0xff, sizeof(b->temporary));
+    memset(k->output, 0xff, sizeof(k->output));
+    zero = kernel_literal(b, 0.0f);
+    b->address = zero;
+    for (pc = 0; pc < 4; ++pc) b->condition[pc] = zero;
+    ended = kernel_lower(b, 0, MESA_KERNEL_NONE, &steps, &pc);
     /* Drop final unused exports only after all instructions have read
      * their sources. A value written to an unused varying can still feed
      * position or another live output through an earlier output read. */
@@ -937,14 +1256,23 @@ _mesa_kernel_prepare(const struct mesa_kernel *k,
         const struct mesa_kernel_node *n = k->nodes + i;
         GLfloat value;
         if (n->op == MESA_K_CONST) value = n->literal;
-        else if (n->op == MESA_K_PARAM) {
+        else if (n->op == MESA_K_PARAM || n->op == MESA_K_PARAM_INDEX) {
             const GLfloat (*params)[4];
             if (n->file == PROGRAM_ENV_PARAM) params = env;
             else if (n->file == PROGRAM_LOCAL_PARAM)
                 params = program->LocalParams;
             else params = (const GLfloat (*)[4])
                 program->Parameters->ParameterValues;
-            value = params[n->index][n->component];
+            if (n->op == MESA_K_PARAM_INDEX) {
+                const GLuint count = n->file == PROGRAM_ENV_PARAM ?
+                    MAX_PROGRAM_ENV_PARAMS : program->Parameters->NumParameters;
+                /* Do the addition in double to avoid signed integer
+                 * overflow. Invalid relative addresses read the VM's zero
+                 * vector, including negative bases and upper-edge indices. */
+                const double index = (double) (GLint) n->index + values[n->src[0]][0];
+                value = index >= 0 && index < count ?
+                    params[(GLuint) index][n->component] : 0.0f;
+            } else value = params[n->index][n->component];
         } else {
             GLuint arity = kernel_arity(n->op);
             value = kernel_scalar(n->op, values[n->src[0]][0],
@@ -1024,6 +1352,7 @@ kernel_run_packet_range(const struct mesa_kernel *k, GLfloat (*values)[4],
         PACKET_UNARY(MESA_K_NEG, -a[lane]);
         PACKET_UNARY(MESA_K_ABS, (GLfloat) fabs(a[lane]));
         PACKET_UNARY(MESA_K_FLOOR, (GLfloat) floor(a[lane]));
+        PACKET_UNARY(MESA_K_INT, kernel_int(a[lane]));
         PACKET_UNARY(MESA_K_RCP, 1.0f / a[lane]);
         PACKET_UNARY(MESA_K_RSQ, 1.0f / (GLfloat) sqrt(fabs(a[lane])));
         PACKET_BINARY(MESA_K_ADD, a[lane] + b[lane]);
@@ -1031,6 +1360,7 @@ kernel_run_packet_range(const struct mesa_kernel *k, GLfloat (*values)[4],
         PACKET_BINARY(MESA_K_MUL, a[lane] * b[lane]);
         PACKET_BINARY(MESA_K_MIN, a[lane] < b[lane] ? a[lane] : b[lane]);
         PACKET_BINARY(MESA_K_MAX, a[lane] > b[lane] ? a[lane] : b[lane]);
+        PACKET_BINARY(MESA_K_POW, (GLfloat) pow((double) a[lane], (double) b[lane]));
         PACKET_BINARY(MESA_K_EQ, a[lane] == b[lane] ? 1.0f : 0.0f);
         PACKET_BINARY(MESA_K_NE, a[lane] != b[lane] ? 1.0f : 0.0f);
         PACKET_BINARY(MESA_K_LT, a[lane] < b[lane] ? 1.0f : 0.0f);
@@ -1105,6 +1435,18 @@ kernel_execute_arithmetic_range(const struct mesa_kernel *k, GLfloat (*values)[4
             break;
         }
         case MESA_K_RCP: result = _mm_div_ps(one, a); break;
+        case MESA_K_INT:
+            result = _mm_cvtepi32_ps(_mm_cvttps_epi32(a));
+            break;
+        case MESA_K_POW: {
+            GLfloat power[4];
+            GLuint lane;
+            for (lane = 0; lane < 4; ++lane)
+                power[lane] = (GLfloat) pow((double) values[n->src[0]][lane],
+                                            (double) values[n->src[1]][lane]);
+            result = _mm_loadu_ps(power);
+            break;
+        }
         case MESA_K_RSQ:
             result = _mm_div_ps(one, _mm_sqrt_ps(_mm_andnot_ps(sign, a)));
             break;

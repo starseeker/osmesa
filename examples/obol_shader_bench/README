@@ -94,6 +94,11 @@ Executor controls (clear conflicting settings between runs):
 
 These settings request an executor; unsupported shaders fall back.
 Verify the executor with a debugger or a separate profile before claiming
-native execution. In particular, the generic light loop is not supported
-by the component kernel. Pin timing runs to one CPU, alternate run order,
-and keep builds, correctness checks and profiles outside timing runs.
+native execution. The generic light loop can now use the component kernel
+with a proven static bound and uniform array indices. The x64 SysV emitter
+also handles its POW operation; Windows currently retains the VM for this
+loop. Without native code, expanded loops prefer the existing VM because
+interpreting the expanded graph can be slower. Set
+OSMESA_KERNEL_INTERPRET_LOOPS=1 to measure the experimental C/SSE2 loop graph.
+Pin timing runs to one CPU, alternate run order, and keep builds,
+correctness checks and profiles outside timing runs.

@@ -92,6 +92,20 @@ kernel_code_free(void *code, size_t size)
 #endif
 }
 
+#ifndef _WIN32
+/* Keep libm's double pow and final float rounding, as in the VM. The
+ * generated call spills live vector registers and follows the host ABI;
+ * no context or parameter pointers are embedded in executable memory. */
+static void
+kernel_native_pow(GLfloat (*values)[4], GLuint result, GLuint a, GLuint b)
+{
+    GLuint lane;
+    for (lane = 0; lane < 4; ++lane)
+        values[result][lane] = (GLfloat) pow((double) values[a][lane],
+                                            (double) values[b][lane]);
+}
+#endif
+
 #include "prog_kernel_x64.h"
 
 /* The assembler lives on the heap so allocation failure can unwind with

@@ -69,6 +69,25 @@ target_include_directories(parameter_test PRIVATE ../src/main ../src/glapi)
 target_link_libraries(parameter_test ${M_LIBRARY})
 add_test(NAME osmesa_parameters COMMAND parameter_test)
 
+add_executable(shader_loop_test shader_loop_test.c)
+target_link_libraries(shader_loop_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_loop_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_loops_reference COMMAND shader_loop_test)
+set_tests_properties(osmesa_shader_loops_reference PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+add_test(NAME osmesa_shader_loops COMMAND shader_loop_test)
+add_test(NAME osmesa_shader_loops_kernel COMMAND shader_loop_test)
+set_tests_properties(osmesa_shader_loops_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_INTERPRET_LOOPS=1")
+add_test(NAME osmesa_shader_loops_portable COMMAND shader_loop_test)
+set_tests_properties(osmesa_shader_loops_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1;OSMESA_KERNEL_INTERPRET_LOOPS=1")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_loops_native COMMAND shader_loop_test)
+  set_tests_properties(osmesa_shader_loops_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 # Compile the private color converter independently so overlap, masks and
 # allocation boundaries can be checked without exporting library symbols.
 add_executable(color_convert_test color_convert_test.c ../src/main/color.c)
