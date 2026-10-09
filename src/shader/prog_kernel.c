@@ -1386,7 +1386,13 @@ kernel_run_packet_range(const struct mesa_kernel *k, GLfloat (*values)[4],
     }
 }
 
+/* Keep the hot SIMD dispatch loop's cache-line placement stable when
+ * unrelated functions grow. Moving otherwise identical instructions can
+ * put its loop branches across fetch boundaries and slow every packet. */
 static void
+#if KERNEL_SSE2 && defined(__GNUC__)
+__attribute__((aligned(64)))
+#endif
 kernel_execute_arithmetic_range(const struct mesa_kernel *k, GLfloat (*values)[4],
                                 GLuint first, GLuint end)
 {

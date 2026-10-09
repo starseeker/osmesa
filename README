@@ -2696,6 +2696,25 @@ execution accounts for another 11.0%. Dense generic rendering spends
 20.7% in shader_triangle and 4.5% in its specialized vertex emitter.
 Component-level setup and smaller vertex layouts remain useful targets.
 
+Stable placement of the SIMD interpreter
+
+An initial raster optimization exposed a repeatable SSE2 code-layout
+regression. The arithmetic helper's machine instruction sequence was
+unchanged, but it moved by 48 bytes and its hot loop branch crossed a
+32-byte boundary. Small face-normal frames became about 20% slower.
+Disabling the raster optimization in the same binary retained that
+slowdown, while still demonstrating the optimization's dense-scene gain.
+
+The SIMD arithmetic helper now requests 64-byte function alignment on
+GNU-compatible compilers, stabilizing its placement across unrelated
+function growth. Other targets keep their compiler's default placement.
+The normalized instruction sequence remains identical to the parent.
+Three alternating comparisons of the original, unaligned and aligned
+libraries restore small SSE2 face-normal times from 20.02 to 17.08 ms,
+near the original 17.00 ms. Authored-normal times return from 15.53 to
+14.53 ms, near the original 14.62 ms. The separate change adds no runtime
+branch or dependency.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
