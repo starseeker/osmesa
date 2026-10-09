@@ -9,6 +9,7 @@
 #include "texformat.h"
 #include "swrast/s_context.h"
 #include "swrast/s_texfilter.h"
+#include <fenv.h>
 
 #define SAMPLES 129
 #define CHECK(x) do { if (!(x)) { \
@@ -225,6 +226,8 @@ float_border(GLcontext *ctx)
     GLfloat result[4][4];
     unsigned mode, i, c;
     const GLchan stored = (GLchan) (CHAN_MAX / 4);
+    /* Match the float output array's precision even with x87 evaluation. */
+    volatile GLfloat expected = (GLfloat) stored / CHAN_MAXF;
     memset(&obj, 0, sizeof(obj));
     memset(&img, 0, sizeof(img));
     for (i = 0; i < 4*4*4; ++i) data[i] = stored;
@@ -244,7 +247,7 @@ float_border(GLcontext *ctx)
         obj.WrapS = obj.WrapT = mode ? GL_MIRROR_CLAMP_TO_BORDER_EXT : GL_CLAMP_TO_BORDER;
         _swrast_choose_texture_sample_func_f(ctx, &obj)(ctx, &obj, 4, coords, lod, result);
         for (i = 0; i < 4; ++i)
-            for (c = 0; c < 4; ++c) CHECK(result[i][c] == (GLfloat) stored / CHAN_MAXF);
+            for (c = 0; c < 4; ++c) CHECK(result[i][c] == expected);
     }
     return 0;
 }
@@ -283,7 +286,7 @@ integer_weights(GLcontext *ctx)
     GLubyte *storage = (GLubyte *) malloc(sizeof(texels) + 1);
     GLubyte *output = (GLubyte *) malloc(SAMPLES*4 + 2);
     GLchan (*actual)[4];
-    unsigned axis, anchor, start, i, c, mode;
+    unsigned wrap, axis, anchor, start, i, c, mode;
     CHECK(storage && output);
     actual = (GLchan (*)[4]) (output + 1);
     memset(&obj, 0, sizeof(obj));
@@ -301,39 +304,111 @@ integer_weights(GLcontext *ctx)
     /* Unaligned input ends at the allocation boundary, so sanitizers
      * detect any load wider than the final four-byte texel. */
     img.Data = storage + 1;
-    sample = _swrast_choose_texture_sample_func(ctx, &obj);
-    for (axis = 0; axis < 2; ++axis)
-        for (anchor = 0; anchor < sizeof(anchors)/sizeof(anchors[0]); ++anchor)
-            for (start = 0; start <= 65536; start += SAMPLES) {
-                const unsigned count = MIN2(SAMPLES, 65537u - start);
-                for (i = 0; i < count; ++i) {
-                    unsigned a = axis ? anchors[anchor] : start + i;
-                    unsigned b = axis ? start + i : anchors[anchor];
-                    coords[i][0] = weight_coordinate(a);
-                    coords[i][1] = weight_coordinate(b);
-                    coords[i][2] = 0;
-                    coords[i][3] = 1;
-                    for (c = 0; c < 4; ++c) {
-                        unsigned top = weighted_channel(texels[c], texels[4+c], a);
-                        unsigned bottom = weighted_channel(texels[8+c], texels[12+c], a);
-                        expected[i][c] = (GLchan) weighted_channel(top, bottom, b);
+    /* The same interior texel cell has identical independent weights in
+     * both samplers, including the rounded 65536 endpoint. */
+    for (wrap = 0; wrap < 2; ++wrap) {
+        obj.WrapS = obj.WrapT = wrap ? GL_REPEAT : GL_CLAMP_TO_EDGE;
+        sample = _swrast_choose_texture_sample_func(ctx, &obj);
+        for (axis = 0; axis < 2; ++axis)
+            for (anchor = 0; anchor < sizeof(anchors)/sizeof(anchors[0]); ++anchor)
+                for (start = 0; start <= 65536; start += SAMPLES) {
+                    const unsigned count = MIN2(SAMPLES, 65537u - start);
+                    for (i = 0; i < count; ++i) {
+                        unsigned a = axis ? anchors[anchor] : start + i;
+                        unsigned b = axis ? start + i : anchors[anchor];
+                        coords[i][0] = weight_coordinate(a);
+                        coords[i][1] = weight_coordinate(b);
+                        coords[i][2] = 0;
+                        coords[i][3] = 1;
+                        for (c = 0; c < 4; ++c) {
+                            unsigned top = weighted_channel(texels[c], texels[4+c], a);
+                            unsigned bottom = weighted_channel(texels[8+c], texels[12+c], a);
+                            expected[i][c] = (GLchan) weighted_channel(top, bottom, b);
+                        }
+                    }
+                    for (mode = 0; mode < 4; ++mode) {
+                        swrast->TextureDirectDisabled = (mode & 1) != 0;
+                        swrast->TextureSimdDisabled = (mode & 2) != 0;
+                        memset(output, 0x5a, SAMPLES*4 + 2);
+                        sample(ctx, &obj, count, coords, lod, actual);
+                        if (memcmp(expected, actual, count*4) != 0) {
+                            fprintf(stderr, "Integer weights: wrap=%u axis=%u anchor=%u start=%u mode=%u\n",
+                                    wrap, axis, anchors[anchor], start, mode);
+                            return 1;
+                        }
+                        CHECK(output[0] == 0x5a && output[count*4+1] == 0x5a);
                     }
                 }
-                for (mode = 0; mode < 4; ++mode) {
-                    swrast->TextureDirectDisabled = (mode & 1) != 0;
-                    swrast->TextureSimdDisabled = (mode & 2) != 0;
-                    memset(output, 0x5a, SAMPLES*4 + 2);
-                    sample(ctx, &obj, count, coords, lod, actual);
-                    if (memcmp(expected, actual, count*4) != 0) {
-                        fprintf(stderr, "Integer weights: axis=%u anchor=%u start=%u mode=%u\n",
-                                axis, anchors[anchor], start, mode);
-                        return 1;
-                    }
-                    CHECK(output[0] == 0x5a && output[count*4+1] == 0x5a);
-                }
-            }
+    }
     free(output);
     free(storage);
+    return 0;
+}
+
+/* Compare the new loop with the prior sampler while retaining the same
+ * SIMD channel filter. Include the floor trick's large-coordinate edge,
+ * where retaining the established coordinate and weight rules matters. */
+static int
+repeat_coordinates(GLcontext *ctx)
+{
+    struct gl_texture_object obj;
+    struct gl_texture_image img;
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    GLfloat coords[SAMPLES][4], lod[SAMPLES] = {0};
+    GLchan data[11*4*4], reference[SAMPLES][4], actual[SAMPLES][4];
+    texture_sample_func sample;
+    unsigned i, axis, batch;
+    int edge;
+    memset(&obj, 0, sizeof(obj));
+    memset(&img, 0, sizeof(img));
+    obj.Complete = GL_TRUE;
+    obj.Target = GL_TEXTURE_2D;
+    obj.MinFilter = obj.MagFilter = GL_LINEAR;
+    obj.WrapS = obj.WrapT = GL_REPEAT;
+    obj.Image[0][0] = &img;
+    img.Width = img.Width2 = 8;
+    img.Height = img.Height2 = 4;
+    img.RowStride = 11; /* padded rows, independently repeated axes */
+    img._IsPowerOfTwo = GL_TRUE;
+    img.TexFormat = &_mesa_texformat_rgba;
+    img.FetchTexelc = fetch_rgba;
+    img.Data = data;
+    for (i = 0; i < sizeof(data)/sizeof(data[0]); ++i)
+        data[i] = (GLchan) ((i*79+37) & 255);
+    swrast->TextureDirectDisabled = GL_FALSE;
+    swrast->TextureSimdDisabled = GL_FALSE;
+    sample = _swrast_choose_texture_sample_func(ctx, &obj);
+    for (axis = 0; axis < 2; ++axis)
+        for (edge = -32; edge <= 32; ++edge)
+            for (batch = 0; batch < 4; ++batch) {
+                fi_type u;
+#ifdef DEBUG
+                /* DEBUG asserts the scalar floor trick's useful range;
+                 * only release builds permit these extreme weights. */
+                if (batch >= 2) continue;
+#endif
+                /* Exact boundaries and nearby float encodings at both
+                 * signs, then large repeated coordinates near 2^22. */
+                u.f = batch == 0 ? edge + 0.5f : batch == 1 ? edge + 0.25f :
+                      (batch == 2 ? -4194304.0f : 4194304.0f) + edge;
+                for (i = 0; i < SAMPLES; ++i) {
+                    fi_type adjacent;
+                    GLuint bits = (GLuint) u.i + i - SAMPLES/2;
+                    memcpy(&adjacent, &bits, sizeof(bits));
+                    coords[i][axis] = adjacent.f / (axis ? img.Height2 : img.Width2);
+                    coords[i][1-axis] = (GLfloat) ((int) i - 60) * .03125f;
+                    coords[i][2] = 0;
+                    coords[i][3] = 1;
+                }
+                swrast->TextureRepeatDisabled = GL_TRUE;
+                sample(ctx, &obj, SAMPLES, coords, lod, reference);
+                swrast->TextureRepeatDisabled = GL_FALSE;
+                sample(ctx, &obj, SAMPLES, coords, lod, actual);
+                if (memcmp(reference, actual, sizeof(actual))) {
+                    fprintf(stderr, "Repeat coordinates: axis=%u edge=%d batch=%u\n", axis, edge, batch);
+                    return 1;
+                }
+            }
     return 0;
 }
 #endif
@@ -351,6 +426,17 @@ main(void)
     CHECK(!float_border(ctx));
 #if CHAN_BITS == 8
     CHECK(!integer_weights(ctx));
+    CHECK(!repeat_coordinates(ctx));
+#if !defined(DEBUG) && defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    {
+        static const int rounds[] = {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+        int saved = fegetround();
+        unsigned r;
+        for (r = 0; r < sizeof(rounds)/sizeof(rounds[0]); ++r)
+            if (fesetround(rounds[r]) == 0) CHECK(!repeat_coordinates(ctx));
+        if (saved != -1) fesetround(saved);
+    }
+#endif
 #endif
     for (size = 0; size < sizeof(sizes)/sizeof(sizes[0]); ++size)
         for (border = 0; border < 2; ++border)

@@ -428,9 +428,10 @@ int main(int argc, char **argv)
     int direct = argc == 2 && !strcmp(argv[1], "--direct");
     int sampler = argc == 2 && !strcmp(argv[1], "--sampler");
     int filter = argc == 2 && !strcmp(argv[1], "--filter");
+    int repeat = argc == 2 && !strcmp(argv[1], "--repeat");
     int lod = argc == 2 && !strcmp(argv[1], "--lod");
-    if (argc != 1 && !scalar && !direct && !sampler && !filter && !lod) {
-        fprintf(stderr, "usage: %s [--scalar|--direct|--sampler|--filter|--lod]\n", argv[0]);
+    if (argc != 1 && !scalar && !direct && !sampler && !filter && !lod && !repeat) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--sampler|--filter|--lod|--repeat]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -447,16 +448,18 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            if (!sampler && !filter && !lod) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
+            if (!sampler && !filter && !lod && !repeat) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0");
             if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
             if (sampler) _putenv_s("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1");
             if (filter) _putenv_s("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1");
+            if (repeat) _putenv_s("OSMESA_DISABLE_REPEAT_SAMPLER", enabled ? "0" : "1");
             if (lod) _putenv_s("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1");
 #else
-            if (!sampler && !filter && !lod) setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
+            if (!sampler && !filter && !lod && !repeat) setenv("OSMESA_SHADER_KERNEL", enabled || direct ? "1" : "0", 1);
             if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
             if (sampler) setenv("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1", 1);
             if (filter) setenv("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1", 1);
+            if (repeat) setenv("OSMESA_DISABLE_REPEAT_SAMPLER", enabled ? "0" : "1", 1);
             if (lod) setenv("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);

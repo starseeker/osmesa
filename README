@@ -914,6 +914,67 @@ four CAD/SG images match both across backends and against the preceding
 stage. Exported library symbols remain unchanged. MSVC execution is not
 validated locally; its conservative fallbacks remain in place.
 
+Hoist repeat-sampler setup out of the texel loop, 2026-10-09
+
+Canonical RGBA8 images with GL_LINEAR filtering, power-of-two dimensions,
+GL_REPEAT on both axes and no border now use a dedicated span/packet loop.
+The current image layout and SIMD choice are resolved once, and dimensions
+and row stride are copied before the loop. Per-texel context accesses and
+filter dispatch no longer inhibit loop-invariant setup. Coordinates,
+IFLOOR, fractional weights and SSE2 channel rounding retain their existing
+rules. Other formats, wrap modes, borders, fetch overrides and scalar
+builds use the established paths. Padded rows remain supported.
+
+OSMESA_DISABLE_REPEAT_SAMPLER=1 restores the preceding loop while retaining
+SIMD channel filtering. OSMESA_DISABLE_TEXTURE_SIMD also disables the new
+loop. Both choices are read at context creation; texture state and layout
+are inspected at every sampler invocation, without shader relinking.
+
+The internal filter fixture now checks all 65,537 integer weights in both
+GL_REPEAT and GL_CLAMP_TO_EDGE. Two axes, six anchors and four execution
+settings yield 6,291,552 independently checked samples per 8-bit fixture,
+including unaligned texels at allocation ends. Additional comparisons
+cover adjacent float encodings at texel boundaries, large repeated
+coordinates, padded rows and four rounding modes, retaining the previous
+sampler's behavior. Public --repeat comparisons cover VM, kernel and native
+requests across sampler/filter changes, masks and byte/float framebuffers.
+
+A paired-S/T SIMD prototype reduced instructions but regressed elapsed
+time in these short shader packets. The retained loop hoists setup while
+keeping the existing coordinate arithmetic; wider coordinate batching
+still needs evidence of an elapsed improvement before replacing it.
+
+Six repetitions pinned to CPU 2 compare the saved db16702 library with
+both settings in the final build, covering all six backend orders. Native
+requests render 1024x768 for 36 timed frames after three warm-ups on grid 1,
+and 18 frames after two warm-ups on grid 32. Median costs are ns/pixel:
+
+Workload / grid                          Parent   Disabled    Enabled
+------------------------------------- -------- ---------- ----------
+GLSL linear lookup / 1                   41.02      39.72      37.27
+GLSL two lookups plus arithmetic / 1     76.39      75.03      74.73
+Classic texture control / 1              20.71      19.64      20.02
+GLSL linear lookup / 32                  59.05      53.15      55.98
+GLSL two lookups plus arithmetic / 32    96.61      90.07      97.08
+Classic texture control / 32             25.95      25.09      24.32
+
+All per-mode hashes match. The classic mode is an unchanged throughput
+control; its framebuffer differs from GLSL. Instructions fall by 2.1%/2.3%
+for GLSL lookup/arithmetic on grid 1 and 1.6%/1.9% on grid 32. Large-triangle
+lookup time improves against both controls, but the other elapsed results
+are mixed, including regressions against the disabled-loop control on
+grid 32. Even the unchanged classic control varies. This stage does not
+establish a general texture throughput gain or parity with classic.
+
+All 55 JIT and 42 non-JIT CTests pass, including three public repeat-loop
+comparisons. Ten focused ASan/UBSan fixtures pass. Standalone Clang with
+native ISA flags and DEBUG, and GCC with x87 evaluation also pass. The
+float-border fixture now rounds its expected value to stored-float
+precision; its previous expression failed on x87 even before this change.
+Obol passes 474 tests with six existing skips per backend. Its four CAD/SG
+images match across backends and the preceding stage, and the 1,007
+exported library symbols are unchanged.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,

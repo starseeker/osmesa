@@ -202,6 +202,36 @@ lerp_channels_sse2(__m128i left, __m128i right, GLint weight)
 }
 #endif
 
+#if MESA_TEXTURE_SSE2
+static INLINE void
+lerp_rgba_2d_sse2(GLchan result[4], GLfloat a, GLfloat b,
+                  const GLchan t00[4], const GLchan t10[4],
+                  const GLchan t01[4], const GLchan t11[4])
+{
+    const GLint ia = IROUND_POS(a * ILERP_SCALE);
+    const GLint ib = IROUND_POS(b * ILERP_SCALE);
+    GLint p00, p10, p01, p11, packed;
+    __m128i left, right, horizontal, vertical;
+    /* Each source can be unaligned or the final texel of an image.
+     * Load exactly four bytes, without aliasing casts or overreads. */
+    memcpy(&p00, t00, sizeof(p00));
+    memcpy(&p10, t10, sizeof(p10));
+    memcpy(&p01, t01, sizeof(p01));
+    memcpy(&p11, t11, sizeof(p11));
+    left = _mm_unpacklo_epi32(_mm_cvtsi32_si128(p00), _mm_cvtsi32_si128(p01));
+    right = _mm_unpacklo_epi32(_mm_cvtsi32_si128(p10), _mm_cvtsi32_si128(p11));
+    left = _mm_unpacklo_epi8(left, _mm_setzero_si128());
+    right = _mm_unpacklo_epi8(right, _mm_setzero_si128());
+    /* Round each horizontal row before the vertical interpolation,
+     * just as the scalar fixed-point lerp does. All values stay in
+     * [0,255], so signed 16-bit intermediates cannot overflow. */
+    horizontal = lerp_channels_sse2(left, right, ia);
+    vertical = lerp_channels_sse2(horizontal, _mm_srli_si128(horizontal, 8), ib);
+    packed = _mm_cvtsi128_si32(_mm_packus_epi16(vertical, vertical));
+    memcpy(result, &packed, sizeof(packed));
+}
+#endif
+
 static INLINE void
 lerp_rgba_2d_sample(GLcontext *ctx, GLchan result[4], GLfloat a, GLfloat b,
                    const GLchan t00[4], const GLchan t10[4],
@@ -209,27 +239,7 @@ lerp_rgba_2d_sample(GLcontext *ctx, GLchan result[4], GLfloat a, GLfloat b,
 {
 #if MESA_TEXTURE_SSE2
     if (!SWRAST_CONTEXT(ctx)->TextureSimdDisabled) {
-        const GLint ia = IROUND_POS(a * ILERP_SCALE);
-        const GLint ib = IROUND_POS(b * ILERP_SCALE);
-        GLint p00, p10, p01, p11, packed;
-        __m128i left, right, horizontal, vertical;
-        /* Each source can be unaligned or the final texel of an image.
-         * Load exactly four bytes, without aliasing casts or overreads. */
-        memcpy(&p00, t00, sizeof(p00));
-        memcpy(&p10, t10, sizeof(p10));
-        memcpy(&p01, t01, sizeof(p01));
-        memcpy(&p11, t11, sizeof(p11));
-        left = _mm_unpacklo_epi32(_mm_cvtsi32_si128(p00), _mm_cvtsi32_si128(p01));
-        right = _mm_unpacklo_epi32(_mm_cvtsi32_si128(p10), _mm_cvtsi32_si128(p11));
-        left = _mm_unpacklo_epi8(left, _mm_setzero_si128());
-        right = _mm_unpacklo_epi8(right, _mm_setzero_si128());
-        /* Round each horizontal row before the vertical interpolation,
-         * just as the scalar fixed-point lerp does. All values stay in
-         * [0,255], so signed 16-bit intermediates cannot overflow. */
-        horizontal = lerp_channels_sse2(left, right, ia);
-        vertical = lerp_channels_sse2(horizontal, _mm_srli_si128(horizontal, 8), ib);
-        packed = _mm_cvtsi128_si32(_mm_packus_epi16(vertical, vertical));
-        memcpy(result, &packed, sizeof(packed));
+        lerp_rgba_2d_sse2(result, a, b, t00, t10, t01, t11);
         return;
     }
 #else
@@ -1259,6 +1269,33 @@ sample_2d_linear_repeat(GLcontext *ctx, const struct gl_texture_object *tObj,
     sample_2d_linear_repeat_texels(ctx, tObj, img, direct_rgba_texels(ctx, img), texcoord, rgba);
 }
 
+#if MESA_TEXTURE_SSE2
+/* Canonical RGBA8, power-of-two, borderless GL_REPEAT only. Resolve the
+ * layout and SIMD choice before the loop, and snapshot dimensions and
+ * stride once for a packet/span. No per-texel callback or context access
+ * can inhibit loop-invariant setup in this path. Coordinates, fractional
+ * weights and channel rounding keep the established scalar/SSE2 rules. */
+static void
+sample_repeat_rgba_sse2(const struct gl_texture_image *img, const GLchan *data,
+                       GLuint count, const GLfloat texcoords[][4], GLchan rgba[][4])
+{
+    const GLint width = img->Width2, height = img->Height2;
+    const ptrdiff_t stride = 4 * (ptrdiff_t) img->RowStride;
+    GLuint k;
+    for (k = 0; k < count; ++k) {
+        GLint i0, i1, j0, j1;
+        GLfloat u, v;
+        const GLchan *row0, *row1;
+        COMPUTE_LINEAR_REPEAT_TEXEL_LOCATION(texcoords[k][0], u, width, i0, i1);
+        COMPUTE_LINEAR_REPEAT_TEXEL_LOCATION(texcoords[k][1], v, height, j0, j1);
+        row0 = data + stride * j0;
+        row1 = data + stride * j1;
+        lerp_rgba_2d_sse2(rgba[k], FRAC(u), FRAC(v), row0 + 4*i0, row0 + 4*i1,
+                         row1 + 4*i0, row1 + 4*i1);
+    }
+}
+#endif
+
 
 
 static void
@@ -1400,6 +1437,13 @@ sample_linear_2d(GLcontext *ctx,
 	tObj->WrapT == GL_REPEAT &&
 	image->Border == 0 &&
 	image->_IsPowerOfTwo) {
+#if MESA_TEXTURE_SSE2
+        if (data && !SWRAST_CONTEXT(ctx)->TextureSimdDisabled &&
+            !SWRAST_CONTEXT(ctx)->TextureRepeatDisabled) {
+            sample_repeat_rgba_sse2(image, data, n, texcoords, rgba);
+            return;
+        }
+#endif
 	for (i=0; i<n; i++) {
 	    sample_2d_linear_repeat_texels(ctx, tObj, image, data, texcoords[i], rgba[i]);
 	}
