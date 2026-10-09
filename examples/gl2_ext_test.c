@@ -3301,7 +3301,9 @@ test_glsl_point_varying(int W, int H)
 	"gl_Position = gl_Vertex; v = gl_MultiTexCoord0; }";
     const char *frag =
 	"#version 110\nvarying vec4 v; void main() { gl_FragColor = v; }";
-    const GLfloat colors[2][4] = {{.25f,.5f,.75f,1}, {.75f,.125f,.25f,1}};
+    /* Both the varying's fourth component and clip-space W differ. A
+     * shader input must reach the fragment unchanged by either divide. */
+    const GLfloat colors[2][4] = {{.25f,.5f,.75f,.5f}, {.75f,.125f,.25f,.75f}};
     GLuint p = make_program(vert, frag);
     int mode, point, c, failed = 0;
     printf("Test 18c: GLSL point generic varyings\n");

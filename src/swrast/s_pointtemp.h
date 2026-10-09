@@ -120,8 +120,9 @@ NAME(GLcontext *ctx, const SWvertex *vert)
 #endif
 #if FLAGS & ATTRIBS
     span->arrayMask |= (SPAN_TEXTURE | SPAN_LAMBDA);
-    if (ctx->FragmentProgram._Active) {
-	/* Don't divide texture s,t,r by q (use TXP to do that) */
+    if (ctx->FragmentProgram._Current) {
+	/* GLSL also supplies a current program without setting the legacy
+	 * _Active flag. Shader inputs arrive unchanged; TXP handles projection. */
 	ATTRIB_LOOP_BEGIN
 	COPY_4V(attrib[attr], vert->attrib[attr]);
 	ATTRIB_LOOP_END
