@@ -45,14 +45,17 @@ program(unsigned layout)
         "gl_PointSize = gl_MultiTexCoord2.x; v = gl_Color; w = gl_MultiTexCoord1; }",
         "#version 110\nvarying vec4 v, w; void main() { gl_Position = gl_Vertex;"
         "gl_PointSize = gl_MultiTexCoord2.x; v = gl_Color; w = gl_MultiTexCoord1;"
-        "gl_TexCoord[0] = gl_MultiTexCoord0; }"
+        "gl_TexCoord[0] = gl_MultiTexCoord0; }",
+        "#version 110\nvarying vec4 v; void main() { gl_Position = gl_Vertex;"
+        "v = gl_Color; }"
     };
     const char *fragment[] = {
         "#version 110\nvoid main() { gl_FragColor = gl_Color; }",
         "#version 110\nvarying vec4 v; void main() { gl_FragColor = v; }",
         "#version 110\nvarying vec4 v, w; void main() { gl_FragColor = v*w; }",
         "#version 110\nvarying vec4 v, w; uniform sampler2D tex;"
-        "void main() { gl_FragColor = texture2D(tex, gl_TexCoord[0].xy)*v*w; }"
+        "void main() { gl_FragColor = texture2D(tex, gl_TexCoord[0].xy)*v*w; }",
+        "#version 110\nvarying vec4 v; void main() { gl_FragColor = v; }"
     };
     GLuint vs = compile(GL_VERTEX_SHADER, vertex[layout]);
     GLuint fs = compile(GL_FRAGMENT_SHADER, fragment[layout]);
@@ -127,7 +130,7 @@ int main(void)
     GLfloat *reference = malloc(PIXELS * 4 * sizeof(GLfloat));
     GLfloat *actual = malloc(PIXELS * 4 * sizeof(GLfloat));
     OSMesaContext ctx = OSMesaCreateContextExt(OSMESA_RGBA, 0, 0, 0, NULL);
-    GLuint programs[4] = {0}, texture;
+    GLuint programs[5] = {0}, texture;
     const GLubyte texels[16] = {255,255,255,255, 0,0,0,255,
                                0,0,0,255, 255,255,255,255};
     unsigned floating, pass, v, i, comparisons = 0;
@@ -147,20 +150,23 @@ int main(void)
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
         glTexEnvi(GL_POINT_SPRITE, GL_COORD_REPLACE, GL_TRUE);
-        for (v = 0; v < 4; ++v) {
+        for (v = 0; v < 5; ++v) {
             programs[v] = program(v);
             if (!programs[v]) return 1;
         }
         /* Alternate size enable, smoothing and program layouts in one
-         * context to exercise cached vertex format invalidation. */
+         * context to exercise cached vertex format invalidation. Fixed
+         * attenuation must be ignored with a user vertex shader, including
+         * when the shader leaves gl_PointSize unwritten and disabled. */
         for (pass = 0; pass < 16; ++pass) {
-            int perVertex = pass & 1, smooth = (pass / 2) & 3;
-            for (v = 0; v < 4; ++v) {
+            int smooth = (pass / 2) & 3;
+            for (v = 0; v < 5; ++v) {
+                int perVertex = v == 4 ? 0 : pass & 1;
                 unsigned differences = 0, covered = 0;
                 if (v == 3) glEnable(GL_TEXTURE_2D);
                 else glDisable(GL_TEXTURE_2D);
                 render(0, perVertex, smooth, 0, reference);
-                render(programs[v], perVertex, smooth, 0, actual);
+                render(programs[v], perVertex, smooth, (pass & 8) != 0, actual);
                 for (i = 0; i < PIXELS; ++i) {
                     covered += reference[4*i+3] != 0;
                     /* Classic smooth alpha is quantized to GLchan before
@@ -186,7 +192,7 @@ int main(void)
             }
         }
         glUseProgram(0);
-        for (v = 0; v < 4; ++v) glDeleteProgram(programs[v]);
+        for (v = 0; v < 5; ++v) glDeleteProgram(programs[v]);
         glDisable(GL_TEXTURE_2D);
         glDeleteTextures(1, &texture);
         for (pass = 0; pass < 2; ++pass) {

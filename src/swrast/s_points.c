@@ -201,22 +201,25 @@ _swrast_choose_point(GLcontext *ctx)
      * coordinates are read. Otherwise points reuse stale span scratch. */
     const GLboolean attribs = ctx->Texture._EnabledCoordUnits ||
 	ctx->FragmentProgram._Current;
-    const GLboolean programSize = ctx->VertexProgram._Current &&
-	ctx->VertexProgram._Current != ctx->VertexProgram._TnlProgram &&
-	ctx->VertexProgram.PointSizeEnabled;
+    const GLboolean vertexProgram = ctx->VertexProgram._Current &&
+	ctx->VertexProgram._Current != ctx->VertexProgram._TnlProgram;
+    /* A user shader replaces distance attenuation even when shader point
+     * sizes are disabled. Then rasterization must use glPointSize. */
+    const GLboolean vertexSize = vertexProgram ?
+	ctx->VertexProgram.PointSizeEnabled : ctx->Point._Attenuated;
 
     if (ctx->RenderMode==GL_RENDER) {
 	if (ctx->Point.PointSprite) {
 	    /* GL_ARB_point_sprite / GL_NV_point_sprite */
 	    /* XXX this might not be good enough */
-	    if (ctx->Point._Attenuated || programSize)
+	    if (vertexSize)
 		USE(atten_sprite_point);
 	    else
 		USE(sprite_point);
 	} else if (ctx->Point.SmoothFlag) {
 	    /* Smooth points */
 	    if (rgbMode) {
-		if (ctx->Point._Attenuated || programSize) {
+		if (vertexSize) {
 		    USE(atten_antialiased_rgba_point);
 		} else if (attribs) {
 		    USE(antialiased_tex_rgba_point);
@@ -226,7 +229,7 @@ _swrast_choose_point(GLcontext *ctx)
 	    } else {
 		USE(antialiased_ci_point);
 	    }
-	} else if (ctx->Point._Attenuated || programSize) {
+	} else if (vertexSize) {
 	    if (rgbMode) {
 		if (attribs) {
 		    if (ctx->Point.SmoothFlag) {

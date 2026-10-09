@@ -150,11 +150,11 @@ _tnl_InvalidateState(GLcontext *ctx, GLuint new_state)
     if (ctx->RenderMode == GL_FEEDBACK)
 	RENDERINPUTS_SET(tnl->render_inputs_bitset, _TNL_ATTRIB_TEX0);
 
-    /* _Enabled describes ARB/NV programs only; _Current also covers GLSL.
-     * An internal fixed-function replacement still uses GL point state. */
-    if (ctx->Point._Attenuated ||
-	(vp && vp != ctx->VertexProgram._TnlProgram &&
-	 ctx->VertexProgram.PointSizeEnabled))
+    /* User vertex programs replace distance attenuation. Without shader
+     * point sizes, do not copy a potentially unwritten PSIZ output.
+     * Internal fixed-function replacements still use GL point state. */
+    if (vp && vp != ctx->VertexProgram._TnlProgram ?
+	ctx->VertexProgram.PointSizeEnabled : ctx->Point._Attenuated)
 	RENDERINPUTS_SET(tnl->render_inputs_bitset, _TNL_ATTRIB_POINTSIZE);
 
     /* check for varying vars which are written by the vertex program */

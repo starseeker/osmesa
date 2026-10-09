@@ -2309,6 +2309,37 @@ against 0460d06. GCC and Clang builds pass after the fix, as do Valgrind
 with zero errors/leaks and ASan/UBSan. All 100 optimized tests and all five
 GLSL sanitizer settings pass. Point-size errors need a separate fix.
 
+Shader point sizes and fixed attenuation
+
+Vertex layout selection and point rasterizer selection now agree that a
+user vertex program replaces fixed-function distance attenuation. With
+shader point sizes disabled, they use GL point state without reading an
+unwritten gl_PointSize output. Internal fixed-function replacement
+programs retain distance attenuation. This follows ARB_vertex_shader,
+the additions to section 3.3:
+https://registry.khronos.org/OpenGL/extensions/ARB/ARB_vertex_shader.txt
+
+The point fixture now makes 172 coverage/color comparisons in byte and
+float buffers, including attenuation changes, a shader with no point-size
+output, smoothing, sprites and alternating program layouts. The expanded
+cases expose incorrect coverage before the fix. All five executor
+settings pass optimized and ASan/UBSan checks. The full non-JIT suite
+passes 76 tests; all 11 targeted optimized and sanitizer checks pass.
+Valgrind reports zero errors and no leaks in gl2_ext_test, the point
+fixture and the constant fixture after both corrections. All 1,007
+dynamic exports are unchanged.
+
+After both fixes, Obol passes 474 rendering tests with six skips under
+reference, decoded and native requests. All five shaded workloads on
+small and dense scenes produce identical images under all five executor
+settings, also matching the saved images from the VM performance stage.
+Three alternating parent/current repetitions recheck generic lighting on
+CPU 2 with native vertices, 512x512, two warmups and seven timed frames.
+The e5c5af4/current medians are 161.39/89.92 ms for 2,048 triangles and
+223.46/162.55 ms for 524,288 triangles: 44.3% and 27.3% lower frame times.
+All 12 images match the saved performance-stage images. These timing runs
+follow all builds and correctness checks.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Preserve uniform-controlled branches or specialize their inactive work
