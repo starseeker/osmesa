@@ -27,6 +27,15 @@ struct mesa_kernel_node {
     GLboolean uniform;
 };
 
+/* Live components of one input vector, or one direct-input derivative.
+ * Adapters transpose four invocations together instead of gathering each
+ * component independently. Absent components use MESA_KERNEL_NONE. */
+struct mesa_kernel_input {
+    enum mesa_kernel_op op;
+    GLuint attribute;
+    GLuint value[4];
+};
+
 struct mesa_kernel {
     struct mesa_kernel_node *nodes;
     GLuint count;
@@ -45,6 +54,9 @@ struct mesa_kernel {
     void (*native)(GLfloat (*)[4]);
     void *native_code;
     size_t native_size;
+    struct mesa_kernel_input *input_groups;
+    GLuint input_group_count;
+    GLboolean derivatives;
 };
 
 extern struct mesa_kernel *

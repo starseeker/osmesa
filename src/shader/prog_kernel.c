@@ -358,6 +358,38 @@ kernel_condition(struct kernel_builder *b, GLuint mask, GLuint component)
     return kernel_op(b, op, b->condition[component], zero, 0);
 }
 
+/* Compile immutable vector bindings after liveness has removed unused
+ * input components. Inputs and their derivatives remain separate groups. */
+static GLboolean
+kernel_group_inputs(struct mesa_kernel *k)
+{
+    GLuint group[3][VERT_ATTRIB_MAX];
+    GLuint step;
+    if (!k->input_count) return GL_TRUE;
+    k->input_groups = (struct mesa_kernel_input *)
+        malloc(k->input_count * sizeof(*k->input_groups));
+    if (!k->input_groups) return GL_FALSE;
+    memset(group, 0xff, sizeof(group));
+    for (step = 0; step < k->input_count; ++step) {
+        GLuint value = k->schedule[k->uniform_count + step];
+        const struct mesa_kernel_node *n = k->nodes + value;
+        GLuint kind = n->op - MESA_K_INPUT;
+        GLuint *slot = &group[kind][n->index];
+        struct mesa_kernel_input *input;
+        if (*slot == MESA_KERNEL_NONE) {
+            *slot = k->input_group_count++;
+            input = k->input_groups + *slot;
+            input->op = n->op;
+            input->attribute = n->index;
+            memset(input->value, 0xff, sizeof(input->value));
+        }
+        input = k->input_groups + *slot;
+        input->value[n->component] = value;
+        if (kind) k->derivatives = GL_TRUE;
+    }
+    return GL_TRUE;
+}
+
 /* Mark from observable outputs, then compact in topological order.
  * Unused components and intermediate moves disappear before execution. */
 static GLboolean
@@ -411,7 +443,7 @@ kernel_compact(struct mesa_kernel *k)
     for (i = 0; i < k->count; ++i)
         if (!k->nodes[i].uniform && k->nodes[i].op > MESA_K_PARAM)
             k->schedule[count++] = i;
-    return GL_TRUE;
+    return kernel_group_inputs(k);
 }
 
 struct mesa_kernel *
@@ -623,6 +655,7 @@ _mesa_kernel_destroy(struct mesa_kernel *kernel)
     _mesa_kernel_native_destroy(kernel);
     free(kernel->nodes);
     free(kernel->schedule);
+    free(kernel->input_groups);
     free(kernel);
 }
 

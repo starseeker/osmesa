@@ -73,6 +73,8 @@ Complete uniform-color and pass-through fragment programs can copy span
 colors directly, retaining the normal depth, stencil and blend pipeline.
 Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
+Other SSE2 packets transpose grouped live inputs and complete output
+vectors; short vertex attributes retain their OpenGL component defaults.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance and live value counts.
 The backend is opt-in while its execution and compilation costs are being
 evaluated. Unsupported programs keep the established interpreter paths.
@@ -147,6 +149,15 @@ variation, so invocation and rasterization work are still the priorities.
 Subsequent vertex-copy specialization and compact scalar output bindings
 reduce the native normal/face grid medians to 578.72/603.96 ns/pixel with
 the same grid command. This remains well above the classic pipeline.
+Grouped packet input/output then reduces the large-triangle native
+normal/face medians to 22.80/26.05 ns/pixel and the grid medians to
+561.05/565.42, with all framebuffer hashes still matching. An alternating
+five-run comparison against the vertex-copy stage (20 frames, three
+warm-up frames) gives native PoP/original-Obol/optimized-Obol vertex costs
+of 11.27/24.42/13.74 versus 12.40/26.04/15.32 ns/vertex. The same change
+regresses these SSE2-interpreter cases by about 5-9%; that overhead still
+needs attention. Moving the new metadata or retaining scalar input
+gathers for the interpreter did not remove the regression.
 
 Validation now passes all eleven CTests with the JIT build and all nine with the
 JIT disabled at build time. Compiler tests compare portable, SSE2 and
@@ -162,10 +173,15 @@ with both the existing and native backends:
   CadSubpixelProxyContracts.AuthoredWireStylesSurviveViewsAndRasterPaths
 
 Subsequent built-in uniform-structure fixes restore the shadow scene.
-The latest native run has 473 passes, six skips and only the authored-wire
-failure, which also occurs with the kernel backend disabled. Cache tests
-add concurrent execution with private scratch, retained code across
+The authored-wire assertion also requires OBOL_TEST_RENDER_BACKEND=swrast
+in the test environment even when swrast is already the selected renderer.
+With that setting, current runs pass 474 tests and skip six with both the
+existing and native backends; there are no failures. Cache tests add
+concurrent execution with private scratch, retained code across
 replacement/deletion, shared-context relinking and ARB source replacement.
+Focused short-input packet and perspective-derivative checks pass ASan
+and UBSan. The full extension executable still encounters a signed-shift
+diagnostic in the legacy blend code; it is not a sanitizer-clean suite.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
@@ -175,9 +191,9 @@ throughput claim.
 
 The next stages should address the costs the measurements leave exposed:
 
-* Specialize input/output packing for the live components. Immutable
-  program caching and render-batch uniform preludes are now implemented;
-  one-pixel spans still pay general invocation setup for four lanes.
+* Reduce invocation and interpreter overhead further. Grouped packet I/O,
+  immutable program caching and render-batch uniform preludes are now
+  implemented; one-pixel spans still execute arithmetic for four lanes.
 * Add a masked 2x2 quad adapter and then tile coverage in C. Helper lanes
   must be evaluated before coverage/depth masks suppress writes so computed
   derivatives and texture gradients have the correct neighbors. Current

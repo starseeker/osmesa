@@ -4000,6 +4000,92 @@ test_glsl_vertex_copy(int W, int H)
     }
 }
 
+/* Exercise the arithmetic packet adapter with one- through four-component
+ * arrays. The last packet ends at the allocation boundary, so sanitizer
+ * builds can detect an unconditional vec4 load from a short attribute. */
+static void
+test_glsl_vertex_packet_inputs(int W, int H)
+{
+    const char *vert =
+	"#version 110\n"
+	"attribute vec4 packed;\n"
+	"uniform float gain;\n"
+	"void main() {\n"
+	"  gl_Position = gl_Vertex;\n"
+	"  gl_FrontColor = vec4(packed.x * gain, packed.yzw) * gl_Color;\n"
+	"}\n";
+    const char *frag =
+	"#version 110\n"
+	"void main() { gl_FragColor = gl_Color; }\n";
+    GLfloat positions[8][2];
+    const GLfloat tint[4] = {1, .5f, .75f, 1};
+    GLuint program = make_program(vert, frag);
+    GLint attribute, gain;
+    int size, padded, i, c, ok = 1;
+
+    printf("Test: vertex packets with packed, padded and current inputs\n");
+    if (!program) { g_failed++; return; }
+    attribute = glGetAttribLocation(program, "packed");
+    gain = glGetUniformLocation(program, "gain");
+    if (attribute < 0 || gain < 0) {
+	glDeleteProgram(program);
+	g_failed++;
+	return;
+    }
+    for (i = 0; i < 8; ++i) {
+	positions[i][0] = 2.0f * ((i + 1) * W / 9 + .5f) / W - 1;
+	positions[i][1] = 2.0f * (H / 2 + .5f) / H - 1;
+    }
+    glUseProgram(program);
+    glBindBuffer(GL_ARRAY_BUFFER, 0);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(2, GL_FLOAT, 0, positions);
+    glColor4fv(tint);
+    glPointSize(1);
+    for (padded = 0; padded < 2; ++padded) {
+	for (size = 1; size <= 4; ++size) {
+	    int stride = padded ? 6 : size;
+	    GLfloat scale = padded ? .25f : .5f;
+	    GLfloat *values = (GLfloat *) malloc(8 * stride * sizeof(GLfloat));
+	    if (!values) { ok = 0; continue; }
+	    for (i = 0; i < 8 * stride; ++i) values[i] = -10;
+	    for (i = 0; i < 8; ++i)
+		for (c = 0; c < size; ++c)
+		    values[i * stride + c] = c == 0 ? (i + 1) / 8.0f : .5f;
+	    glEnableVertexAttribArray(attribute);
+	    glVertexAttribPointer(attribute, size, GL_FLOAT, GL_FALSE,
+				  stride * sizeof(GLfloat), values);
+	    glUniform1f(gain, scale);
+	    glClear(GL_COLOR_BUFFER_BIT);
+	    glDrawArrays(GL_POINTS, 0, 8);
+	    for (i = 0; i < 8; ++i) {
+		GLubyte px[4];
+		glReadPixels((i + 1) * W / 9, H / 2, 1, 1,
+			     GL_RGBA, GL_UNSIGNED_BYTE, px);
+		for (c = 0; c < 4; ++c) {
+		    GLfloat expected = c < size ? values[i * stride + c] :
+			(c == 3 ? 1.0f : 0.0f);
+		    expected *= tint[c] * (c == 0 ? scale : 1.0f);
+		    if (abs(px[c] - (int) (255 * expected + .5f)) > 1) ok = 0;
+		}
+	    }
+	    glDisableVertexAttribArray(attribute);
+	    free(values);
+	}
+    }
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glUseProgram(0);
+    glDeleteProgram(program);
+    if (check_gl_error("vertex packet inputs")) ok = 0;
+    if (ok)
+	printf("  PASS: short packet inputs, defaults and current color\n");
+    else {
+	fprintf(stderr, "  FAIL: vertex packet input/default handling\n");
+	g_failed++;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Test 19: GL_ARB_occlusion_query                                     */
 /* ------------------------------------------------------------------ */
@@ -4388,6 +4474,7 @@ main(void)
     test_glsl_obol_pop_specialized(W, H);
     test_glsl_vertex_batch_tail(W, H);
     test_glsl_vertex_copy(W, H);
+    test_glsl_vertex_packet_inputs(W, H);
     test_occlusion_query(W, H);
     test_framebuffer_srgb(W, H);
     test_texture_integer(W, H);

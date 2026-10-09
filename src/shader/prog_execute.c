@@ -916,16 +916,145 @@ _mesa_execute_fast_fragment_span(const struct gl_program_fast *program,
     return GL_FALSE;
 }
 
+#if MESA_FAST_PROGRAM_SIMD
+/* Mesa supplies short vertex attributes as tightly packed arrays too.
+ * Only a size-four attribute permits an unconditional four-float load. */
+static INLINE __m128
+fast_kernel_load_vertex(const GLfloat *src, GLuint size)
+{
+    if (size == 4) return _mm_loadu_ps(src);
+    return _mm_set_ps(1.0f, size > 2 ? src[2] : 0.0f,
+                     size > 1 ? src[1] : 0.0f, size ? src[0] : 0.0f);
+}
+
 static void
-fast_kernel_fragment(const struct gl_program_fast *program,
-                     const GLuint columns[4])
+fast_kernel_vertex_inputs(const struct gl_program_fast *program, GLuint base,
+    const GLuint *binding, const GLuint *sizes, const GLuint *strides,
+    const GLubyte *const *data)
 {
     const struct mesa_kernel *k = program->kernel;
+    GLuint group, c;
+    for (group = 0; group < k->input_group_count; ++group) {
+        const struct mesa_kernel_input *input = k->input_groups + group;
+        GLuint slot = binding[input->attribute];
+        GLuint stride = strides[slot], size = sizes[slot];
+        const GLubyte *src = data[slot] + base * stride;
+        __m128 v[4];
+        if (!stride) {
+            /* Current attributes are constant over this vertex batch. */
+            const GLfloat *value = (const GLfloat *) src;
+            for (c = 0; c < 4; ++c)
+                if (input->value[c] != MESA_KERNEL_NONE)
+                    _mm_storeu_ps(program->kernelValues[input->value[c]],
+                        _mm_set1_ps(c < size ? value[c] :
+                                    (c == 3 ? 1.0f : 0.0f)));
+            continue;
+        }
+        v[0] = fast_kernel_load_vertex((const GLfloat *) src, size);
+        v[1] = fast_kernel_load_vertex((const GLfloat *) (src + stride), size);
+        v[2] = fast_kernel_load_vertex((const GLfloat *) (src + 2 * stride), size);
+        v[3] = fast_kernel_load_vertex((const GLfloat *) (src + 3 * stride), size);
+        _MM_TRANSPOSE4_PS(v[0], v[1], v[2], v[3]);
+        for (c = 0; c < 4; ++c)
+            if (input->value[c] != MESA_KERNEL_NONE)
+                _mm_storeu_ps(program->kernelValues[input->value[c]], v[c]);
+    }
+}
+
+static void
+fast_kernel_fragment_inputs(const struct gl_program_fast *program,
+                            const GLuint columns[4])
+{
+    const struct mesa_kernel *k = program->kernel;
+    const struct gl_program_machine *machine = program->machine;
+    GLuint group, c;
+    __m128 inverseQ = _mm_setzero_ps();
+    if (k->derivatives) {
+        const GLfloat (*wpos)[4] = machine->Attribs[FRAG_ATTRIB_WPOS];
+        inverseQ = _mm_div_ps(_mm_set1_ps(1.0f),
+            _mm_set_ps(wpos[columns[3]][3], wpos[columns[2]][3],
+                       wpos[columns[1]][3], wpos[columns[0]][3]));
+    }
+    for (group = 0; group < k->input_group_count; ++group) {
+        const struct mesa_kernel_input *input = k->input_groups + group;
+        const GLfloat (*src)[4] = machine->Attribs[input->attribute];
+        __m128 v[4];
+        v[0] = _mm_loadu_ps(src[columns[0]]);
+        v[1] = _mm_loadu_ps(src[columns[1]]);
+        v[2] = _mm_loadu_ps(src[columns[2]]);
+        v[3] = _mm_loadu_ps(src[columns[3]]);
+        _MM_TRANSPOSE4_PS(v[0], v[1], v[2], v[3]);
+        if (input->op == MESA_K_INPUT) {
+            for (c = 0; c < 4; ++c)
+                if (input->value[c] != MESA_KERNEL_NONE)
+                    _mm_storeu_ps(program->kernelValues[input->value[c]], v[c]);
+        } else {
+            const GLfloat (*derivative)[4] = input->op == MESA_K_DDX ?
+                (const GLfloat (*)[4]) machine->DerivX :
+                (const GLfloat (*)[4]) machine->DerivY;
+            __m128 dq = _mm_set1_ps(derivative[FRAG_ATTRIB_WPOS][3]);
+            for (c = 0; c < 4; ++c)
+                if (input->value[c] != MESA_KERNEL_NONE) {
+                    /* Preserve the span interpreter's operation order. */
+                    __m128 value = _mm_sub_ps(
+                        _mm_set1_ps(derivative[input->attribute][c]),
+                        _mm_mul_ps(v[c], dq));
+                    _mm_storeu_ps(program->kernelValues[input->value[c]],
+                                  _mm_mul_ps(value, inverseQ));
+                }
+        }
+    }
+}
+#endif
+
+static void
+fast_kernel_store_packet(const struct gl_program_fast *program,
+    const GLuint values[4], GLubyte *output, GLuint stride)
+{
+    GLuint lane, c;
+#if MESA_FAST_PROGRAM_SIMD
+    if (program->kernel->simd &&
+        values[0] != MESA_KERNEL_NONE && values[1] != MESA_KERNEL_NONE &&
+        values[2] != MESA_KERNEL_NONE && values[3] != MESA_KERNEL_NONE) {
+        __m128 x = _mm_loadu_ps(program->kernelValues[values[0]]);
+        __m128 y = _mm_loadu_ps(program->kernelValues[values[1]]);
+        __m128 z = _mm_loadu_ps(program->kernelValues[values[2]]);
+        __m128 w = _mm_loadu_ps(program->kernelValues[values[3]]);
+        _MM_TRANSPOSE4_PS(x, y, z, w);
+        _mm_storeu_ps((GLfloat *) output, x);
+        _mm_storeu_ps((GLfloat *) (output + stride), y);
+        _mm_storeu_ps((GLfloat *) (output + 2 * stride), z);
+        _mm_storeu_ps((GLfloat *) (output + 3 * stride), w);
+        return;
+    }
+#endif
+    /* Partial outputs must leave their unwritten components untouched. */
+    for (lane = 0; lane < 4; ++lane) {
+        GLfloat *dst = (GLfloat *) (output + lane * stride);
+        for (c = 0; c < 4; ++c)
+            if (values[c] != MESA_KERNEL_NONE)
+                dst[c] = program->kernelValues[values[c]][lane];
+    }
+}
+
+static void
+fast_kernel_fragment(const struct gl_program_fast *program,
+                     const GLuint columns[4], GLboolean single)
+{
+    const struct mesa_kernel *k = program->kernel;
+    const GLuint lanes = single ? 1 : 4;
     GLuint step, lane;
+#if MESA_FAST_PROGRAM_SIMD
+    if (k->simd && !single) {
+        fast_kernel_fragment_inputs(program, columns);
+        _mesa_kernel_execute(k, program->kernelValues);
+        return;
+    }
+#endif
     for (step = 0; step < k->input_count; ++step) {
         GLuint i = k->schedule[k->uniform_count + step];
         const struct mesa_kernel_node *n = k->nodes + i;
-        for (lane = 0; lane < 4; ++lane) {
+        for (lane = 0; lane < lanes; ++lane) {
             const struct gl_program_machine *machine = program->machine;
             GLfloat value = machine->Attribs[n->index][columns[lane]]
                                             [n->component];
@@ -940,6 +1069,11 @@ fast_kernel_fragment(const struct gl_program_fast *program,
             }
             program->kernelValues[i][lane] = value;
         }
+        /* Scalar tails still execute a packet, but input gathering and
+         * derivative divisions need only be done for its one live lane. */
+        if (single)
+            for (lane = 1; lane < 4; ++lane)
+                program->kernelValues[i][lane] = program->kernelValues[i][0];
     }
     _mesa_kernel_execute(k, program->kernelValues);
 }
@@ -962,7 +1096,7 @@ fast_kernel_single(const struct gl_program_fast *program)
     } else {
         GLuint columns[4];
         for (lane = 0; lane < 4; ++lane) columns[lane] = machine->CurElement;
-        fast_kernel_fragment(program, columns);
+        fast_kernel_fragment(program, columns, GL_TRUE);
     }
     for (step = 0; step < k->output_count; ++step) {
         i = k->output_attributes[step];
@@ -1037,7 +1171,7 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
                   GLubyte *const *outputData, const GLuint *outputStrides)
 {
     const struct mesa_kernel *k = program->kernel;
-    GLuint binding[VERT_ATTRIB_MAX], base, i, lane, c, step;
+    GLuint binding[VERT_ATTRIB_MAX], base, i, lane, step;
     const GLuint batchCount = count - count % 4;
     if (!program->batchSupported || !count ||
         (numInputs && (!inputAttributes || !inputSizes ||
@@ -1061,6 +1195,12 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
         return count;
     }
     for (base = 0; base < batchCount; base += 4) {
+#if MESA_FAST_PROGRAM_SIMD
+        if (k->simd)
+            fast_kernel_vertex_inputs(program, base, binding, inputSizes,
+                                      inputStrides, inputData);
+        else
+#endif
         for (step = 0; step < k->input_count; ++step) {
             i = k->schedule[k->uniform_count + step];
             const struct mesa_kernel_node *n = k->nodes + i;
@@ -1076,15 +1216,8 @@ fast_kernel_batch(const struct gl_program_fast *program, GLuint count,
         }
         _mesa_kernel_execute(k, program->kernelValues);
         for (i = 0; i < numOutputs; ++i)
-            for (lane = 0; lane < 4; ++lane) {
-                GLfloat *dst = (GLfloat *) (outputData[i] +
-                    (base + lane) * outputStrides[i]);
-                for (c = 0; c < 4; ++c) {
-                    GLuint value = k->output[outputAttributes[i]][c];
-                    if (value != MESA_KERNEL_NONE)
-                        dst[c] = program->kernelValues[value][lane];
-                }
-            }
+            fast_kernel_store_packet(program, k->output[outputAttributes[i]],
+                outputData[i] + base * outputStrides[i], outputStrides[i]);
     }
     return batchCount;
 }
@@ -1667,16 +1800,14 @@ _mesa_execute_fast_fragment_program_simd(
     GLfloat output[4][4])
 {
     if (program && program->kernel) {
-        GLuint lane, component;
+        GLuint component;
         for (component = 0; component < 4; ++component)
             if (program->kernel->output[FRAG_RESULT_COLR][component] ==
                 MESA_KERNEL_NONE) return GL_FALSE;
-        fast_kernel_fragment(program, columns);
-        for (lane = 0; lane < 4; ++lane)
-            for (component = 0; component < 4; ++component)
-                output[lane][component] = program->kernelValues[
-                    program->kernel->output[FRAG_RESULT_COLR][component]]
-                    [lane];
+        fast_kernel_fragment(program, columns, GL_FALSE);
+        fast_kernel_store_packet(program,
+            program->kernel->output[FRAG_RESULT_COLR], (GLubyte *) output,
+            sizeof(output[0]));
         return GL_TRUE;
     }
 #if MESA_FAST_PROGRAM_SIMD
