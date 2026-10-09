@@ -429,6 +429,43 @@ constant_fragment_input(void *data, GLuint attr, GLuint c,
     return GL_TRUE;
 }
 
+static void
+store_constant_span_color(GLcontext *ctx, SWspan *span, const GLfloat color[4])
+{
+    GLuint i;
+#if CHAN_BITS == 8
+    const SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    const struct gl_framebuffer *fb = ctx->DrawBuffer;
+    GLboolean bytes = !ctx->Color.AlphaEnabled && !swrast->_FogEnabled &&
+        !(span->arrayMask & SPAN_COVERAGE) &&
+        fb->_NumColorDrawBuffers[0] == 1 &&
+        fb->_ColorDrawBuffers[0][0]->DataType == GL_UNSIGNED_BYTE;
+    GLuint c;
+    for (c = 0; bytes && c < 4; ++c)
+        bytes = color[c] >= 0.0f && color[c] <= 1.0f;
+    if (bytes) {
+        GLubyte packed[4];
+        /* No remaining operation consumes float shader colors. Convert
+         * once with the same rule as _mesa_convert_colors, then retain the
+         * usual byte blending, masking and framebuffer storage. Alpha
+         * testing, fog, coverage and non-byte buffers keep float colors. */
+        for (c = 0; c < 4; ++c)
+            UNCLAMPED_FLOAT_TO_UBYTE(packed[c], color[c]);
+        for (i = 0; i < span->end; ++i)
+            if (span->array->mask[i])
+                COPY_4UBV(span->array->color.sz1.rgba[i], packed);
+        span->array->ChanType = GL_UNSIGNED_BYTE;
+        return;
+    }
+#else
+    (void) ctx;
+#endif
+    for (i = 0; i < span->end; ++i)
+        if (span->array->mask[i])
+            COPY_4V(span->array->attribs[FRAG_ATTRIB_COL0][i], color);
+    span->array->ChanType = GL_FLOAT;
+}
+
 /* Pure kernels cannot discard or write depth. The proof and first-sample
  * evaluation precede attribute-array interpolation; successful spans still
  * pass through the ordinary alpha/depth/stencil/blend/color pipeline. */
@@ -453,10 +490,7 @@ _swrast_shade_constant_span(GLcontext *ctx, SWspan *span)
         !_mesa_execute_constant_fragment(prepare_fragment_program(ctx),
             constant_fragment_input, &inputs, color))
         return GL_FALSE;
-    for (i = 0; i < span->end; ++i)
-        if (span->array->mask[i])
-            COPY_4V(span->array->attribs[FRAG_ATTRIB_COL0][i], color);
-    span->array->ChanType = GL_FLOAT;
+    store_constant_span_color(ctx, span, color);
     span->interpMask &= ~SPAN_RGBA;
     span->arrayMask |= SPAN_RGBA;
     if (swrast->FragProgStatsEnabled) {

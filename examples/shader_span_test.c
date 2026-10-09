@@ -15,14 +15,14 @@
 #define WIDTH 97
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
-#define CASES 14
+#define CASES 16
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
     "perspective X", "perspective Y", "alpha boundary",
     "blending and order", "stencil/scissor/stipple", "shader depth",
     "discard", "signed zero", "large interpolants", "built-in color",
-    "color mask"
+    "color mask", "byte rounding boundaries", "out-of-range color"
 };
 
 struct snapshot {
@@ -70,6 +70,10 @@ program(int test)
         expression = "vec4 c = vec4(dFdx(v.x)*1.0e-36, v.yzw);";
     else if (test == 12)
         expression = "vec4 c = gl_Color*0.75;";
+    else if (test == 14)
+        expression = "vec4 c = v;";
+    else if (test == 15)
+        expression = "vec4 c = vec4(-0.2, 1.2, 0.3, 1.1);";
     snprintf(frag, sizeof(frag),
         "#version 110\nvarying vec4 v; varying vec2 uv; uniform float gain;"
         "void main() { %s %s gl_FragColor = vec4(c.rgb*gain, c.a); %s }",
@@ -110,6 +114,9 @@ vertex(int test, GLfloat x, GLfloat y, int seed)
     if (test == 11) red = 1.0e38f + 1.0e38f*u;
     glMultiTexCoord4f(GL_TEXTURE0, red, .5f, .75f,
                      seed & 1 ? .50001f : .49999f);
+    if (test == 14)
+        glMultiTexCoord4f(GL_TEXTURE0, (seed+.5f)/255, (seed+60.5f)/255,
+                          (seed+170.5f)/255, (seed+220.5f)/255);
     glMultiTexCoord2f(GL_TEXTURE1, u, v);
     glColor4f(.2f + .6f*u, .3f + .4f*v, .5f, .7f);
     glVertex4f((2*u-1)/q, (2*v-1)/q, (-.8f + .06f*(seed % 23))/q, 1/q);
@@ -179,7 +186,8 @@ render(GLuint p, int test, struct snapshot *result)
             }
         /* New uniform values and front/back facing primitives share no
          * constant-result cache; every span must use its own draw state. */
-        glUniform1f(glGetUniformLocation(p, "gain"), .6f + .07f*(i % 5));
+        glUniform1f(glGetUniformLocation(p, "gain"),
+                    test == 14 ? 1.0f : .6f + .07f*(i % 5));
         glBegin(GL_TRIANGLES);
         for (j = 0; j < 3; ++j) vertex(test, xy[2*j], xy[2*j+1], i);
         glEnd();

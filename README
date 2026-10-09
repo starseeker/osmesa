@@ -285,7 +285,7 @@ Span-invariant shading bypasses full attribute-array interpolation and
 repeated kernel evaluation. It fills float colors and keeps the existing
 alpha, depth, stencil, blending and framebuffer conversion order. The
 proof runs only for spans of at least sixteen fragments; short spans do
-not pay for input analysis. Fourteen comparisons with the optimization
+not pay for input analysis. Sixteen comparisons with the optimization
 disabled cover byte/float buffers, varying and perspective inputs, affine
 derivatives, signed zero, large interpolants, alpha boundaries, masks,
 blending, shader depth and discard. Depth, stencil and query counts must
@@ -303,6 +303,17 @@ are 49.87/49.30 in SSE2 and 27.51/27.72 in native code. One-pixel grid
 spans do not enter the proof; their measurements varied substantially,
 including the fixed-function controls, with no demonstrated improvement.
 These are focused invariant-input results, not general GLSL speedups.
+
+Constant spans now convert their color to bytes once when drawing to a
+single byte renderbuffer, provided all channels are finite and in [0,1]
+and alpha testing, fog and coverage do not require float colors. The
+normal byte blend/mask/store path remains responsible for each fragment.
+Float buffers and other cases retain float output. Additional regressions
+check byte-rounding boundaries and out-of-range colors. Five alternating
+runs pinned to one CPU (`--frames 40 --warmup 4`) reduce native normal
+shading from 4.38 to 0.77 ns/pixel, and SSE2 from 4.67 to 0.93. Pass-through
+shading falls from 4.28 to 0.66 in native code and 4.33 to 0.67 in SSE2.
+Classic lighting stays near 2.5 ns/pixel; framebuffer hashes match.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
