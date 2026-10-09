@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
- * Compare invariant shading, direct interpolation or reduced triangle
- * setup with the ordinary adapter. Read colors as floats too, so
+ * Compare invariant shading, direct interpolation, cached bindings or
+ * reduced triangle setup with the ordinary adapter. Read colors as floats too, so
  * framebuffer quantization cannot hide errors.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -282,9 +282,10 @@ int main(int argc, char **argv)
     void *framebuffer = malloc(PIXELS * 4 * sizeof(GLfloat));
     int floating, enabled, test, failures = 0;
     const int direct = argc == 2 && !strcmp(argv[1], "--direct");
+    const int plan = argc == 2 && !strcmp(argv[1], "--plan");
     const int setup = argc == 2 && !strcmp(argv[1], "--setup");
-    if (argc > 2 || (argc == 2 && !direct && !setup)) {
-        fprintf(stderr, "usage: %s [--direct|--setup]\n", argv[0]);
+    if (argc > 2 || (argc == 2 && !direct && !setup && !plan)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -293,12 +294,14 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", direct && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_DIRECT_SPANS", direct && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0", 1);
             setenv("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0", 1);
 #endif
             ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
@@ -321,8 +324,10 @@ int main(int argc, char **argv)
                     for (c = 0; c < 4; ++c) {
                         GLfloat delta = fabsf(actual->rgba[i][c] - r->rgba[i][c]);
                         /* Native scalar tails may use different RSQ rounding;
-                         * bytes remain exact, floats allow a few ulps. */
-                        if (!(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
+                         * bytes remain exact, floats allow a few ulps. Cached
+                         * bindings keep the same adapter, so compare bits. */
+                        if (plan ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                            !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))
                             ++colors;

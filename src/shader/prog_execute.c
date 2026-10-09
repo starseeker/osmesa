@@ -504,6 +504,18 @@ struct gl_fast_instruction {
     GLuint branchTarget;
 };
 
+struct fast_span_binding {
+    GLuint attribute, component;
+    GLuint value[3];
+};
+
+/* Only the mapping belongs to a program. Planes, facing and invariance
+ * proofs belong to the current span and must never survive its draw. */
+struct fast_span_plan {
+    GLuint count, facing;
+    struct fast_span_binding inputs[FRAG_ATTRIB_MAX * 4];
+};
+
 struct gl_program_fast {
     struct gl_fast_instruction *instructions;
     struct gl_program_machine *machine;
@@ -516,10 +528,62 @@ struct gl_program_fast {
     GLfloat (*kernelValues)[4];
     GLboolean kernelFragmentBatch;
     GLboolean kernelTextureSpan;
+    struct fast_span_plan *kernelSpanPlan;
     GLfloat (*kernelBlockValues)[4];
     GLuint kernelBlockPackets;
     GLcontext *ctx;
 };
+
+static struct fast_span_plan *
+fast_create_span_plan(const struct mesa_kernel *k)
+{
+    struct fast_span_plan *plan;
+    GLuint binding[FRAG_ATTRIB_MAX][4];
+    GLuint group, c;
+    if (k->quad || k->output_count != 1 ||
+        k->output_attributes[0] != FRAG_RESULT_COLR)
+        return NULL;
+    for (c = 0; c < 4; ++c)
+        if (k->output[FRAG_RESULT_COLR][c] == MESA_KERNEL_NONE)
+            return NULL;
+    plan = (struct fast_span_plan *) malloc(sizeof(*plan));
+    if (!plan) return NULL;
+    plan->count = 0;
+    plan->facing = MESA_KERNEL_NONE;
+    memset(binding, 0xff, sizeof(binding));
+    /* Preserve first-encounter order and share one numerator between an
+     * input value and its analytic derivatives, just as the span binder
+     * does. The adapter owns this plan and discards it on program changes. */
+    for (group = 0; group < k->input_group_count; ++group) {
+        const struct mesa_kernel_input *input = k->input_groups + group;
+        const GLuint attr = input->attribute;
+        const GLuint kind = input->op - MESA_K_INPUT;
+        if (attr >= FRAG_ATTRIB_MAX || kind > 2) goto unsupported;
+        for (c = 0; c < 4; ++c) {
+            GLuint slot;
+            if (input->value[c] == MESA_KERNEL_NONE) continue;
+            if (attr == FRAG_ATTRIB_FOGC && c == 1 && !kind) {
+                plan->facing = input->value[c];
+                continue;
+            }
+            if (attr < FRAG_ATTRIB_TEX0) goto unsupported;
+            slot = binding[attr][c];
+            if (slot == MESA_KERNEL_NONE) {
+                struct fast_span_binding *leaf = plan->inputs + plan->count;
+                slot = plan->count++;
+                binding[attr][c] = slot;
+                leaf->attribute = attr;
+                leaf->component = c;
+                memset(leaf->value, 0xff, sizeof(leaf->value));
+            }
+            plan->inputs[slot].value[kind] = input->value[c];
+        }
+    }
+    return plan;
+unsupported:
+    free(plan);
+    return NULL;
+}
 
 static GLboolean
 fast_opcode_supported(gl_inst_opcode opcode)
@@ -867,6 +931,11 @@ compile_kernel:
                 disable = getenv("OSMESA_DISABLE_TEXTURE_SPAN");
                 fast->kernelTextureSpan =
                     !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_SPAN_PLANS");
+                /* Allocation failure retains the per-span binder. */
+                if (fast->kernelFragmentBatch &&
+                    !(disable && disable[0] && disable[0] != '0'))
+                    fast->kernelSpanPlan = fast_create_span_plan(fast->kernel);
                 disable = getenv("OSMESA_DISABLE_TEXTURE_BLOCKS");
                 if (fast->kernelFragmentBatch && fast->kernel->texture_count &&
                     !fast->kernel->texture_color && !fast->kernel->quad &&
@@ -911,6 +980,7 @@ _mesa_destroy_fast_program(struct gl_program_fast *program)
     _mesa_kernel_cache_release(program->kernelCache);
     free(program->kernelValues);
     free(program->kernelBlockValues);
+    free(program->kernelSpanPlan);
     free(program);
 }
 

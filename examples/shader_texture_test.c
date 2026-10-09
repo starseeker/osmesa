@@ -441,13 +441,14 @@ int main(int argc, char **argv)
     int scalar = argc == 2 && !strcmp(argv[1], "--scalar");
     int direct = argc == 2 && !strcmp(argv[1], "--direct");
     int span = argc == 2 && !strcmp(argv[1], "--span");
+    int plan = argc == 2 && !strcmp(argv[1], "--plan");
     int blocks = argc == 2 && !strcmp(argv[1], "--blocks");
     int sampler = argc == 2 && !strcmp(argv[1], "--sampler");
     int filter = argc == 2 && !strcmp(argv[1], "--filter");
     int repeat = argc == 2 && !strcmp(argv[1], "--repeat");
     int lod = argc == 2 && !strcmp(argv[1], "--lod");
-    if (argc != 1 && !scalar && !direct && !span && !blocks && !sampler && !filter && !lod && !repeat) {
-        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--blocks|--sampler|--filter|--lod|--repeat]\n", argv[0]);
+    if (argc != 1 && !scalar && !direct && !span && !blocks && !plan && !sampler && !filter && !lod && !repeat) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--blocks|--plan|--sampler|--filter|--lod|--repeat]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -464,18 +465,20 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            if (!sampler && !filter && !lod && !repeat) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks ? "1" : "0");
+            if (!sampler && !filter && !lod && !repeat) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan ? "1" : "0");
             if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
             if (span) _putenv_s("OSMESA_DISABLE_TEXTURE_SPAN", enabled ? "0" : "1");
+            if (plan) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", enabled ? "0" : "1");
             if (blocks) _putenv_s("OSMESA_DISABLE_TEXTURE_BLOCKS", enabled ? "0" : "1");
             if (sampler) _putenv_s("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1");
             if (filter) _putenv_s("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1");
             if (repeat) _putenv_s("OSMESA_DISABLE_REPEAT_SAMPLER", enabled ? "0" : "1");
             if (lod) _putenv_s("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1");
 #else
-            if (!sampler && !filter && !lod && !repeat) setenv("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks ? "1" : "0", 1);
+            if (!sampler && !filter && !lod && !repeat) setenv("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan ? "1" : "0", 1);
             if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
             if (span) setenv("OSMESA_DISABLE_TEXTURE_SPAN", enabled ? "0" : "1", 1);
+            if (plan) setenv("OSMESA_DISABLE_SPAN_PLANS", enabled ? "0" : "1", 1);
             if (blocks) setenv("OSMESA_DISABLE_TEXTURE_BLOCKS", enabled ? "0" : "1", 1);
             if (sampler) setenv("OSMESA_DISABLE_DIRECT_TEXELS", enabled ? "0" : "1", 1);
             if (filter) setenv("OSMESA_DISABLE_TEXTURE_SIMD", enabled ? "0" : "1", 1);
@@ -501,7 +504,7 @@ int main(int argc, char **argv)
                     if (!enabled) continue;
                     for (i = 0; i < PIXELS; ++i) {
                         for (c = 0; c < 4; ++c)
-                            if (span || blocks ? memcmp(&r->rgba[i][c], &actual->rgba[i][c], sizeof(GLfloat)) != 0 :
+                            if (span || blocks || plan ? memcmp(&r->rgba[i][c], &actual->rgba[i][c], sizeof(GLfloat)) != 0 :
                                 !(fabsf(r->rgba[i][c]-actual->rgba[i][c]) <= (floating ? 2e-6f : 0.0f))) {
                                 if (colors < 4)
                                     fprintf(stderr, "pixel (%u,%u) channel %u: %g/%g\n",

@@ -19,6 +19,7 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
     struct fast_span_interpolant inputs[FRAG_ATTRIB_MAX * 4];
     GLuint binding[FRAG_ATTRIB_MAX][4];
     GLuint inputCount = 0, group, c, base, lane;
+    GLuint facing = MESA_KERNEL_NONE;
     GLfloat q, dq, reciprocal[4] = {0.0f};
     GLboolean fixedQ, firstPacket = GL_TRUE;
 #if SPAN_EXECUTE_BLOCKS
@@ -43,45 +44,63 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
         fixedQ = !IS_INF_OR_NAN(inverse);
         for (lane = 0; lane < 4; ++lane) reciprocal[lane] = inverse;
     }
-    /* Validate and bind every leaf before writing colors. The small plan
-     * is bounded by the attribute/component count, not framebuffer width.
-     * One numerator can feed its value and both analytic derivatives. */
-    memset(binding, 0xff, sizeof(binding));
-    for (group = 0; group < k->input_group_count; ++group) {
-        const struct mesa_kernel_input *input = k->input_groups + group;
-        const GLuint attr = input->attribute;
-        const GLuint kind = input->op - MESA_K_INPUT;
-        if (attr >= FRAG_ATTRIB_MAX || kind > 2) return GL_FALSE;
-        for (c = 0; c < 4; ++c) {
-            GLuint slot;
-            if (input->value[c] == MESA_KERNEL_NONE) continue;
-            if (attr == FRAG_ATTRIB_FOGC && c == 1 && !kind) {
-                for (lane = 0; lane < 4; ++lane)
-                    program->kernelValues[input->value[c]][lane] = span->facing;
-#if SPAN_EXECUTE_BLOCKS
-                {
-                    GLuint packet;
-                    for (packet = 0; packet < capacity; ++packet)
-                        memcpy(program->kernelBlockValues[packet * k->count + input->value[c]],
-                               program->kernelValues[input->value[c]], sizeof(program->kernelValues[0]));
-                }
-#endif
-                continue;
-            }
-            if (attr < FRAG_ATTRIB_TEX0) return GL_FALSE;
-            slot = binding[attr][c];
-            if (slot == MESA_KERNEL_NONE) {
-                slot = inputCount++;
-                binding[attr][c] = slot;
-                inputs[slot].current = span->start[attr][c];
-                inputs[slot].step = span->stepX[attr][c];
-                inputs[slot].dy = span->stepY[attr][c];
-                inputs[slot].fixed = fixedQ &&
-                    fast_span_fixed(inputs[slot].current, inputs[slot].step);
-                memset(inputs[slot].value, 0xff, sizeof(inputs[slot].value));
-            }
-            inputs[slot].value[kind] = input->value[c];
+    if (program->kernelSpanPlan) {
+        const struct fast_span_plan *plan = program->kernelSpanPlan;
+        inputCount = plan->count;
+        facing = plan->facing;
+        for (group = 0; group < inputCount; ++group) {
+            const struct fast_span_binding *leaf = plan->inputs + group;
+            struct fast_span_interpolant *dst = inputs + group;
+            dst->current = span->start[leaf->attribute][leaf->component];
+            dst->step = span->stepX[leaf->attribute][leaf->component];
+            dst->dy = span->stepY[leaf->attribute][leaf->component];
+            dst->fixed = fixedQ && fast_span_fixed(dst->current, dst->step);
+            memcpy(dst->value, leaf->value, sizeof(dst->value));
         }
+    } else {
+        /* Validate and bind every leaf before writing colors. The small plan
+         * is bounded by the attribute/component count, not framebuffer width.
+         * One numerator can feed its value and both analytic derivatives. */
+        memset(binding, 0xff, sizeof(binding));
+        for (group = 0; group < k->input_group_count; ++group) {
+            const struct mesa_kernel_input *input = k->input_groups + group;
+            const GLuint attr = input->attribute;
+            const GLuint kind = input->op - MESA_K_INPUT;
+            if (attr >= FRAG_ATTRIB_MAX || kind > 2) return GL_FALSE;
+            for (c = 0; c < 4; ++c) {
+                GLuint slot;
+                if (input->value[c] == MESA_KERNEL_NONE) continue;
+                if (attr == FRAG_ATTRIB_FOGC && c == 1 && !kind) {
+                    facing = input->value[c];
+                    continue;
+                }
+                if (attr < FRAG_ATTRIB_TEX0) return GL_FALSE;
+                slot = binding[attr][c];
+                if (slot == MESA_KERNEL_NONE) {
+                    slot = inputCount++;
+                    binding[attr][c] = slot;
+                    inputs[slot].current = span->start[attr][c];
+                    inputs[slot].step = span->stepX[attr][c];
+                    inputs[slot].dy = span->stepY[attr][c];
+                    inputs[slot].fixed = fixedQ &&
+                        fast_span_fixed(inputs[slot].current, inputs[slot].step);
+                    memset(inputs[slot].value, 0xff, sizeof(inputs[slot].value));
+                }
+                inputs[slot].value[kind] = input->value[c];
+            }
+        }
+    }
+    if (facing != MESA_KERNEL_NONE) {
+        for (lane = 0; lane < 4; ++lane)
+            program->kernelValues[facing][lane] = span->facing;
+#if SPAN_EXECUTE_BLOCKS
+        {
+            GLuint packet;
+            for (packet = 0; packet < capacity; ++packet)
+                memcpy(program->kernelBlockValues[packet * k->count + facing],
+                       program->kernelValues[facing], sizeof(program->kernelValues[0]));
+        }
+#endif
     }
     for (base = 0; base < count; base += 4) {
         const GLuint lanes = MIN2(4, count - base);

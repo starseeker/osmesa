@@ -34,8 +34,8 @@ make_program(int alternate)
 {
     const char *vertex =
         "#version 110\n"
-        "varying vec4 v; void main() { gl_Position = gl_Vertex;"
-        "gl_FrontColor = gl_Color; v = gl_Color; }\n";
+        "varying vec4 v, w; void main() { gl_Position = gl_Vertex;"
+        "gl_FrontColor = gl_Color; v = gl_MultiTexCoord0; w = gl_MultiTexCoord1; }\n";
     const char *fragment[3] = {
         "#version 110\n"
         "uniform vec4 tint;\n"
@@ -82,8 +82,16 @@ draw_and_check(const GLfloat *tint, const GLfloat *ambient, int alternate,
         glDrawPixels(WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, white);
     } else {
         glBegin(GL_QUADS);
-        glVertex2f(-1, -1); glVertex2f(1, -1);
-        glVertex2f(1, 1); glVertex2f(-1, 1);
+        glMultiTexCoord4f(GL_TEXTURE0, 0, 0, .25f, 1);
+        glMultiTexCoord4f(GL_TEXTURE1, 0, 0, .4f, .6f);
+        glVertex2f(-1, -1);
+        glMultiTexCoord4f(GL_TEXTURE0, 1, 0, .25f, 1);
+        glVertex2f(1, -1);
+        glMultiTexCoord4f(GL_TEXTURE0, 1, 1, .25f, 1);
+        glMultiTexCoord4f(GL_TEXTURE1, 0, 1, .4f, .6f);
+        glVertex2f(1, 1);
+        glMultiTexCoord4f(GL_TEXTURE0, 0, 1, .25f, 1);
+        glVertex2f(-1, 1);
         glEnd();
     }
     glReadPixels(0, 0, WIDTH, HEIGHT, GL_RGBA, GL_UNSIGNED_BYTE, image);
@@ -205,7 +213,27 @@ main(void)
         }
         for (pass = 0; pass < 6; ++pass) {
             if (pass == 3) {
+                /* Change the live input components and add derivatives.
+                 * Cached span bindings must follow the new executable in
+                 * both contexts; no span values may be retained either. */
+                const char *replacement =
+                    "#version 110\nuniform vec4 tint; uniform sampler2D tex;"
+                    "uniform vec2 scale; varying vec4 v, w;"
+                    "void main() { vec4 c = texture2D(tex, w.zw*0.25+0.1);"
+                    "float gain = v.z + dFdx(v.x)*scale.x + dFdy(w.y)*scale.y;"
+                    "gl_FragColor = c*tint*gl_LightModel.ambient*gain; }";
+                GLuint shaders[2], fs = compile(GL_FRAGMENT_SHADER, replacement);
+                GLsizei count, i;
                 GLint linked;
+                if (!fs) goto cleanup;
+                glGetAttachedShaders(programs[2], 2, &count, shaders);
+                for (i = 0; i < count; ++i) {
+                    GLint type;
+                    glGetShaderiv(shaders[i], GL_SHADER_TYPE, &type);
+                    if (type == GL_FRAGMENT_SHADER) glDetachShader(programs[2], shaders[i]);
+                }
+                glAttachShader(programs[2], fs);
+                glDeleteShader(fs);
                 glLinkProgram(programs[2]);
                 glGetProgramiv(programs[2], GL_LINK_STATUS, &linked);
                 if (!linked) goto cleanup;
@@ -220,9 +248,13 @@ main(void)
                 if (ctx == 1) {
                     glUniform1i(glGetUniformLocation(programs[2], "tex"), pass & 1);
                     glUniform4fv(glGetUniformLocation(programs[2], "tint"), 1, tint);
+                    if (pass >= 3)
+                        glUniform2f(glGetUniformLocation(programs[2], "scale"),
+                                    WIDTH*.25f, HEIGHT*.25f);
                 }
                 for (c = 0; c < 4; ++c)
-                    expected[c] = tint[c]*(texels[ctx ^ (pass & 1)][c]/255.0f);
+                    expected[c] = tint[c]*(texels[ctx ^ (pass & 1)][c]/255.0f)*
+                                  (pass >= 3 ? .75f : 1.0f);
                 if (!draw_and_check(expected, ambient[ctx], 0, 0)) goto cleanup;
             }
         }

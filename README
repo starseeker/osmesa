@@ -158,6 +158,11 @@ derivatives keep their existing adapters. Eligible texture shaders use
 the same direct interpolation path, passing actual coverage to sampler
 stages and initializing their callbacks and derivative planes once per
 span. OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1 also disables direct packets.
+Adapters cache the mapping from input components and analytic derivatives
+to kernel scratch. Each span still reads its own planes and facing state
+and proves invariance afresh. OSMESA_DISABLE_SPAN_PLANS=1 restores the
+per-span binder, which also handles allocation failure. Both paths retain
+the same interpolation arithmetic and 16-pixel minimum span length.
 Vertex programs with no varying arithmetic copy their resolved input or
 uniform components directly, including partial packets and short inputs.
 Other SSE2 packets transpose grouped live inputs and complete output
@@ -1428,14 +1433,78 @@ A separate 72-frame native texture-arithmetic profile attributes about
 interpolation and 7% to the texture callback. Both sampling and repeated
 span setup remain useful optimization targets.
 
+Persistent direct-span input bindings
+
+Fragment adapters now retain the mapping from live attribute components
+and their analytic derivatives to kernel scratch. The bounded plan holds
+only indexes; planes, facing, reciprocal W and invariance proofs still
+come from each span. Relinking destroys the adapter and its plan. The
+ordinary and texture-block adapters share these bindings while retaining
+the same interpolation order, coverage masks and first-packet handling.
+Allocation failure or OSMESA_DISABLE_SPAN_PLANS=1 retains the old binder.
+The pure texture-result adapter already binds only its sample coordinates
+and does not consume this plan.
+
+New public comparisons toggle only the plan for 27 arithmetic and 37
+texture cases, comparing both float and byte framebuffer results bit for
+bit, including coverage, depth and stencil. The shared-context lifecycle
+fixture now relinks a textured shader with different live varying
+components and analytic derivatives. All 67 JIT and 50 non-JIT CTests and
+eight targeted ASan/UBSan fixtures pass. The adapter also compiles with
+Clang in C99 mode. Obol passes 474 tests with six existing skips on each
+backend; four CAD/SG images match each other and 1f9f488. All 1,007 exports
+are unchanged.
+
+Six alternating repetitions compare the saved 1f9f488 library with this
+change on CPU 2/i7-8700K/GCC 13.3.0, requesting the native backend. Each
+run renders 1024x768 for 24 timed frames after three warm-ups on grid 1,
+and twelve frames after two warm-ups on grids 32 and 128. Builds and
+correctness tests run separately. Median ns/pixel:
+
+Workload / grid                           Parent     Cached
+------------------------------------- ---------- ----------
+GLSL linear lookup / 1                      16.52      16.46
+GLSL two lookups plus arithmetic / 1        32.13      31.94
+Classic texture control / 1                 17.06      16.93
+GLSL varying normal lighting / 1            14.61      14.51
+GLSL linear lookup / 32                     24.82      24.99
+GLSL two lookups plus arithmetic / 32       48.41      47.50
+Classic texture control / 32                19.59      19.58
+GLSL varying normal lighting / 32           26.18      25.16
+GLSL linear lookup / 128                    55.88      55.38
+GLSL two lookups plus arithmetic / 128      81.71      81.82
+Classic texture control / 128               30.18      30.01
+GLSL varying normal lighting / 128          48.88      48.68
+
+Grid-32 texture arithmetic and varying lighting improve by 1.9% and 3.9%,
+with process instruction counts down 0.4% and 1.0%. Other elapsed changes
+are below 1%, including the unchanged classic controls, and do not support
+broader speedup claims. All per-mode/grid hashes match. A separate
+three-run same-build enabled/disabled comparison reduces grid-32 lighting
+instructions by 1.1% and time by about 1%; code layout also contributes to
+the parent/current difference. The classic texture fixture still produces
+a different image and is only a throughput control.
+
+A separate three-repetition C/SSE2 comparison uses twelve timed frames
+on grid 1 and six on grids 32 and 128. Grid-32 varying lighting changes
+from 45.64 to 44.63 ns/pixel, while texture arithmetic changes from 63.49
+to 63.19. Other elapsed differences are below 1%; all hashes match.
+
+A separate trial reduced the direct-span cutoff from sixteen to four
+pixels after caching the bindings. Grid-128 texture arithmetic and varying
+lighting regressed by about 7% and 12% relative to the parent, despite
+identical hashes. The final change keeps the sixteen-pixel cutoff. Tiny
+spans still need less machine/setup and packet overhead before widening
+this path; caching the bindings alone does not solve their cost.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching and render-batch uniform preludes are now
   implemented; one-pixel spans still execute arithmetic for four lanes.
 * Extend the span-invariance proof and direct interpolation to more input
-  contracts. Evaluate persistent interpolation plans before moving ordinary
-  arithmetic shaders to tiles. Extend computed derivatives
+  contracts. Reduce per-span machine setup and packet overhead before moving
+  ordinary arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
 * Extend sampler specialization and implicit LOD for computed inputs.
