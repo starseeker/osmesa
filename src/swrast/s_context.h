@@ -238,6 +238,7 @@ typedef struct {
     unsigned long long FragProgFastSerial;
     GLboolean FragProgUniformsDirty;
     GLboolean FragProgStatsEnabled;
+    GLboolean FragProgTilesDisabled;
     unsigned long long FragProgSimdGroups;
     unsigned long long FragProgSimdFragments;
     unsigned long long FragProgSimdEligibleSpans;

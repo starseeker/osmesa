@@ -780,8 +780,11 @@ _swrast_CreateContext(GLcontext *ctx)
     swrast->AllowPixelFog = GL_TRUE;
     {
 	const char *stats = getenv("OSMESA_FRAGMENT_STATS");
+	const char *tiles = getenv("OSMESA_DISABLE_SHADER_TILES");
 	swrast->FragProgStatsEnabled =
 	    stats && stats[0] != '\0' && stats[0] != '0';
+	swrast->FragProgTilesDisabled =
+	    tiles && tiles[0] != '\0' && tiles[0] != '0';
     }
 
     /* Optimized Accum buffer */

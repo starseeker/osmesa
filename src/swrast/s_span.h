@@ -53,6 +53,7 @@
 #define SPAN_XY           0x800
 #define SPAN_MASK        0x1000
 #define SPAN_VARYING     0x2000
+#define SPAN_SHADED      0x4000  /**< shader outputs already supplied */
 /*@}*/
 
 

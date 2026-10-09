@@ -794,7 +794,7 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 			setupRight = 0;
 		    }
 		    if (lines == 0)
-			return;
+			break;  /* Still run CLEANUP_CODE for buffered spans. */
 		}
 
 		if (setupLeft && eLeft->lines > 0) {

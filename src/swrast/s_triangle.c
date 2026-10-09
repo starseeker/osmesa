@@ -39,6 +39,7 @@
 #include "s_aatriangle.h"
 #include "s_context.h"
 #include "s_feedback.h"
+#include "s_fragprog.h"
 #include "s_span.h"
 #include "s_triangle.h"
 
@@ -865,6 +866,23 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #include "s_tritemp.h"
 
 
+/* Reuse the edge walker's coverage and row interpolation setup. Adjacent
+ * even/odd rows share spatial shader quads and flush before this returns. */
+#define NAME quad_triangle
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_FOG 1
+#define INTERP_RGB 1
+#define INTERP_SPEC 1
+#define INTERP_ALPHA 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE \
+    struct sw_fragment_rows rows; \
+    _swrast_begin_fragment_tiles(ctx, &rows);
+#define RENDER_SPAN(span) _swrast_add_fragment_tile_row(ctx, &rows, &span);
+#define CLEANUP_CODE _swrast_end_fragment_tiles(ctx, &rows);
+#include "s_tritemp.h"
+
 
 
 /*
@@ -1048,6 +1066,11 @@ _swrast_choose_triangle(GLcontext *ctx)
 	    USE(ci_triangle);
 	    return;
 	}
+
+        if (_swrast_fragment_tiles_supported(ctx)) {
+            USE(quad_triangle);
+            return;
+        }
 
 	if (ctx->Texture._EnabledCoordUnits ||
 	    ctx->FragmentProgram._Current ||

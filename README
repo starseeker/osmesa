@@ -168,10 +168,11 @@ a five-run comparison against the vertex-copy stage now gives
 signed zero, subnormals, non-finite values and large integral floats;
 boundary-value tests compare all three executors with the C math result.
 
-Validation now passes all fourteen CTests with the JIT build and all eleven with the
-JIT disabled at build time. Compiler tests compare portable, SSE2 and
-native arithmetic, including register spills, divergent returns, signed
-zero, infinities and NaNs; direct tests also passed ASan and UBSan.
+Validation now passes all seventeen CTests with the JIT build and all
+thirteen with the JIT disabled at build time. Compiler tests compare
+portable, SSE2 and native arithmetic, including register spills, divergent
+returns, signed zero, infinities and NaNs; direct tests also passed ASan
+and UBSan.
 The emitter is now generated automatically from the vendored sources.
 
 Obol was built separately at revision 65dccf1c against this libosmesa.
@@ -203,8 +204,43 @@ time for 1000 draws after ten warm-up draws. Native compilation is selected
 with OSMESA_KERNEL_JIT=1; portable C with OSMESA_DISABLE_KERNEL_SIMD=1.
 Three-run medians on the same host are 141.56, 107.65 and 88.85 CPU
 ns/pixel for portable C, SSE2 and native execution, respectively.
-Each horizontal span still evaluates a helper row, so this adapter is a
-correctness foundation for tile execution, not the final raster design.
+Those measurements used one horizontal span and its helper row per call.
+Computed-derivative triangle kernels now pair the edge walker's even/odd
+rows and shade bounded 32x2 tiles. Both covered rows share one evaluation
+per quad; only missing lanes require helper interpolation. Interpolation
+cursors preserve the original row's repeated additions and quantized
+depth across tile boundaries. Output rows use the existing framebuffer
+pipeline and finish before the next primitive. No additional full-width
+attribute arrays or external dependencies are needed.
+
+Five alternating runs of the same benchmark with tiles disabled/enabled
+give 123.34/56.59 CPU ns/pixel for portable C, 90.08/39.39 for SSE2 and
+72.93/31.44 for native execution. This is about a 2.3x native improvement
+for the nonlinear derivative workload. A separate diagnostic run counts
+2102880 versus 1067616 quad executions for the same 4141056 covered shader
+invocations, including validation and warm-up draws. Ordinary fragment
+benchmark hashes still match across the existing, SSA and native backends.
+
+Set OSMESA_DISABLE_SHADER_TILES=1 to retain the single-row quad adapter.
+Ordinary horizontal kernels, points, lines, antialiased triangles and
+programs needing fixed-function fog retain their existing paths. Tiles
+currently shade before depth/stencil tests, so they can do extra work in
+occluded regions. The next raster stage should apply early tests to tile
+coverage while retaining the helper inputs needed for derivatives.
+The quad_fragments diagnostic counts triangle-covered shader invocations
+before those tests when tiles are used.
+
+shader_tile_test compares both raster paths with 16- and 24-bit depth on
+an odd-sized framebuffer. It checks smooth/flat colors, signed secondary
+color slopes, clipped/sliver triangles, uniform changes between
+primitives, blending, depth equality, shader depth, scissor, stipple,
+alpha, two-sided stencil and occlusion counts. Depth, stencil, alpha and
+query results must match exactly; RGB permits two byte levels for finite
+differences involving independently rounded row interpolants.
+The comparison corpus currently matches all output bytes exactly on the
+tested host, and the quad/tile suites pass ASan and UBSan with all three
+kernel executors. It also exposed and now covers fixes for signed
+secondary-color interpolation and signed shifts in clipping/stippling.
 
 obol_cad_render_benchmark with arguments 8 3 passed both backends, and
 all four SG/CAD perspective/orthographic RGB files were byte-identical.
@@ -217,10 +253,10 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching and render-batch uniform preludes are now
   implemented; one-pixel spans still execute arithmetic for four lanes.
-* Supply both rows of spatial quads from tile coverage in C. The initial
-  triangle-span adapter duplicates helper-row work; tile coverage should
-  remove that overhead while preserving helper evaluation and primitive
-  order. Extend computed derivatives to the other primitive adapters.
+* Add early fragment tests to the paired-row tile path, and extend it to
+  ordinary arithmetic kernels. Extend computed derivatives to the other
+  primitive adapters. The triangle edge walker still supplies coverage;
+  evaluate direct tile edge tests separately against its coverage rules.
 * Extend packet execution to texture sampling and structured loops before
   treating the native path as a general GLSL backend. Keep unsupported
   programs on the existing VM and validate each extension against it.
@@ -230,10 +266,10 @@ The next stages should address the costs the measurements leave exposed:
 
 The slang frontend, component IR, C executor and optional DynASM emitter
 provide a self-contained base for that work. A new frontend or an external
-compiler runtime is not required. The current renderer still processes
-spans. Spatial quads are now connected to triangle shading; tile
-rasterization, texture/loop kernel support and parallel tile execution
-remain future stages.
+compiler runtime is not required. Triangle spatial quads now share
+paired-row tiles; framebuffer operations still consume spans. Early tile
+tests, direct tile rasterization, texture/loop kernel support and parallel
+tile execution remain future stages.
 
 
 --------------------------------------------------------------------------------

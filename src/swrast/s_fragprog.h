@@ -28,6 +28,30 @@
 
 
 #include "s_context.h"
+#include "s_span.h"
+
+/* At most one raw row is retained, and only within its source triangle.
+ * Its arrays are shared scratch; no interpolated array data is retained. */
+struct sw_fragment_rows {
+    SWspan pending;
+    struct gl_program_fast *program;
+    GLbitfield inputs;
+    GLuint attributeCount;
+    GLubyte attributes[FRAG_ATTRIB_MAX];
+};
+
+extern GLboolean
+_swrast_fragment_tiles_supported(GLcontext *ctx);
+
+extern void
+_swrast_begin_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows);
+
+extern void
+_swrast_add_fragment_tile_row(GLcontext *ctx, struct sw_fragment_rows *rows,
+                            SWspan *span);
+
+extern void
+_swrast_end_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows);
 
 
 extern void

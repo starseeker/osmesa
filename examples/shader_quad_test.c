@@ -98,11 +98,13 @@ static void
 draw(const struct scene *scene)
 {
     if (scene->tiny) {
-        /* One covered pixel at odd x and y; every neighbor is a helper. */
+        /* One covered pixel; every neighbor is a helper. The even-row
+         * variant also checks flushing at a triangle's flat top. */
+        const GLfloat dy = scene->tiny == 2 ? -1.0f : 0.0f;
         glBegin(GL_TRIANGLES);
-        vertex(scene, 17.1f, 21.1f);
-        vertex(scene, 18.7f, 21.1f);
-        vertex(scene, 17.1f, 22.7f);
+        vertex(scene, 17.1f, 21.1f + dy);
+        vertex(scene, 18.7f, 21.1f + dy);
+        vertex(scene, 17.1f, 22.7f + dy);
         glEnd();
     } else {
         glBegin(GL_QUADS);
@@ -294,6 +296,7 @@ int main(int argc, char **argv)
         {"full"}, {"back-facing", 1},
         {"scissor", 0, 0, 0, 1}, {"stencil", 0, 0, 0, 0, 1},
         {"depth mask", 0, 0, 0, 0, 0, 1}, {"single pixel", 0, 1},
+        {"single even-row pixel", 0, 2},
         {"perspective", 0, 0, 1}, {"depth output", 0, 0, 1, 0, 0, 0, 1},
         {"multiple outputs", 0, 0, 1, 0, 0, 0, 0, 1},
         {"built-in inputs", 0, 0, 1, 0, 0, 0, 0, 0, 1}

@@ -206,26 +206,25 @@ run_scalar_fragment(GLcontext *ctx, SWspan *span,
     }
 }
 
-/* Extrapolate this primitive's interpolation planes into a spatial quad.
- * Start from a live fragment: culled array entries, and entries beyond a
- * triangle edge or the framebuffer, need not contain initialized values.
- * Actual covered inputs are copied back after helper interpolation to
- * retain the established span rounding for visible shader outputs. */
+/* Complete a spatial quad from one of its covered samples. The caller
+ * supplies every covered lane first, preserving each row's interpolation
+ * rounding. Only missing lanes are extrapolated from this primitive. */
 static void
-quad_inputs(GLcontext *ctx, const SWspan *span, GLbitfield attributes,
-            GLuint anchor, GLuint end, GLfloat inputs[FRAG_ATTRIB_MAX][4][4])
+quad_helper_inputs(GLcontext *ctx, const SWspan *span, GLbitfield attributes,
+                   GLuint anchor, GLuint coverage,
+                   GLfloat inputs[FRAG_ATTRIB_MAX][4][4])
 {
-    const GLint x = span->x + anchor, y = span->y;
-    const GLfloat q = span->array->attribs[FRAG_ATTRIB_WPOS][anchor][3];
+    const GLfloat q = inputs[FRAG_ATTRIB_WPOS][anchor][3];
     const GLfloat depthScale = 1.0f / ctx->DrawBuffer->_DepthMaxF;
-    GLuint lane, attr, c, column;
+    GLuint lane, attr, c;
     for (lane = 0; lane < 4; ++lane) {
-        const GLfloat dx = (GLint) (lane & 1) - (x & 1);
-        const GLfloat dy = (GLint) (lane >> 1) - (y & 1);
+        const GLfloat dx = (GLint) (lane & 1) - (GLint) (anchor & 1);
+        const GLfloat dy = (GLint) (lane >> 1) - (GLint) (anchor >> 1);
         const GLfloat laneQ = q + dx * span->attrStepX[FRAG_ATTRIB_WPOS][3] +
                                   dy * span->attrStepY[FRAG_ATTRIB_WPOS][3];
+        if (coverage & (1u << lane)) continue;
         for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr) {
-            const GLfloat *base = span->array->attribs[attr][anchor];
+            const GLfloat *base = inputs[attr][anchor];
             if (!(attributes & (1u << attr))) continue;
             for (c = 0; c < 4; ++c) {
                 GLfloat value;
@@ -251,22 +250,34 @@ quad_inputs(GLcontext *ctx, const SWspan *span, GLbitfield attributes,
             }
         }
     }
-    for (column = anchor; column < end; ++column) {
-        if (!span->array->mask[column]) continue;
-        lane = 2 * (y & 1) + ((span->x + column) & 1);
-        for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr) {
-            if (!(attributes & (1u << attr))) continue;
-            if (attr == FRAG_ATTRIB_FOGC)
-                inputs[attr][lane][0] = span->array->attribs[attr][column][0];
-            else
-                COPY_4V(inputs[attr][lane], span->array->attribs[attr][column]);
-        }
-    }
 }
 
-/* This adapter establishes quad semantics while retaining the span
- * framebuffer pipeline. Each row executes its adjacent helper row too;
- * a future tile rasterizer can supply coverage for both rows at once. */
+static void
+quad_inputs(GLcontext *ctx, const SWspan *span, GLbitfield attributes,
+            GLuint anchor, GLuint end, GLfloat inputs[FRAG_ATTRIB_MAX][4][4])
+{
+    GLuint column, attr, coverage = 0;
+    for (column = anchor; column < end; ++column) {
+        GLuint lane = 2 * (span->y & 1) + ((span->x + column) & 1);
+        if (!span->array->mask[column]) continue;
+        coverage |= 1u << lane;
+        for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr) {
+            if (!(attributes & (1u << attr))) continue;
+            if (attr == FRAG_ATTRIB_FOGC) {
+                inputs[attr][lane][0] = span->array->attribs[attr][column][0];
+                inputs[attr][lane][1] = 1.0f - span->facing;
+                inputs[attr][lane][2] = inputs[attr][lane][3] = 0.0f;
+            } else {
+                COPY_4V(inputs[attr][lane], span->array->attribs[attr][column]);
+            }
+        }
+    }
+    quad_helper_inputs(ctx, span, attributes,
+        2 * (span->y & 1) + ((span->x + anchor) & 1), coverage, inputs);
+}
+
+/* Fallback for unpaired rows and the diagnostic single-row path. Each
+ * row also executes its adjacent helper row to retain quad semantics. */
 static GLboolean
 run_quad_span(GLcontext *ctx, SWspan *span,
               const struct gl_fragment_program *program,
@@ -312,6 +323,304 @@ run_quad_span(GLcontext *ctx, SWspan *span,
 }
 
 
+/* The span and tile adapters share program lifetime and uniform snapshots. */
+static struct gl_program_fast *
+prepare_fragment_program(GLcontext *ctx)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    const struct gl_fragment_program *program = ctx->FragmentProgram._Current;
+    struct gl_program_machine *machine = &swrast->FragProgMachine;
+    if (swrast->FragProgFastSource != &program->Base ||
+	swrast->FragProgFastSerial != program->Base.Serial ||
+	swrast->FragProgFastInstructions != program->Base.Instructions ||
+	swrast->FragProgFastInstructionCount !=
+	    program->Base.NumInstructions) {
+	_mesa_destroy_fast_program(swrast->FragProgFast);
+	swrast->FragProgFast = _mesa_create_fast_program(
+	    ctx, &program->Base, machine);
+	swrast->FragProgFastSource = &program->Base;
+	swrast->FragProgFastInstructions = program->Base.Instructions;
+	swrast->FragProgFastInstructionCount =
+	    program->Base.NumInstructions;
+        swrast->FragProgFastSerial = program->Base.Serial;
+        swrast->FragProgUniformsDirty = GL_TRUE;
+    }
+
+    if (swrast->FragProgUniformsDirty) {
+        _mesa_prepare_fast_program(swrast->FragProgFast);
+        swrast->FragProgUniformsDirty = GL_FALSE;
+    }
+    return swrast->FragProgFast;
+}
+
+
+/* Keep the working set bounded independently of framebuffer width. The
+ * two rows occupy disjoint slices of the existing span arrays until each
+ * is submitted to the framebuffer pipeline. */
+#define FRAGMENT_TILE_WIDTH 32
+
+struct quad_row_cursor {
+    const SWspan *span;
+    GLint x;
+    GLuint z;
+    GLfloat q;
+    GLfloat value[FRAG_ATTRIB_MAX][4];
+    GLfloat specStep[3];
+#if CHAN_TYPE == GL_FLOAT
+    GLfloat color[4], colorStep[4];
+#else
+    GLfixed color[4], colorStep[4];
+#endif
+};
+
+static void
+init_quad_row(struct quad_row_cursor *cursor, const SWspan *span,
+              const struct sw_fragment_rows *rows)
+{
+    GLuint i;
+    cursor->span = span;
+    cursor->x = span->x;
+    cursor->z = (GLuint) span->z;
+    cursor->q = span->attrStart[FRAG_ATTRIB_WPOS][3];
+    for (i = 0; i < rows->attributeCount; ++i) {
+        const GLuint attr = rows->attributes[i];
+        if (attr >= FRAG_ATTRIB_TEX0)
+            COPY_4V(cursor->value[attr], span->attrStart[attr]);
+        else if (attr == FRAG_ATTRIB_FOGC)
+            cursor->value[attr][0] = span->attrStart[attr][0];
+    }
+    if (rows->inputs & FRAG_BIT_COL0) {
+        ASSIGN_4V(cursor->color, span->red, span->green, span->blue, span->alpha);
+        if (span->interpMask & SPAN_FLAT)
+            ASSIGN_4V(cursor->colorStep, 0, 0, 0, 0);
+        else
+            ASSIGN_4V(cursor->colorStep, span->redStep, span->greenStep,
+                      span->blueStep, span->alphaStep);
+    }
+    if (rows->inputs & FRAG_BIT_COL1) {
+        /* Match interpolate_specular's signed fixed-point conversion. */
+#if CHAN_BITS <= 16
+#define SPEC_FLOAT(v) (FixedToFloat(v) * (1.0f / CHAN_MAXF))
+#else
+#define SPEC_FLOAT(v) (v)
+#endif
+        cursor->value[FRAG_ATTRIB_COL1][0] = SPEC_FLOAT(span->specRed);
+        cursor->value[FRAG_ATTRIB_COL1][1] = SPEC_FLOAT(span->specGreen);
+        cursor->value[FRAG_ATTRIB_COL1][2] = SPEC_FLOAT(span->specBlue);
+        cursor->specStep[0] = SPEC_FLOAT(span->specRedStep);
+        cursor->specStep[1] = SPEC_FLOAT(span->specGreenStep);
+        cursor->specStep[2] = SPEC_FLOAT(span->specBlueStep);
+#undef SPEC_FLOAT
+        if (span->interpMask & SPAN_FLAT)
+            cursor->specStep[0] = cursor->specStep[1] = cursor->specStep[2] = 0;
+    }
+}
+
+/* Advance each covered row with the same additions and depth quantization
+ * as the span interpolators. Restarting a plane at each tile with x * step
+ * would change floating-point rounding and could break depth equality. */
+static GLuint
+sample_quad_row(GLcontext *ctx, struct quad_row_cursor *cursor,
+                const struct sw_fragment_rows *rows, GLuint lane,
+                GLfloat inputs[FRAG_ATTRIB_MAX][4][4])
+{
+    const SWspan *span = cursor->span;
+    const GLuint depth = ctx->DrawBuffer->Visual.depthBits <= 16 ?
+        (GLuint) FixedToInt((GLfixed) cursor->z) : cursor->z;
+    const GLfloat invQ = 1.0f / cursor->q;
+    GLuint i, c;
+    inputs[FRAG_ATTRIB_WPOS][lane][0] = (GLfloat) cursor->x;
+    inputs[FRAG_ATTRIB_WPOS][lane][1] = (GLfloat) span->y;
+    inputs[FRAG_ATTRIB_WPOS][lane][2] = (GLfloat) depth *
+        (1.0f / ctx->DrawBuffer->_DepthMaxF);
+    inputs[FRAG_ATTRIB_WPOS][lane][3] = cursor->q;
+    for (i = 0; i < rows->attributeCount; ++i) {
+        const GLuint attr = rows->attributes[i];
+        if (attr == FRAG_ATTRIB_COL0) {
+            for (c = 0; c < 4; ++c) {
+#if CHAN_TYPE == GL_FLOAT
+                inputs[attr][lane][c] = cursor->color[c];
+#else
+                inputs[attr][lane][c] = CHAN_TO_FLOAT((GLchan)
+                    CLAMP(FixedToChan(cursor->color[c]), 0, CHAN_MAX));
+#endif
+                cursor->color[c] += cursor->colorStep[c];
+            }
+        } else if (attr == FRAG_ATTRIB_COL1) {
+            for (c = 0; c < 3; ++c) {
+                inputs[attr][lane][c] = cursor->value[attr][c];
+                cursor->value[attr][c] += cursor->specStep[c];
+            }
+            inputs[attr][lane][3] = 0.0f;
+        } else if (attr == FRAG_ATTRIB_FOGC) {
+            inputs[attr][lane][0] = cursor->value[attr][0] / cursor->q;
+            inputs[attr][lane][1] = 1.0f - span->facing;
+            inputs[attr][lane][2] = inputs[attr][lane][3] = 0.0f;
+            cursor->value[attr][0] += span->attrStepX[attr][0];
+        } else {
+            for (c = 0; c < 4; ++c) {
+                inputs[attr][lane][c] = cursor->value[attr][c] * invQ;
+                cursor->value[attr][c] += span->attrStepX[attr][c];
+            }
+        }
+    }
+    ++cursor->x;
+    cursor->z += (GLuint) span->zStep;
+    cursor->q += span->attrStepX[FRAG_ATTRIB_WPOS][3];
+    return depth;
+}
+
+static void
+render_fragment_rows(GLcontext *ctx, const struct sw_fragment_rows *rows,
+                     const SWspan *even, const SWspan *odd)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    const struct gl_fragment_program *program = ctx->FragmentProgram._Current;
+    const GLbitfield outputsWritten = program->Base.OutputsWritten;
+    /* Even a depth-only framebuffer can run color clamping. Initialize its
+     * otherwise undefined primary output rather than reading stale scratch. */
+    const GLuint colorCount = outputsWritten & (1u << FRAG_RESULT_COLR) ?
+        1 : MAX2(1, swrast->_NumColorOutputs);
+    const GLenum chanType = swrast->SpanArrays->ChanType;
+    struct quad_row_cursor cursor[2];
+    GLfloat inputs[FRAG_ATTRIB_MAX][4][4];
+    GLfloat outputs[4][FRAG_RESULT_MAX][4];
+    const GLint ends[2] = {even->x + even->end, odd->x + odd->end};
+    /* The last quad may have an odd-width row. Do not extend the submitted
+     * span past it: a renderbuffer may read masked destination pixels too. */
+    const GLint end = MAX2(ends[0], ends[1]);
+    GLint tileX;
+    SWspan span;
+    GLuint row, output;
+
+    init_quad_row(&cursor[0], even, rows);
+    init_quad_row(&cursor[1], odd, rows);
+    init_machine(ctx, &swrast->FragProgMachine, program, even, 0);
+    span.array = swrast->SpanArrays;
+    for (tileX = MIN2(even->x, odd->x) & ~1; tileX < end;
+         tileX += FRAGMENT_TILE_WIDTH) {
+        const GLuint width = MIN2(FRAGMENT_TILE_WIDTH, end - tileX);
+        GLuint column;
+        memset(span.array->mask, 0, 2 * FRAGMENT_TILE_WIDTH);
+        memset(span.array->z, 0, 2 * FRAGMENT_TILE_WIDTH * sizeof(GLuint));
+        for (output = 0; output < colorCount; ++output)
+            memset(span.array->attribs[FRAG_ATTRIB_COL0 + output], 0,
+                   2 * FRAGMENT_TILE_WIDTH * 4 * sizeof(GLfloat));
+        ctx->_CurrentProgram = GL_FRAGMENT_PROGRAM_ARB;
+        for (column = 0; column < width; column += 2) {
+            GLuint lane, coverage = 0, anchor = 0;
+            GLboolean executed;
+            for (lane = 0; lane < 4; ++lane) {
+                const GLint x = tileX + column + (lane & 1);
+                const GLuint r = lane >> 1;
+                const GLuint index = r * FRAGMENT_TILE_WIDTH + column + (lane & 1);
+                if (x < cursor[r].span->x || x >= ends[r]) continue;
+                ASSERT(x == cursor[r].x);
+                span.array->z[index] = sample_quad_row(ctx, &cursor[r], rows,
+                                                       lane, inputs);
+                span.array->mask[index] = 1;
+                coverage |= 1u << lane;
+                anchor = lane;
+            }
+            if (!coverage) continue;
+            if (coverage != 15)
+                quad_helper_inputs(ctx, cursor[anchor >> 1].span, rows->inputs,
+                                   anchor, coverage, inputs);
+            executed = _mesa_execute_fast_fragment_quad(rows->program,
+                (const GLfloat (*)[4][4]) inputs, outputs);
+            /* Eligibility depends only on the immutable kernel selected
+             * before rasterization; execution cannot reject individual quads. */
+            ASSERT(executed);
+            (void) executed;
+            if (swrast->FragProgStatsEnabled) ++swrast->FragProgQuadGroups;
+            for (lane = 0; lane < 4; ++lane) {
+                const GLuint index = (lane >> 1) * FRAGMENT_TILE_WIDTH +
+                                     column + (lane & 1);
+                if (!(coverage & (1u << lane))) continue;
+                store_fragment_output(ctx, &span, outputsWritten, index,
+                                      (const GLfloat (*)[4]) outputs[lane]);
+                if (swrast->FragProgStatsEnabled)
+                    ++swrast->FragProgQuadFragments;
+            }
+        }
+        ctx->_CurrentProgram = 0;
+        /* Kernels accepted here have no discard, texture feedback or other
+         * side effects. Shading before fragment tests is safe. Coverage,
+         * stipple, alpha, stencil, depth, queries, MRT and blending remain
+         * the responsibility of the existing framebuffer pipeline. */
+        for (row = 0; row < 2; ++row) {
+            if (row) {
+                memcpy(span.array->mask, span.array->mask + FRAGMENT_TILE_WIDTH, width);
+                memcpy(span.array->z, span.array->z + FRAGMENT_TILE_WIDTH,
+                       width * sizeof(GLuint));
+                for (output = 0; output < colorCount; ++output)
+                    memcpy(span.array->attribs[FRAG_ATTRIB_COL0 + output],
+                           span.array->attribs[FRAG_ATTRIB_COL0 + output] +
+                               FRAGMENT_TILE_WIDTH,
+                           width * 4 * sizeof(GLfloat));
+            }
+            INIT_SPAN(span, GL_POLYGON, width, 0,
+                      SPAN_RGBA | SPAN_Z | SPAN_MASK | SPAN_SHADED);
+            span.x = tileX;
+            span.y = even->y + row;
+            span.facing = even->facing;
+            span.array->ChanType = GL_FLOAT;
+            _swrast_write_rgba_span(ctx, &span);
+        }
+    }
+    span.array->ChanType = chanType;
+}
+
+GLboolean
+_swrast_fragment_tiles_supported(GLcontext *ctx)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    if (!ctx->FragmentProgram._Current || swrast->FragProgTilesDisabled ||
+        swrast->_FogEnabled)
+        return GL_FALSE;
+    return _mesa_fast_fragment_quad_inputs(prepare_fragment_program(ctx)) != 0;
+}
+
+void
+_swrast_begin_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows)
+{
+    GLuint attr;
+    rows->pending.end = 0;
+    rows->program = prepare_fragment_program(ctx);
+    rows->inputs = _mesa_fast_fragment_quad_inputs(rows->program);
+    rows->attributeCount = 0;
+    /* WPOS is filled separately, and also supplies perspective correction. */
+    for (attr = 1; attr < FRAG_ATTRIB_MAX; ++attr)
+        if (rows->inputs & (1u << attr))
+            rows->attributes[rows->attributeCount++] = attr;
+}
+
+void
+_swrast_end_fragment_tiles(GLcontext *ctx, struct sw_fragment_rows *rows)
+{
+    if (rows->pending.end) {
+        _swrast_write_rgba_span(ctx, &rows->pending);
+        rows->pending.end = 0;
+    }
+}
+
+void
+_swrast_add_fragment_tile_row(GLcontext *ctx, struct sw_fragment_rows *rows,
+                             SWspan *span)
+{
+    if (rows->pending.end && span->y == rows->pending.y + 1) {
+        render_fragment_rows(ctx, rows, &rows->pending, span);
+        rows->pending.end = 0;
+    } else {
+        _swrast_end_fragment_tiles(ctx, rows);
+        if (span->y & 1)
+            _swrast_write_rgba_span(ctx, span);
+        else
+            rows->pending = *span;
+    }
+}
+
+
 /**
  * Run fragment program on the pixels in span from 'start' to 'end' - 1.
  */
@@ -328,26 +637,7 @@ run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
     GLboolean useSimd;
     GLuint i;
 
-    if (swrast->FragProgFastSource != &program->Base ||
-	swrast->FragProgFastSerial != program->Base.Serial ||
-	swrast->FragProgFastInstructions != program->Base.Instructions ||
-	swrast->FragProgFastInstructionCount !=
-	    program->Base.NumInstructions) {
-	_mesa_destroy_fast_program(swrast->FragProgFast);
-	swrast->FragProgFast = _mesa_create_fast_program(
-	    ctx, &program->Base, machine);
-	swrast->FragProgFastSource = &program->Base;
-	swrast->FragProgFastInstructions = program->Base.Instructions;
-	swrast->FragProgFastInstructionCount =
-	    program->Base.NumInstructions;
-        swrast->FragProgFastSerial = program->Base.Serial;
-        swrast->FragProgUniformsDirty = GL_TRUE;
-    }
-    fast = swrast->FragProgFast;
-    if (swrast->FragProgUniformsDirty) {
-        _mesa_prepare_fast_program(fast);
-        swrast->FragProgUniformsDirty = GL_FALSE;
-    }
+    fast = prepare_fragment_program(ctx);
     if (_mesa_execute_fast_fragment_span(fast, span->array->attribs,
                                          span->array->mask, start, end)) {
         if (swrast->FragProgStatsEnabled)

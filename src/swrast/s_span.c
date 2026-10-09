@@ -1307,6 +1307,9 @@ shade_texture_span(GLcontext *ctx, SWspan *span)
 {
     GLbitfield inputsRead;
 
+    if (span->arrayMask & SPAN_SHADED)
+        return;
+
     /* Determine which fragment attributes are actually needed */
     if (ctx->FragmentProgram._Current) {
 	inputsRead = ctx->FragmentProgram._Current->Base.InputsRead;
