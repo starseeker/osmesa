@@ -2147,10 +2147,100 @@ also passes ASan/UBSan under all five settings. Dynamic exports remain
 unchanged at 1,007. Obol's generic two-light shader now passes the active
 program and shader-only uniform-change checks in the shaded workload.
 
+Verified shaded Obol consumer workload
+
+examples/obol_shader_bench is a separately built C++17 consumer of Obol;
+the osmesa library and its build gain no C++ or Obol dependency. It renders
+an indexed wavy surface through SoShaderProgram and SoIndexedFaceSet with
+the actual fragment source strings exported by Obol's CAD shader catalog.
+The small vertex adapter supplies eye-space geometry, normals and color.
+This measures a synthetic shaded scene in Obol's scene graph, not a CAD
+assembly tier, retained CAD executor, model-edit or animation workload.
+
+Every shader run verifies an active linked GLSL program at geometry
+submission, changes a fragment-only light uniform and requires a large
+image change, restores that uniform and requires the exact original
+image, then checks the image again after timing. Timed frames include
+render() and buffer retrieval. Program queries, uniform probes and extra
+warmups are outside timing. Whole-scene display-list caching is disabled;
+geometry/VBO reuse remains enabled. Build instructions and executor
+controls are in examples/obol_shader_bench/README.
+
+Baseline at ee8d050 uses Obol 65dccf1c, GCC 13.3 at -O3, CPU 2 of the
+same i7-8700K, and a 512x512 RGB viewport. Three repetitions rotate backend
+order and reverse workload order on the middle repetition. Each run has
+two warmups after the uniform probes and seven measured frames. Numbers
+below are medians of the three within-run medians, in milliseconds.
+Builds, correctness checks and profiles run separately. Backend columns
+are requests: unsupported programs retain an existing VM fallback.
+Dense face-lighting repeat ranges vary by up to 17%; these medians are
+local baselines for choosing targets, not precise hardware limits.
+
+2,048 triangles (grid 32, one surface):
+
+Fragment workload        Reference VM  Fast VM  Portable C   SSE2  Native
+-----------------------  ------------  -------  ----------  -----  ------
+Authored normal lighting         42.14    17.81       34.65  23.72    8.90
+Derivative face lighting         75.77    76.03       28.06  18.60    9.13
+Generic two-light loop           161.76   161.17      163.50 162.34  163.41
+
+524,288 triangles (grid 128, 4x4 copies):
+
+Fragment workload        Reference VM  Fast VM  Portable C   SSE2  Native
+-----------------------  ------------  -------  ----------  -----  ------
+Authored normal lighting        345.57   129.17      224.21 171.54   99.71
+Derivative face lighting        379.41   165.36      181.23 138.86   88.96
+Generic two-light loop           454.16   252.44      283.33 258.83  224.65
+
+Classic one-light vertex shading takes 2.32 ms and 64.08 ms in these two
+scenes. Its lighting is per vertex, while GLSL's is per fragment; generic
+also has a second light. These are rendering-cost controls, not equal-work
+comparisons. The earlier constant-color microbenchmark remains the
+identical-image evidence for the remaining GLSL/classic pipeline gap.
+Native-requested first-render medians on grid 32 are 40.48/42.04/212.05 ms
+for normal/face/generic, versus 7.06 ms for classic, including context,
+shader and geometry setup. Warm timings do not include these costs.
+
+All five requested backends produce byte-identical PPMs for each shader
+and scene. Hashes remain stable across all repetitions. Light-color probe
+changes equal the covered pixel counts: 130,950 and 113,510 in the
+small/dense scenes. Classic images differ from GLSL.
+Obol's complete rendering suite passes 474 tests with six skips under
+both native-requested and reference configurations after the array fix.
+
+Debugger breakpoints confirm that both directional fragment shaders enter
+native code. Their component kernels have 210 and 182 nodes, respectively,
+with analytic input derivatives and no spatial-quad requirement. Generic
+fragments execute the reference VM even with native requested. The loop
+and indexed uniforms are unsupported by the component kernel; SLE and
+POW also prevent the decoded VM from accepting the complete program,
+even when the uniform-controlled branches containing them are inactive.
+Dense generic runs still benefit from the accelerated vertex stage.
+
+Separate cycle profiles of native-requested runs show different limits:
+
+* Grid-32 normal lighting spends 43.9% in generated code, 11.3% loading
+  fragment inputs, 9.5% interpolating spans and 7.3% in the kernel span
+  adapter. The current component schedule evaluates inactive arithmetic
+  arms; skipping these is a likely contributor to the decoded VM's
+  advantage over portable C/SSE2 here.
+* Dense normal lighting spends 31.2% in triangle setup and 14.4% in the
+  general float vertex emitter. Its viewport plus five vec4 fields exceeds
+  the latest hardwired emitter's four-field limit. Vertex packet execution
+  takes another 9.1%; copying and setup remain substantial targets.
+* Grid-32 generic lighting spends 94.7% in reference-VM dispatch, vector
+  register fetches and stores. Extending decoded opcode coverage is a
+  smaller next step than supporting the entire light loop in native code.
+
 The next stages should address the costs the measurements leave exposed:
 
-* Measure representative shaded Obol scenes with active shader execution
-  verified, including warm render time and output comparisons.
+* Extend decoded VM coverage to SLE and POW, then measure the real Obol
+  generic shader again. Preserve operand modifiers and scalar replication.
+* Preserve uniform-controlled branches or specialize their inactive work
+  at safe draw boundaries. Validate uniform changes and program caching;
+  inactive derivative work and unused inputs are both potential savings.
+* Extend the shaded consumer to CAD assemblies, imported models and state
+  changes; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
   unused generic exports; component-level liveness and more compact
   vertex layouts remain opportunities. Preserve built-in outputs and

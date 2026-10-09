@@ -1,0 +1,93 @@
+Shaded Obol consumer benchmark
+=============================
+
+This optional executable measures Obol scene traversal and shaded surface
+rendering through SoShaderProgram and SoIndexedFaceSet. It uses the actual
+CAD fragment-shader strings exported by the linked Obol library. A small
+vertex adapter supplies eye-space positions, normals and color from the
+Inventor geometry and matrices. All light and eye inputs use that space.
+
+This is not a SoCADAssembly tier benchmark. Obol's existing CAD benchmark
+uses wireframe boxes; its shader rendering tests permit fixed-function
+fallback. Neither alone establishes shaded GLSL application performance.
+This benchmark uses a wavy indexed triangle surface and an N-by-N array
+of translated copies. Separator render caching is disabled so traversal
+runs each frame; geometry and VBO reuse remain available. Geometry,
+camera and light state stay fixed during timing, so these runs do not
+measure the cost of edits or animation. The geometry is synthetic; the
+fragment shader text comes directly from Obol.
+
+Build separately from the osmesa project:
+
+  cmake -S examples/obol_shader_bench -B /tmp/obol-shader-bench \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DOBOL_SOURCE_DIR=/path/to/obol \
+    -DOBOL_BUILD_DIR=/path/to/obol-build \
+    -DOSMESA_LIBRARY=/path/to/osmesa-build/src/libosmesa.so
+  cmake --build /tmp/obol-shader-bench
+
+Use a matching Obol source/build pair with its OSMesa software renderer
+and exported CadShaderSources catalog. This consumer was validated on
+Linux with Obol 65dccf1c, GCC 13.3 and the shared Obol-swrast library.
+The private source catalog may change between Obol versions. C++17 is
+required for Obol's headers; osmesa's library and normal build remain C
+and gain no Obol or C++ dependency. OSMESA_INCLUDE_DIR can override the
+default headers from this checkout.
+
+Example on Linux (set the runtime library path as well as the link path):
+
+  LD_LIBRARY_PATH=/path/to/osmesa-build/src \
+    OSMESA_SHADER_KERNEL=1 OSMESA_KERNEL_JIT=1 \
+    /tmp/obol-shader-bench/obol_shader_bench \
+    --mode normal --grid 32 --instances 1 --size 512 \
+    --frames 12 --warmup 3 --output normal.ppm
+
+Modes:
+
+  normal   Authored varying normals, one directional light.
+  face     Derivative face normals, one directional light.
+  generic  Obol's general loop with one directional and one attenuated
+           positional light; dynamically indexed scalar/vector uniforms.
+  classic  Fixed-function vertex lighting with one directional light.
+
+Classic provides context for rendering cost. Its per-vertex lighting
+is not equivalent to the per-fragment shaders, and generic uses two
+lights. Do not present those mode ratios as equal-work shader overhead.
+--instances counts copies on each axis: total triangles are
+2 * grid * grid * instances * instances. --help lists bounds/defaults.
+
+Every shader run must pass these checks before reporting timing:
+
+* At geometry submission, a GLSL program is active and linked. Classic
+  instead requires no active program. The GL renderer/version are printed.
+* The image has substantial non-background coverage.
+* Changing only the fragment light-color uniform must change at least
+  half of the covered pixels. Restoring it must restore the exact image.
+* An audited render after timed frames must reproduce the initial image.
+
+The first render includes context/program/geometry setup and is reported
+separately as first_ms. Uniform probes, extra warmups and the final audit
+are outside the timed interval. Each timed frame includes render() and
+getBuffer(), including framebuffer retrieval. median_ms, min_ms and
+max_ms describe individual warm frame times. The audit callback remains
+in traversal but its GL queries are disabled during timed frames.
+
+image_hash is FNV-1a over Obol's original lower-left-first RGB bytes;
+source_hash identifies the linked fragment source (zero for classic).
+PPM output reverses rows for normal top-first image viewers. Compare
+images across backends and revisions before interpreting speed changes.
+The hash is a regression fingerprint, not a cryptographic checksum.
+
+Executor controls (clear conflicting settings between runs):
+
+  Reference VM: OSMESA_DISABLE_FAST_PROGRAM_VM=1
+  Fast VM:      OSMESA_SHADER_KERNEL=0
+  Portable C:   OSMESA_SHADER_KERNEL=1 OSMESA_DISABLE_KERNEL_SIMD=1
+  SSE2:         OSMESA_SHADER_KERNEL=1 OSMESA_KERNEL_JIT=0
+  Native:       OSMESA_SHADER_KERNEL=1 OSMESA_KERNEL_JIT=1
+
+These settings request an executor; unsupported shaders fall back.
+Verify the executor with a debugger or a separate profile before claiming
+native execution. In particular, the generic light loop is not supported
+by the component kernel. Pin timing runs to one CPU, alternate run order,
+and keep builds, correctness checks and profiles outside timing runs.
