@@ -7,6 +7,7 @@
 #include "colormac.h"
 #include "image.h"
 #include "imports.h"
+#include <fenv.h>
 
 GLfloat _mesa_ubyte_to_float_color_tab[256];
 
@@ -120,6 +121,88 @@ check(GLenum srcType, GLenum dstType, unsigned count, unsigned offset,
     return failed;
 }
 
+/* Test rounding and exceptional encodings independently of normal drawing
+ * inputs. A small odd-sized batch exercises both the last pixel and mixed
+ * channels. Scalar macros remain the oracle, including for DEBUG builds. */
+#define FLOAT_PIXELS 127
+static int
+float_batch(const GLuint bits[FLOAT_PIXELS*4], unsigned round)
+{
+    GLubyte input[FLOAT_PIXELS*16+1], actual[FLOAT_PIXELS*16+1];
+    GLubyte expected[FLOAT_PIXELS*16+1], mask[FLOAT_PIXELS];
+    unsigned i, mode;
+    memcpy(input+1, bits, FLOAT_PIXELS*16);
+    for (mode = 0; mode < 3; ++mode) {
+        const GLubyte *active = mode ? mask : NULL;
+        for (i = 0; i < FLOAT_PIXELS; ++i) mask[i] = (i%3) ? 255 : 0;
+        memset(actual, 0x5a, sizeof(actual));
+        if (mode == 2) memcpy(actual+1, input+1, FLOAT_PIXELS*16);
+        memcpy(expected, actual, sizeof(actual));
+        reference(GL_FLOAT, input+1, GL_UNSIGNED_BYTE, expected+1, FLOAT_PIXELS, active);
+#if defined(USE_IEEE) && !defined(DEBUG) && defined(FE_ALL_EXCEPT)
+        feclearexcept(FE_ALL_EXCEPT);
+#endif
+        _mesa_convert_colors(GL_FLOAT, mode == 2 ? actual+1 : input+1,
+                             GL_UNSIGNED_BYTE, actual+1, FLOAT_PIXELS, active);
+#if defined(USE_IEEE) && !defined(DEBUG) && defined(FE_INVALID) && defined(FE_OVERFLOW)
+        if (fetestexcept(FE_INVALID | FE_OVERFLOW)) {
+            fprintf(stderr, "unexpected conversion exception, round=%u mode=%u\n", round, mode);
+            return 1;
+        }
+#endif
+        if (memcmp(actual, expected, sizeof(actual))) {
+            fprintf(stderr, "float bit-pattern conversion, round=%u mode=%u\n", round, mode);
+            for (i = 0; i < FLOAT_PIXELS*4; ++i) {
+                if (actual[i+1] != expected[i+1]) {
+                    fprintf(stderr, "channel=%u bits=%08x expected=%u actual=%u\n",
+                            i, bits[i], expected[i+1], actual[i+1]);
+                    break;
+                }
+            }
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int
+float_patterns(unsigned round)
+{
+    static const GLuint edges[] = {
+        0x00000000u, 0x007fffffu, 0x00800000u, 0x3f7effffu,
+        0x3f7f0000u, 0x3f7f0001u, 0x3f7fffffu, 0x3f800000u,
+        0x7f7fffffu, 0x7f800000u, 0x7f800001u, 0x7fc00000u,
+        0x7fffffffu, 0x80000000u, 0xff800000u, 0xff800001u,
+        0xffc00000u, 0xffffffffu
+    };
+    GLuint bits[FLOAT_PIXELS*4], state = 0x91234567u;
+    unsigned i, batch, value;
+    /* DEBUG has a different scalar rule; NaN-to-integer casts in that
+     * existing rule are undefined, so its samples are finite and bounded. */
+    for (batch = 0; batch < 1024; ++batch) {
+        for (i = 0; i < FLOAT_PIXELS*4; ++i) {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            bits[i] = i < sizeof(edges)/sizeof(edges[0]) ? edges[i] : state;
+#if !defined(USE_IEEE) || defined(DEBUG)
+            bits[i] %= 0x40000000u;
+#endif
+        }
+        if (float_batch(bits, round)) return 1;
+    }
+    /* Every ideal half-step and its neighbors at single-precision ULP
+     * spacing: multiplication precision can move the actual transition. */
+    for (value = 0; value < 255; ++value) {
+        fi_type midpoint;
+        midpoint.f = ((GLfloat) value + 0.5f) / 255.0f;
+        for (i = 0; i < FLOAT_PIXELS*4; ++i)
+            bits[i] = (GLuint) midpoint.i + i - FLOAT_PIXELS*2;
+        if (float_batch(bits, round)) return 1;
+    }
+    return 0;
+}
+
 int
 main(void)
 {
@@ -142,6 +225,19 @@ main(void)
                         }
         }
     }
+    if (float_patterns(0)) return 1;
+    /* Preserve the caller's rounding mode, rather than assuming nearest.
+     * Platforms without the optional modes still run the ordinary suite. */
+#if defined(FE_TONEAREST) && defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    {
+        static const int rounds[] = {FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+        int saved = fegetround();
+        for (n = 0; n < sizeof(rounds)/sizeof(rounds[0]); ++n) {
+            if (fesetround(rounds[n]) == 0 && float_patterns(n+1)) return 1;
+        }
+        if (saved != -1) fesetround(saved);
+    }
+#endif
     printf("%u color conversion cases passed\n", cases);
     return 0;
 }

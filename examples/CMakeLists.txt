@@ -48,6 +48,17 @@ add_executable(color_convert_test color_convert_test.c ../src/main/color.c)
 target_include_directories(color_convert_test PRIVATE ../src/main ../src/glapi)
 target_link_libraries(color_convert_test ${M_LIBRARY})
 add_test(NAME osmesa_color_convert COMMAND color_convert_test)
+foreach (variant scalar debug)
+  add_executable(color_convert_test_${variant} color_convert_test.c ../src/main/color.c)
+  target_include_directories(color_convert_test_${variant} PRIVATE ../src/main ../src/glapi)
+  if (variant STREQUAL "scalar")
+    target_compile_definitions(color_convert_test_${variant} PRIVATE MESA_COLOR_SCALAR=1)
+  else ()
+    target_compile_definitions(color_convert_test_${variant} PRIVATE DEBUG=1)
+  endif ()
+  target_link_libraries(color_convert_test_${variant} ${M_LIBRARY})
+  add_test(NAME osmesa_color_convert_${variant} COMMAND color_convert_test_${variant})
+endforeach ()
 
 # Exercise the real C sampler with padded rows and driver fetch overrides
 # without exposing private library symbols. Cover all GLchan layouts and

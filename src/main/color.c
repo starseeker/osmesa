@@ -27,6 +27,69 @@
 #include "colormac.h"
 #include "image.h"
 #include "imports.h"
+#include <float.h>
+
+/* This implements the IEEE scalar macro below, including its bitwise
+ * handling of negative values and NaNs. Extended-precision evaluation
+ * and DEBUG use different rounding, so retain their scalar macros. MSVC
+ * AVX builds also retain scalar arithmetic because its intrinsics cannot
+ * express the scalar macro's compiler-controlled multiply/add contraction. */
+#if defined(USE_IEEE) && !defined(DEBUG) && \
+    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && \
+    !defined(MESA_COLOR_SCALAR) && \
+    !(defined(_MSC_VER) && !defined(__clang__) && defined(__AVX__)) && \
+    (defined(__SSE2__) || defined(_M_X64) || \
+     (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define MESA_COLOR_SSE2 1
+#else
+#define MESA_COLOR_SSE2 0
+#endif
+
+
+#if MESA_COLOR_SSE2
+static void
+float_to_ubyte(const GLubyte *input, GLubyte *output, GLuint count,
+               const GLubyte mask[])
+{
+    const __m128 scale = _mm_set1_ps(255.0F / 256.0F);
+    const __m128 bias = _mm_set1_ps(32768.0F);
+    const __m128i limit = _mm_set1_epi32(IEEE_0996 - 1);
+    const __m128i lowByte = _mm_set1_epi32(255);
+    GLuint i;
+    for (i = 0; i < count; ++i) {
+        if (!mask || mask[i]) {
+            __m128i bits, negative, high, rounded;
+            __m128 value;
+            GLuint pixel;
+            /* Load one complete pixel before writing four bytes. This
+             * supports in-place shrinking and unaligned allocation ends. */
+            memcpy(&bits, input + i * sizeof(bits), sizeof(bits));
+            negative = _mm_srai_epi32(bits, 31);
+            high = _mm_cmpgt_epi32(bits, limit);
+            /* Do not perform arithmetic on values the scalar macro clamps,
+             * especially signaling NaNs and infinities. Signed comparisons
+             * preserve its negative-NaN -> 0, positive-NaN -> 255 behavior. */
+            value = _mm_castsi128_ps(_mm_andnot_si128(
+                _mm_or_si128(negative, high), bits));
+            /* A single vector expression follows the scalar expression's
+             * FP contraction policy. In particular, Clang may fuse scalar
+             * a*b+c with FMA while keeping nested SSE intrinsics separate. */
+#if defined(__GNUC__) || defined(__clang__)
+            value = value * scale + bias;
+#else
+            value = _mm_add_ps(_mm_mul_ps(value, scale), bias);
+#endif
+            rounded = _mm_castps_si128(value);
+            rounded = _mm_and_si128(_mm_or_si128(rounded, high), lowByte);
+            rounded = _mm_packs_epi32(rounded, rounded);
+            rounded = _mm_packus_epi16(rounded, rounded);
+            pixel = (GLuint) _mm_cvtsi128_si32(rounded);
+            memcpy(output + i * sizeof(pixel), &pixel, sizeof(pixel));
+        }
+    }
+}
+#endif
 
 
 /**
@@ -115,6 +178,9 @@ _mesa_convert_colors(GLenum srcType, const GLvoid *src,
 	    break;
 	case GL_FLOAT:
 	    if (dstType == GL_UNSIGNED_BYTE) {
+#if MESA_COLOR_SSE2
+                float_to_ubyte(input, output, count, mask);
+#else
 		GLuint i;
 		for (i = 0; i < count; i++) {
 		    if (!mask || mask[i]) {
@@ -128,6 +194,7 @@ _mesa_convert_colors(GLenum srcType, const GLvoid *src,
 			memcpy(output + i * sizeof(color), color, sizeof(color));
 		    }
 		}
+#endif
 	    } else {
 		GLuint i;
 		ASSERT(dstType == GL_UNSIGNED_SHORT);

@@ -861,6 +861,59 @@ standalone Clang C99 builds with and without DEBUG. Obol passes 474 tests
 with six existing skips per backend and four unchanged CAD/SG images.
 The 1,007 exported symbols are unchanged.
 
+Vectorize float-to-byte span colors, 2026-10-09
+
+The IEEE float-to-byte converter now handles four RGBA channels together
+on compatible SSE2 builds. Integer comparisons preserve the scalar macro's
+clamps, including its handling of signed zero, infinities and signed NaNs.
+Clamped lanes become zero before arithmetic, so they cannot introduce
+invalid-operation or overflow exceptions. Each active pixel loads exactly
+16 bytes and stores four, retaining unaligned and in-place conversion.
+Other conversions and masked destinations keep their existing behavior.
+
+The multiply/add expression follows the scalar macro's compiler policy:
+GCC and Clang use one vector expression, allowing the same FMA contraction
+as scalar code. Explicit nested intrinsics would round differently at
+some byte boundaries in Clang FMA builds. DEBUG, extended-precision and
+non-SSE2 builds retain the scalar macros; MSVC AVX builds also use the
+scalar path until equivalent contraction is established there. The
+internal MESA_COLOR_SCALAR compile definition tests the portable path.
+No new library, runtime compiler or public API is needed.
+
+The numerical fixture compares the existing macros against 649,732 float
+encodings per rounding mode in three mask/overlap configurations. Samples
+include every byte-rounding boundary and adjacent ULPs, random encodings,
+signed NaNs/infinities, subnormals and clamp endpoints. Four rounding modes
+pass locally, with no invalid/overflow exceptions. Its original 3,168
+buffer/type cases remain. Standalone GCC and Clang native-ISA builds pass
+with FMA contraction enabled and disabled; GCC x87 evaluation also passes
+through the scalar fallback.
+
+Three alternating repetitions pinned to CPU 2 compare the saved library
+from commit 40d5bbb with the final build. The native-requested 1024x768
+runs use twelve timed frames and three warm-ups on grid 1, six and two on
+grid 32. Median costs are ns/pixel; all output hashes match:
+
+Workload / grid                                 Before       After
+--------------------------------------------   --------     --------
+GLSL linear lookup / 1                            29.91        27.65
+GLSL two lookups plus arithmetic / 1              56.56        54.21
+GLSL varying normal lighting / 1                  17.16        14.83
+GLSL linear lookup / 32                           39.01        36.49
+GLSL two lookups plus arithmetic / 32             67.50        65.20
+GLSL varying normal lighting / 32                 28.49        26.56
+
+Process instruction counts fall by 9.9%/5.6%/18.2% for lookup, texture
+arithmetic and varying lighting on grid 1, and 7.6%/4.6%/9.8% on grid 32.
+Compare these paired results within this session; changes in absolute
+throughput between sessions are not attributed to the code change.
+
+All 52 JIT and 40 non-JIT CTests pass, as do 18 focused ASan/UBSan fixtures.
+Obol passes 474 tests with six existing skips on each backend, and its
+four CAD/SG images match both across backends and against the preceding
+stage. Exported library symbols remain unchanged. MSVC execution is not
+validated locally; its conservative fallbacks remain in place.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
