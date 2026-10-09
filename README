@@ -2122,6 +2122,31 @@ The dense color-pass cycle profile now places the specialized emitter at
 still accounts for 36.4%; span writing and shade_texture_span account for
 13.5% and 10.3%. These remain larger targets than further format dispatch.
 
+Uniform-array storage and indexed reads
+
+A shaded Obol workload exposed incorrect generic-lighting output even on
+both existing VMs. Arrays of eight scalars or vec3 values reserved only
+two or six registers, although relative reads and uniform uploads advance
+one register per element. Uploads could overwrite neighboring uniforms
+and constants. Indexed scalar temporaries also lost their allocated
+component, and short-vector reads could overwrite a live padding lane.
+
+Uniform allocation and linking now reserve the full element stride while
+preserving logical component counts for uploads and queries. Active
+uniform enumeration reports each array/matrix once, and element locations
+use the same stride. Rejected upload types return before writing. Indexed
+reads retain scalar destination components and mask vector padding lanes.
+This changes neither the public API nor the shader executor contract.
+
+The added regression performs 384 draws covering float/int/bool scalar
+and vec2/vec3/vec4 arrays, both shader stages, all eight elements, full and
+partial tail uploads, adjacent uniform guards, live scalar temporaries,
+element queries and rejected upload types. All five executor settings
+pass. Full suites pass 99 tests with JIT and 75 without it; the GLSL suite
+also passes ASan/UBSan under all five settings. Dynamic exports remain
+unchanged at 1,007. Obol's generic two-light shader now passes the active
+program and shader-only uniform-change checks in the shaded workload.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Measure representative shaded Obol scenes with active shader execution

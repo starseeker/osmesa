@@ -46,7 +46,7 @@ struct gl_program_parameter {
     const char *Name;        /**< Null-terminated string */
     enum register_file Type; /**< PROGRAM_NAMED_PARAM, CONSTANT or STATE_VAR */
     GLenum DataType;         /**< GL_FLOAT, GL_FLOAT_VEC2, etc */
-    GLuint Size;             /**< Number of components (1..4) */
+    GLuint Size;             /**< Remaining components; matrices pad columns to 4 */
     /**
      * A sequence of STATE_* tokens and integers to identify GL state.
      */
@@ -99,6 +99,14 @@ _mesa_add_unnamed_constant(struct gl_program_parameter_list *paramList,
 extern GLint
 _mesa_add_uniform(struct gl_program_parameter_list *paramList,
 		  const char *name, GLuint size, GLenum datatype);
+
+extern GLint
+_mesa_sizeof_glsl_type(GLenum type);
+
+/* Uniform scalar/vector array elements occupy separate parameter registers.
+ * Size describes components, so it cannot by itself determine slot count. */
+extern GLuint
+_mesa_uniform_parameter_slots(const struct gl_program_parameter *parameter);
 
 extern GLint
 _mesa_add_sampler(struct gl_program_parameter_list *paramList,

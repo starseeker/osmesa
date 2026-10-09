@@ -1613,10 +1613,12 @@ emit_array_element(slang_emit_info *emitInfo, slang_ir_node *n)
 	    sourceChunk.Swizzle = SWIZZLE_NOOP;
 	    resultChunk.Index += offset / 4;
 	    resultChunk.Size = chunkSize;
-	    resultChunk.Swizzle = SWIZZLE_NOOP;
+	    /* A scalar may share a register with another live value. Keep
+	     * its allocated component, and do not write padding lanes of
+	     * vector elements over adjacent scalar temporaries. */
 
 	    inst = new_instruction(emitInfo, OPCODE_MOV);
-	    storage_to_dst_reg(&inst->DstReg, &resultChunk, WRITEMASK_XYZW);
+	    storage_to_dst_reg(&inst->DstReg, &resultChunk, (1u << chunkSize) - 1);
 	    storage_to_src_reg(&inst->SrcReg[0], &sourceChunk);
 	    inst->SrcReg[0].RelAddr = GL_TRUE;
 	}

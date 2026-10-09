@@ -372,65 +372,6 @@ copy_string(GLchar *dst, GLsizei maxLength, GLsizei *length, const GLchar *src)
 
 
 /**
- * Return size (in floats) of the given GLSL type.
- * See also _slang_sizeof_type_specifier().
- */
-static GLint
-sizeof_glsl_type(GLenum type)
-{
-    switch (type) {
-	case GL_BOOL:
-	case GL_FLOAT:
-	case GL_INT:
-	case GL_SAMPLER_1D:
-	case GL_SAMPLER_2D:
-	case GL_SAMPLER_3D:
-	case GL_SAMPLER_CUBE:
-	case GL_SAMPLER_1D_SHADOW:
-	case GL_SAMPLER_2D_SHADOW:
-	case GL_SAMPLER_2D_RECT_ARB:
-	case GL_SAMPLER_2D_RECT_SHADOW_ARB:
-	case GL_SAMPLER_1D_ARRAY_SHADOW_EXT:
-	case GL_SAMPLER_2D_ARRAY_SHADOW_EXT:
-	case GL_SAMPLER_CUBE_SHADOW_EXT:
-	    return 1;
-	case GL_BOOL_VEC2:
-	case GL_FLOAT_VEC2:
-	case GL_INT_VEC2:
-	    return 2;
-	case GL_BOOL_VEC3:
-	case GL_FLOAT_VEC3:
-	case GL_INT_VEC3:
-	    return 3;
-	case GL_BOOL_VEC4:
-	case GL_FLOAT_VEC4:
-	case GL_INT_VEC4:
-	    return 4;
-	case GL_FLOAT_MAT2:
-	    return 8;  /* 2 rows of 4, actually */
-	case GL_FLOAT_MAT3:
-	    return 12;  /* 3 rows of 4, actually */
-	case GL_FLOAT_MAT4:
-	    return 16;
-	case GL_FLOAT_MAT2x3:
-	    return 8;   /* 2 rows of 4, actually */
-	case GL_FLOAT_MAT2x4:
-	    return 8;
-	case GL_FLOAT_MAT3x2:
-	    return 12;  /* 3 rows of 4, actually */
-	case GL_FLOAT_MAT3x4:
-	    return 12;
-	case GL_FLOAT_MAT4x2:
-	    return 16;  /* 4 rows of 4, actually */
-	case GL_FLOAT_MAT4x3:
-	    return 16;  /* 4 rows of 4, actually */
-	default:
-	    return 0; /* error */
-    }
-}
-
-
-/**
  * Called via ctx->Driver.AttachShader()
  */
 void
@@ -722,7 +663,7 @@ _mesa_get_active_uniform(GLcontext *ctx, GLuint program, GLuint index,
     }
 
     ind = 0;
-    for (j = 0; j < shProg->Uniforms->NumParameters; j++) {
+    for (j = 0; j < shProg->Uniforms->NumParameters;) {
 	if (shProg->Uniforms->Parameters[j].Type == PROGRAM_UNIFORM ||
 	    shProg->Uniforms->Parameters[j].Type == PROGRAM_SAMPLER) {
 	    if (ind == index) {
@@ -731,10 +672,10 @@ _mesa_get_active_uniform(GLcontext *ctx, GLuint program, GLuint index,
 		/* found it */
 		copy_string(nameOut, maxLength, length,
 			    shProg->Uniforms->Parameters[j].Name);
-		if (size && sizeof_glsl_type(uType)) {
+		if (size && _mesa_sizeof_glsl_type(uType)) {
 		    /* convert from floats to 'type' (eg: sizeof(mat4x4)=1) */
-		    if (sizeof_glsl_type(uType))
-			*size = uSize / sizeof_glsl_type(uType);
+		    if (_mesa_sizeof_glsl_type(uType))
+			*size = uSize / _mesa_sizeof_glsl_type(uType);
 		}
 		if (type)
 		    *type = uType;
@@ -742,6 +683,8 @@ _mesa_get_active_uniform(GLcontext *ctx, GLuint program, GLuint index,
 	    }
 	    ind++;
 	}
+	j += shProg->Uniforms->Parameters[j].Type == PROGRAM_UNIFORM ?
+	    _mesa_uniform_parameter_slots(shProg->Uniforms->Parameters + j) : 1;
     }
 
     _mesa_error(ctx, GL_INVALID_VALUE, "glGetActiveUniform(index)");
@@ -978,7 +921,7 @@ get_uniformfv(GLcontext *ctx, GLuint program, GLint location,
 	    GLenum uType;
 	    GLint rows = 0;
 	    uType = shProg->Uniforms->Parameters[location].DataType;
-	    uSize = sizeof_glsl_type(uType);
+	    uSize = _mesa_sizeof_glsl_type(uType);
 	    /* Matrix types need special handling, because they span several
 	     * parameters, and may also not be fully packed.
 	     */
@@ -1058,49 +1001,41 @@ _mesa_get_uniform_location(GLcontext *ctx, GLuint program, const GLchar *name)
 	= _mesa_lookup_shader_program(ctx, program);
     if (!name)
 	return -1;
-    if (shProg) {
-	GLuint loc;
-	const size_t nameLen = strlen(name);
-	for (loc = 0; loc < shProg->Uniforms->NumParameters; loc++) {
-	    const struct gl_program_parameter *u
-		    = shProg->Uniforms->Parameters + loc;
-	    /* XXX this is a temporary simplification / short-cut.
-	     * We need to handle things like "e.c[0].b" as seen in the
-	     * GLSL orange book, page 189.
-	     */
-	    if ((u->Type == PROGRAM_UNIFORM ||
-		 u->Type == PROGRAM_SAMPLER) && !strcmp(u->Name, name)) {
-		return loc;
-	    }
-	}
-	/* Active array uniforms are stored under their canonical "name[0]"
-	 * spelling.  The GLSL API also accepts the base array name and returns
-	 * the location of its first element. */
-	if (!strchr(name, '[')) {
-	    for (loc = 0; loc < shProg->Uniforms->NumParameters; loc++) {
-		const struct gl_program_parameter *u
-			= shProg->Uniforms->Parameters + loc;
-		if ((u->Type == PROGRAM_UNIFORM ||
-		     u->Type == PROGRAM_SAMPLER) &&
-		    u->Name && strlen(u->Name) == nameLen + 3 &&
-		    strncmp(u->Name, name, nameLen) == 0 &&
-		    strcmp(u->Name + nameLen, "[0]") == 0) {
-		    return loc;
-		}
-	    }
-	} else if (nameLen > 3 && strcmp(name + nameLen - 3, "[0]") == 0) {
-	    const size_t baseLen = nameLen - 3;
-	    for (loc = 0; loc < shProg->Uniforms->NumParameters; loc++) {
-		const struct gl_program_parameter *u
-			= shProg->Uniforms->Parameters + loc;
-		if ((u->Type == PROGRAM_UNIFORM ||
-		     u->Type == PROGRAM_SAMPLER) &&
-		    u->Name && strlen(u->Name) == baseLen &&
-		    strncmp(u->Name, name, baseLen) == 0) {
-		    return loc;
-		}
-	    }
-	}
+    if (shProg && shProg->Uniforms) {
+        GLuint loc;
+        for (loc = 0; loc < shProg->Uniforms->NumParameters;) {
+            const struct gl_program_parameter *u = shProg->Uniforms->Parameters + loc;
+            if (u->Type == PROGRAM_UNIFORM || u->Type == PROGRAM_SAMPLER) {
+                const GLuint elementSize = _mesa_sizeof_glsl_type(u->DataType);
+                const GLuint count = u->Size / elementSize;
+                size_t baseLen = strlen(u->Name);
+                const char *suffix;
+                GLuint index = 0;
+                /* Accept both the base name and its [0] alias, and use
+                 * the same register stride as uploads and indexed reads. */
+                if (!strcmp(name, u->Name)) return loc;
+                if (baseLen >= 3 && !strcmp(u->Name + baseLen - 3, "[0]"))
+                    baseLen -= 3;
+                if (!strncmp(name, u->Name, baseLen)) {
+                    suffix = name + baseLen;
+                    if (!*suffix) return loc;
+                    if (*suffix++ == '[' && *suffix >= '0' && *suffix <= '9') {
+                        do {
+                            const GLuint digit = *suffix++ - '0';
+                            /* Bound accumulation before another digit can
+                             * overflow; indices outside the array are invalid. */
+                            if (!count || index > (count - 1) / 10 ||
+                                (index == (count - 1) / 10 && digit > (count - 1) % 10))
+                                return -1;
+                            index = index * 10 + digit;
+                        } while (*suffix >= '0' && *suffix <= '9');
+                        if (*suffix == ']' && suffix[1] == '\0' && index < count)
+                            return loc + index * ((elementSize + 3) / 4);
+                    }
+                }
+            }
+            loc += u->Type == PROGRAM_UNIFORM ? _mesa_uniform_parameter_slots(u) : 1;
+        }
     }
     return -1;
 
@@ -1305,8 +1240,9 @@ _mesa_uniform(GLcontext *ctx, GLint location, GLsizei count,
 	case GL_BOOL_VEC2:
 	case GL_BOOL_VEC3:
 	case GL_BOOL_VEC4:
-	    if (elems != sizeof_glsl_type(uType)) {
+	    if (elems != _mesa_sizeof_glsl_type(uType)) {
 		_mesa_error(ctx, GL_INVALID_OPERATION, "glUniform(count mismatch)");
+		return;
 	    }
 	    break;
 	case PROGRAM_SAMPLER:
@@ -1315,6 +1251,7 @@ _mesa_uniform(GLcontext *ctx, GLint location, GLsizei count,
 	    if (shProg->Uniforms->Parameters[location].Type != PROGRAM_SAMPLER
 		&& uType != type) {
 		_mesa_error(ctx, GL_INVALID_OPERATION, "glUniform(type mismatch)");
+		return;
 	    }
 	    break;
     }

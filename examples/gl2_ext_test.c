@@ -2619,6 +2619,154 @@ test_glsl_uniform_array_index(int W, int H)
     }
 }
 
+/* Uniform arrays use one register per scalar/vector element. Exercise
+ * every element, both shader stages, API queries and tail updates. Keep
+ * another uniform and a scalar temporary live across the indexed read. */
+static void
+test_glsl_uniform_array_storage(int W, int H)
+{
+    static const char *types[3][4] = {
+        {"float", "vec2", "vec3", "vec4"},
+        {"int", "ivec2", "ivec3", "ivec4"},
+        {"bool", "bvec2", "bvec3", "bvec4"}
+    };
+    static const GLenum enums[3][4] = {
+        {GL_FLOAT, GL_FLOAT_VEC2, GL_FLOAT_VEC3, GL_FLOAT_VEC4},
+        {GL_INT, GL_INT_VEC2, GL_INT_VEC3, GL_INT_VEC4},
+        {GL_BOOL, GL_BOOL_VEC2, GL_BOOL_VEC3, GL_BOOL_VEC4}
+    };
+    const GLfloat guard[4] = {.125f, .1875f, .25f, .5f};
+    int kind, width, stage, cases = 0, failed = 0;
+    printf("Test 18aaa: GLSL uniform-array storage and indexed temporaries\n");
+    for (kind = 0; kind < 3; kind++) {
+        for (width = 1; width <= 4; width++) {
+            for (stage = 0; stage < 2; stage++) {
+                char declarations[256], body[512], vert[1024], frag[1024];
+                GLfloat fv[9*4], actual[4];
+                GLint iv[9*4], base, guardLoc, choiceLoc, active;
+                GLuint program;
+                int i, c, pass, bad = 0, seen = 0;
+                const char *cast = types[0][width-1];
+                const char *padding = width == 1 ? ",0.0,0.0,0.0" :
+                                      width == 2 ? ",0.0,0.0" :
+                                      width == 3 ? ",0.0" : "";
+                snprintf(declarations, sizeof(declarations),
+                         "#version 110\nuniform %s values[8];\n"
+                         "uniform vec4 guard; uniform int choice;\n",
+                         types[kind][width-1]);
+                snprintf(body, sizeof(body),
+                         "float held=guard.a+0.03125; %s selected=%s(values[choice]);"
+                         "result=vec4(selected%s)*%s+vec4(guard.rgb,held);",
+                         cast, cast, padding, kind == 1 ? "0.015625" :
+                                              kind == 2 ? "0.25" : "1.0");
+                snprintf(vert, sizeof(vert), "%svarying vec4 result;\n"
+                         "void main(){gl_Position=gl_Vertex;%s}\n",
+                         declarations, stage == 0 ? body : "");
+                snprintf(frag, sizeof(frag), "%s%svoid main(){%s gl_FragColor=result;}\n",
+                         stage == 0 ? "#version 110\nvarying vec4 result;\n" : declarations,
+                         stage == 0 ? "" : "vec4 result;\n",
+                         stage == 0 ? "" : body);
+                program = make_program(vert, frag);
+                if (!program) { failed++; continue; }
+                glUseProgram(program);
+                base = glGetUniformLocation(program, "values");
+                guardLoc = glGetUniformLocation(program, "guard");
+                choiceLoc = glGetUniformLocation(program, "choice");
+                bad |= base < 0 || guardLoc < 0 || choiceLoc < 0;
+                bad |= glGetUniformLocation(program, "values[0]") != base;
+                bad |= glGetUniformLocation(program, "values[8]") != -1;
+                bad |= glGetUniformLocation(program, "values[-1]") != -1;
+                bad |= glGetUniformLocation(program, "values[42949672960]") != -1;
+                bad |= glGetUniformLocation(program, "values[1]trailing") != -1;
+                glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &active);
+                bad |= active != 3;
+                for (i = 0; i < active; i++) {
+                    char name[80];
+                    GLint size;
+                    GLenum type;
+                    glGetActiveUniform(program, i, sizeof(name), NULL, &size, &type, name);
+                    if (!strcmp(name, "values") || !strcmp(name, "values[0]")) {
+                        seen++;
+                        bad |= size != 8 || type != enums[kind][width-1];
+                    }
+                }
+                bad |= seen != 1;
+                glUniform4fv(guardLoc, 1, guard);
+                for (pass = 0; pass < 2; pass++) {
+                    const int first = pass ? 6 : 0, count = pass ? 3 : 9;
+                    GLint location = base;
+                    if (pass) location = glGetUniformLocation(program, "values[6]");
+                    bad |= location < 0;
+                    for (i = 0; i < count; i++) {
+                        for (c = 0; c < width; c++) {
+                            iv[i*width+c] = kind == 2 ? (i+first+c+pass)%2 :
+                                                       1+(i+first)*4+c+pass;
+                            fv[i*width+c] = iv[i*width+c]/64.0f;
+                        }
+                    }
+                    /* One extra value must be ignored, leaving guard intact. */
+                    if (kind == 0) {
+                        if (width == 1) glUniform1fv(location, count, fv);
+                        if (width == 2) glUniform2fv(location, count, fv);
+                        if (width == 3) glUniform3fv(location, count, fv);
+                        if (width == 4) glUniform4fv(location, count, fv);
+                    } else {
+                        if (width == 1) glUniform1iv(location, count, iv);
+                        if (width == 2) glUniform2iv(location, count, iv);
+                        if (width == 3) glUniform3iv(location, count, iv);
+                        if (width == 4) glUniform4iv(location, count, iv);
+                    }
+                    bad |= check_gl_error("valid array upload");
+                    /* A rejected component count must not write through
+                     * a differently sized array layout or alter its guard. */
+                    if (width == 1) glUniform2f(base, 0, 0);
+                    else glUniform1fv(base, count, fv);
+                    bad |= glGetError() != GL_INVALID_OPERATION;
+                    glGetUniformfv(program, guardLoc, actual);
+                    bad |= memcmp(actual, guard, sizeof(guard)) != 0;
+                    for (i = 0; i < 8; i++) {
+                        char name[32];
+                        GLubyte pixel[4];
+                        int updated = pass && i >= first;
+                        snprintf(name, sizeof(name), "values[%d]", i);
+                        location = glGetUniformLocation(program, name);
+                        bad |= location < 0;
+                        if (location >= 0) glGetUniformfv(program, location, actual);
+                        glUniform1i(choiceLoc, i);
+                        glClear(GL_COLOR_BUFFER_BIT);
+                        draw_quad();
+                        glReadPixels(W/2, H/2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+                        for (c = 0; c < 4; c++) {
+                            float value = kind == 2 ? (i+c+updated)%2 :
+                                                      1+i*4+c+updated;
+                            float expected;
+                            if (kind == 0) value /= 64.0f;
+                            if (c < width && location >= 0) bad |= actual[c] != value;
+                            if (kind == 1) value /= 64.0f;
+                            if (kind == 2) value *= .25f;
+                            expected = guard[c] + (c == 3 ? .03125f : 0) +
+                                       (c < width ? value : 0);
+                            if (expected > 1) expected = 1;
+                            bad |= abs((int)pixel[c] - (int)(expected*255+.5f)) > 1;
+                        }
+                        cases++;
+                    }
+                }
+                bad |= check_gl_error("uniform array storage");
+                if (bad) {
+                    fprintf(stderr, "  FAIL: %s[8], %s stage\n",
+                            types[kind][width-1], stage ? "fragment" : "vertex");
+                    failed++;
+                }
+                glUseProgram(0);
+                glDeleteProgram(program);
+            }
+        }
+    }
+    if (failed) g_failed++;
+    else printf("  PASS: %d indexed array draws, uniform queries and bounded uploads\n", cases);
+}
+
 /* ------------------------------------------------------------------ */
 /* Test 18ab: GLSL uniform matrix-vector multiplication                */
 /* ------------------------------------------------------------------ */
@@ -4683,6 +4831,7 @@ main(void)
     test_glsl_fragment_color_spans(W, H);
     test_glsl_secondary_color(W, H);
     test_glsl_uniform_array_index(W, H);
+    test_glsl_uniform_array_storage(W, H);
     test_glsl_uniform_matrix_vector(W, H);
     test_glsl_shared_uniform_stages(W, H);
     test_glsl_uniform_struct(W, H);

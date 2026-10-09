@@ -249,6 +249,74 @@ _mesa_add_unnamed_constant(struct gl_program_parameter_list *paramList,
 
 
 /**
+ * Return size (in floats) of the given GLSL type.
+ * See also _slang_sizeof_type_specifier().
+ */
+GLint
+_mesa_sizeof_glsl_type(GLenum type)
+{
+    switch (type) {
+	case GL_BOOL:
+	case GL_FLOAT:
+	case GL_INT:
+	case GL_SAMPLER_1D:
+	case GL_SAMPLER_2D:
+	case GL_SAMPLER_3D:
+	case GL_SAMPLER_CUBE:
+	case GL_SAMPLER_1D_SHADOW:
+	case GL_SAMPLER_2D_SHADOW:
+	case GL_SAMPLER_2D_RECT_ARB:
+	case GL_SAMPLER_2D_RECT_SHADOW_ARB:
+	case GL_SAMPLER_1D_ARRAY_SHADOW_EXT:
+	case GL_SAMPLER_2D_ARRAY_SHADOW_EXT:
+	case GL_SAMPLER_CUBE_SHADOW_EXT:
+	    return 1;
+	case GL_BOOL_VEC2:
+	case GL_FLOAT_VEC2:
+	case GL_INT_VEC2:
+	    return 2;
+	case GL_BOOL_VEC3:
+	case GL_FLOAT_VEC3:
+	case GL_INT_VEC3:
+	    return 3;
+	case GL_BOOL_VEC4:
+	case GL_FLOAT_VEC4:
+	case GL_INT_VEC4:
+	    return 4;
+	case GL_FLOAT_MAT2:
+	    return 8;  /* 2 rows of 4, actually */
+	case GL_FLOAT_MAT3:
+	    return 12;  /* 3 rows of 4, actually */
+	case GL_FLOAT_MAT4:
+	    return 16;
+	case GL_FLOAT_MAT2x3:
+	    return 8;   /* 2 rows of 4, actually */
+	case GL_FLOAT_MAT2x4:
+	    return 8;
+	case GL_FLOAT_MAT3x2:
+	    return 12;  /* 3 rows of 4, actually */
+	case GL_FLOAT_MAT3x4:
+	    return 12;
+	case GL_FLOAT_MAT4x2:
+	    return 16;  /* 4 rows of 4, actually */
+	case GL_FLOAT_MAT4x3:
+	    return 16;  /* 4 rows of 4, actually */
+	default:
+	    return 0; /* error */
+    }
+}
+
+
+GLuint
+_mesa_uniform_parameter_slots(const struct gl_program_parameter *p)
+{
+    const GLuint elementSize = _mesa_sizeof_glsl_type(p->DataType);
+    assert(p->Type == PROGRAM_UNIFORM && elementSize);
+    return (p->Size / elementSize) * ((elementSize + 3) / 4);
+}
+
+
+/**
  * Add a uniform to the parameter list.
  * Note that if the uniform is an array, size may be greater than
  * what's implied by the datatype.
@@ -268,8 +336,20 @@ _mesa_add_uniform(struct gl_program_parameter_list *paramList,
 	/* already in list */
 	return i;
     } else {
+	const GLuint elementSize = _mesa_sizeof_glsl_type(datatype);
+	GLuint slots, slot;
+	assert(elementSize && size % elementSize == 0);
+	/* Relative addressing and Uniform*v advance by one register per
+	 * scalar/vector element, including arrays of float, vec2 and vec3.
+	 * Keep logical component counts for the uniform API, but reserve
+	 * each element's full register stride. Matrix columns already pad. */
+	slots = (size / elementSize) * ((elementSize + 3) / 4);
 	i = _mesa_add_parameter(paramList, PROGRAM_UNIFORM, name,
-				size, datatype, NULL, NULL);
+				slots * 4, datatype, NULL, NULL);
+	if (i >= 0)
+	    for (slot = 0; slot < slots; slot++)
+		paramList->Parameters[i + slot].Size =
+		    size - slot * MIN2(elementSize, 4);
 	return i;
     }
 }
@@ -619,9 +699,12 @@ _mesa_num_parameters_of_type(const struct gl_program_parameter_list *list,
 {
     GLuint i, count = 0;
     if (list) {
-	for (i = 0; i < list->NumParameters; i++) {
-	    if (list->Parameters[i].Type == type)
+	for (i = 0; i < list->NumParameters;) {
+	    const struct gl_program_parameter *p = list->Parameters + i;
+	    if (p->Type == type)
 		count++;
+	    /* One active uniform represents the complete array or matrix. */
+	    i += p->Type == PROGRAM_UNIFORM ? _mesa_uniform_parameter_slots(p) : 1;
 	}
     }
     return count;

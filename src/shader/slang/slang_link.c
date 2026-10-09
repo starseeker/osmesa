@@ -225,12 +225,13 @@ link_uniform_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 
 	ASSERT(j >= 0);
 
-	size = p->Size;
+	size = p->Type == PROGRAM_UNIFORM ? _mesa_uniform_parameter_slots(p) :
+	       (p->Size + 3) / 4;
 	while (size > 0) {
 	    map[i] = j;
 	    i++;
 	    j++;
-	    size -= 4;
+	    size--;
 	}
 
     }
