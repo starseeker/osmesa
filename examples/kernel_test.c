@@ -436,6 +436,124 @@ texture_range_pressure(void)
     return 0;
 }
 
+struct texture_bits_check {
+    GLuint coordinates[4][4], colors[4][4];
+    GLuint mask, calls;
+    GLboolean failed;
+};
+
+static void
+texture_bits_sample(void *data, GLuint pc, GLuint mask,
+                    const GLfloat coords[4][4], GLfloat colors[4][4])
+{
+    struct texture_bits_check *check = (struct texture_bits_check *) data;
+    const GLfloat zero[4][4] = {{0}};
+    GLuint lane;
+    ++check->calls;
+    if (pc || mask != check->mask || memcmp(coords, check->coordinates, sizeof(check->coordinates)) ||
+        memcmp(colors, zero, sizeof(zero))) check->failed = GL_TRUE;
+    for (lane = 0; lane < 4; ++lane)
+        if (mask & (1u << lane)) memcpy(colors[lane], check->colors[lane], sizeof(colors[lane]));
+}
+
+/* Exercise texture I/O independently of sampler arithmetic. Comparing the
+ * callback's input and all scratch storage catches transposition errors
+ * even when matching mistakes at both boundaries could cancel each other.
+ * Every coverage/predicate mask and live-channel subset is checked, with
+ * repeated coordinate components and exceptional float bit patterns. */
+static int
+texture_layouts(void)
+{
+    static const GLuint bits[4][4] = {
+        {0, 0x80000000u, 0x7f800000u, 0xff800000u},
+        {0x7fc12345u, 0x7f812345u, 0xffc23456u, 0xff823456u},
+        {1, 0x80000001u, 0x7f7fffffu, 0xff7fffffu},
+        {0x3f800000u, 0xbf800000u, 0x3eaaaaabu, 0x01234567u}
+    };
+    static const GLuint swizzles[] = {
+        SWIZZLE_NOOP, MAKE_SWIZZLE4(SWIZZLE_W, SWIZZLE_Z, SWIZZLE_Y, SWIZZLE_X),
+        SWIZZLE_XXXX, MAKE_SWIZZLE4(SWIZZLE_X, SWIZZLE_Y, SWIZZLE_X, SWIZZLE_Y)
+    };
+    static const GLuint predicates[] = {0x3f800000u, 0xbf800000u, 0x7fc12345u, 1};
+    struct gl_program p;
+    struct prog_instruction inst[2];
+    GLuint live, swizzle, variant, coverage, predicate, cases = 0;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+    p.Instructions = inst;
+    p.NumInstructions = 2;
+    for (live = 1; live < 16; ++live)
+        for (swizzle = 0; swizzle < sizeof(swizzles)/sizeof(swizzles[0]); ++swizzle)
+            for (variant = 0; variant < 2; ++variant) {
+                struct mesa_kernel *k;
+                GLfloat (*values)[4], (*expected)[4];
+                const struct mesa_kernel_texture *texture;
+                GLuint patterns[4][4];
+                GLuint i, lane, c;
+                instruction(inst, OPCODE_TEX, PROGRAM_OUTPUT, FRAG_RESULT_COLR, live);
+                inst[0].SrcReg[0].Index = FRAG_ATTRIB_VAR0;
+                inst[0].SrcReg[0].Swizzle = swizzles[swizzle];
+                instruction(inst + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+                k = _mesa_kernel_create(&p);
+                CHECK(k && k->texture_count == 1 && k->stage_count == 1);
+                if (!variant) k->simd = GL_FALSE;
+                memcpy(patterns, bits, sizeof(patterns));
+                /* Scalar float assignments may quiet signaling NaNs on
+                 * x87. Test those encodings only on the SIMD path, whose
+                 * transposes move bits without evaluating the floats. */
+                if (!k->simd) {
+                    patterns[1][1] |= 0x00400000u;
+                    patterns[1][3] |= 0x00400000u;
+                }
+                texture = k->textures;
+                values = (GLfloat (*)[4]) malloc(k->count * sizeof(*values));
+                expected = (GLfloat (*)[4]) malloc(k->count * sizeof(*expected));
+                CHECK(values && expected);
+                for (coverage = 0; coverage < 16; ++coverage)
+                    for (predicate = 0; predicate < 16; ++predicate) {
+                        struct texture_bits_check check;
+                        memset(&check, 0, sizeof(check));
+                        memset(values, 0x5a, k->count * sizeof(*values));
+                        _mesa_kernel_prepare(k, &p, NULL, values);
+                        for (i = 0; i < k->count; ++i)
+                            if (k->nodes[i].op == MESA_K_INPUT)
+                                for (lane = 0; lane < 4; ++lane)
+                                    memcpy(&values[i][lane], &patterns[lane][k->nodes[i].component], sizeof(GLfloat));
+                        /* Directly vary the scheduler's predicate leaf,
+                         * including noncanonical true values and -0. */
+                        for (lane = 0; lane < 4; ++lane) {
+                            GLuint truth = predicate & (1u << lane) ? predicates[lane] : (lane & 1 ? 0x80000000u : 0);
+                            memcpy(&values[texture->source[4]][lane], &truth, sizeof(truth));
+                            for (c = 0; c < 4; ++c) {
+                                check.coordinates[lane][c] = patterns[lane][GET_SWZ(swizzles[swizzle], c)];
+                                check.colors[lane][c] = patterns[3-lane][3-c];
+                            }
+                        }
+                        check.mask = coverage & predicate;
+                        memcpy(expected, values, k->count * sizeof(*values));
+                        for (c = 0; c < 4; ++c)
+                            if (texture->result[c] != MESA_KERNEL_NONE)
+                                for (lane = 0; lane < 4; ++lane) {
+                                    GLuint value = check.mask & (1u << lane) ? check.colors[lane][c] : 0;
+                                    memcpy(&expected[texture->result[c]][lane], &value, sizeof(value));
+                                }
+                        /* High coverage bits must not escape a four-lane
+                         * callback, and zero coverage must never sample. */
+                        _mesa_kernel_execute_textured(k, values, coverage | 0x80u,
+                                                     texture_bits_sample, &check);
+                        CHECK(!check.failed && check.calls == (check.mask != 0));
+                        CHECK(!memcmp(values, expected, k->count * sizeof(*values)));
+                        ++cases;
+                    }
+                free(expected);
+                free(values);
+                _mesa_kernel_destroy(k);
+            }
+    printf("Texture packet layouts: %u cases passed\n", cases);
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -765,6 +883,7 @@ int main(void)
     }
     CHECK(texture_packets() == 0);
     CHECK(texture_range_pressure() == 0);
+    CHECK(texture_layouts() == 0);
     puts("Kernel compiler, cache lifetimes, portable and SIMD execution passed");
     return 0;
 }

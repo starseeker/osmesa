@@ -924,19 +924,60 @@ _mesa_kernel_execute_textured(const struct mesa_kernel *k, GLfloat (*values)[4],
             const struct mesa_kernel_texture *t = k->textures + stage->texture;
             GLfloat coords[4][4], colors[4][4] = {{0}};
             GLuint active = 0;
-            for (lane = 0; lane < 4; ++lane) {
-                if ((mask & (1u << lane)) && values[t->source[4]][lane] != 0.0f)
-                    active |= 1u << lane;
-                for (c = 0; c < 4; ++c)
-                    coords[lane][c] = values[t->source[c]][lane];
+#if KERNEL_SSE2
+            if (k->simd) {
+                __m128 x = _mm_loadu_ps(values[t->source[0]]);
+                __m128 y = _mm_loadu_ps(values[t->source[1]]);
+                __m128 z = _mm_loadu_ps(values[t->source[2]]);
+                __m128 w = _mm_loadu_ps(values[t->source[3]]);
+                __m128i predicate = _mm_castps_si128(_mm_loadu_ps(values[t->source[4]]));
+                /* Shader scratch groups lanes by component; the sampler
+                 * groups components by pixel. Transpose without arithmetic
+                 * so aliases, signed zeros and NaN payloads stay intact. */
+                _MM_TRANSPOSE4_PS(x, y, z, w);
+                _mm_storeu_ps(coords[0], x);
+                _mm_storeu_ps(coords[1], y);
+                _mm_storeu_ps(coords[2], z);
+                _mm_storeu_ps(coords[3], w);
+                /* +/- zero are false; all other IEEE encodings are true.
+                 * Integer tests do not evaluate masked-off NaN predicates. */
+                predicate = _mm_cmpeq_epi32(_mm_and_si128(predicate,
+                    _mm_set1_epi32(0x7fffffff)), _mm_setzero_si128());
+                active = mask & (15u ^ (GLuint) _mm_movemask_ps(_mm_castsi128_ps(predicate)));
+            } else
+#endif
+            {
+                for (lane = 0; lane < 4; ++lane) {
+                    if ((mask & (1u << lane)) && values[t->source[4]][lane] != 0.0f)
+                        active |= 1u << lane;
+                    for (c = 0; c < 4; ++c)
+                        coords[lane][c] = values[t->source[c]][lane];
+                }
             }
             /* Predicated-out lanes must never reach a sampler: their
              * coordinates may be invalid even when the final SELECT is safe. */
             if (active) sample(data, t->instruction, active, coords, colors);
-            for (c = 0; c < 4; ++c)
-                if (t->result[c] != MESA_KERNEL_NONE)
-                    for (lane = 0; lane < 4; ++lane)
-                        values[t->result[c]][lane] = colors[lane][c];
+#if KERNEL_SSE2
+            if (k->simd) {
+                __m128 r = _mm_loadu_ps(colors[0]);
+                __m128 g = _mm_loadu_ps(colors[1]);
+                __m128 b = _mm_loadu_ps(colors[2]);
+                __m128 a = _mm_loadu_ps(colors[3]);
+                _MM_TRANSPOSE4_PS(r, g, b, a);
+                /* Preserve zero-filled inactive lanes and store only live
+                 * channels; a dead channel has no scratch allocation. */
+                if (t->result[0] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[0]], r);
+                if (t->result[1] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[1]], g);
+                if (t->result[2] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[2]], b);
+                if (t->result[3] != MESA_KERNEL_NONE) _mm_storeu_ps(values[t->result[3]], a);
+            } else
+#endif
+            {
+                for (c = 0; c < 4; ++c)
+                    if (t->result[c] != MESA_KERNEL_NONE)
+                        for (lane = 0; lane < 4; ++lane)
+                            values[t->result[c]][lane] = colors[lane][c];
+            }
         }
     }
 }

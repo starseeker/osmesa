@@ -92,6 +92,9 @@ state from the current invocation, including sampler uniforms changed
 after compilation. Constant-coordinate samples still run per invocation.
 Callbacks submit up to four active samples to the span samplers at once,
 splitting arbitrary LODs into monotonic runs to preserve filter selection.
+SSE2 transposes coordinates and results between component-oriented shader
+scratch and pixel-oriented sampler arrays. The portable C path remains
+available through OSMESA_DISABLE_KERNEL_SIMD=1.
 When minification and magnification use the same filter, the chosen sampler
 ignores LOD. Shader callbacks omit derivative-based LOD, clamping and run
 partitioning in that case. OSMESA_FORCE_TEXTURE_LOD=1 restores that work
@@ -975,6 +978,57 @@ Obol passes 474 tests with six existing skips per backend. Its four CAD/SG
 images match across backends and the preceding stage, and the 1,007
 exported library symbols are unchanged.
 
+Transpose texture kernel packets at sampler boundaries, 2026-10-09
+
+The SSE2 kernel now transposes four coordinate vectors into sampler pixels
+and four sampled pixels back into component vectors. This replaces scalar
+gathers and scatters without changing the callback interface, texture
+state lookup or sampler arithmetic. Integer predicate tests exclude both
+signed zeros; coverage masks remain restricted to four lanes. Inactive
+results stay zero and dead output channels have no scratch writes. The
+existing portable executor retains its scalar copies.
+
+A new scheduler fixture checks 30,720 combinations of coverage, predicates,
+live channels, coordinate swizzles and scalar/SIMD execution. It compares
+callback inputs and every scratch-storage write independently, including
+signed zeros, infinities, subnormals and NaN payloads. Signaling NaNs are
+tested on the SIMD path; scalar assignments may quiet them on x87. The
+isolated fixture also passes an unoptimized x87 build with SIMD disabled.
+
+Six alternating repetitions pinned to CPU 2 compare the saved b2e3ce9
+library with this implementation. Native requests render 1024x768 for
+36 timed frames after three warm-ups on grid 1, and 18 frames after two
+warm-ups on grid 32. Median costs are ns/pixel; per-mode hashes match:
+
+Workload / grid                                 Before       After
+--------------------------------------------   --------     --------
+GLSL linear lookup / 1                            26.73        25.41
+GLSL two lookups plus arithmetic / 1              52.36        50.45
+Classic texture control / 1                       16.98        16.95
+GLSL linear lookup / 32                           35.39        34.38
+GLSL two lookups plus arithmetic / 32             62.43        60.79
+Classic texture control / 32                      19.77        19.65
+
+GLSL elapsed costs fall by 5.0%/3.7% for lookup/arithmetic on grid 1 and
+2.9%/2.6% on grid 32; process instructions fall by 3.8%/3.3% and 2.7%/2.6%.
+The unchanged classic control moves by less than 1%. An earlier, shorter
+run had mixed timings, so these local measurements do not establish a win
+on every CPU. Compare paired results within this session; absolute rates
+vary between sessions. The classic control has a different framebuffer
+from GLSL and is a throughput reference, not an equivalent-output test.
+
+A separate 96-frame profile of the final large-triangle lookup spends
+about 60% of sampled cycles in the sampler, 33% in interpolation and
+shader/sampler adapters, and 5% in color conversion. Larger sample batches
+and fewer intermediate copies remain useful targets beyond this transpose.
+
+All 55 JIT and 42 non-JIT CTests pass, along with 19 focused ASan/UBSan
+fixtures. Standalone Clang SSE2 and GCC without the intrinsic path pass.
+Obol passes 474 tests with six existing skips per backend; four CAD/SG
+images match across backends and the preceding stage. All 1,007 exported
+symbols are unchanged. The final fixture-only portability adjustment was
+rechecked in the kernel tests and sanitizer builds.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
@@ -985,7 +1039,11 @@ The next stages should address the costs the measurements leave exposed:
   arithmetic shaders to tiles. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
-* Optimize sampler inner loops and implicit LOD for computed inputs.
+* Reduce texture callback frequency and intermediate storage. Recognize
+  pure texture-result kernels from the component IR and sample bounded
+  spans directly, preserving interpolation, masks and float outputs.
+  Extend larger batches to arithmetic/texture stages after validating the
+  simpler case. Optimize sampler loops and implicit LOD for computed inputs.
   Structured loops still need a bounded packet control-flow model. Keep
   unsupported programs on the existing VM and validate each extension.
 * Add wider ISA variants and tile workers after the packet/raster contract
