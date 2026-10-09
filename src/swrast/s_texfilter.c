@@ -1340,6 +1340,7 @@ sample_repeat_rgba_pair_sse2(const struct gl_texture_image *img, const GLchan *d
     const GLint width = img->Width2, height = img->Height2;
     const ptrdiff_t stride = 4 * (ptrdiff_t) img->RowStride;
     GLuint k = 0;
+    const GLboolean nearest = (_mm_getcsr() & _MM_ROUND_MASK) == _MM_ROUND_NEAREST;
     const __m128 size = _mm_set_ps(height, width, height, width);
     const __m128i mask = _mm_set_epi32(height-1, width-1, height-1, width-1);
     for (; k + 1 < count; k += 2) {
@@ -1349,7 +1350,21 @@ sample_repeat_rgba_pair_sse2(const struct gl_texture_image *img, const GLchan *d
         const __m128 coords = _mm_movelh_ps(_mm_loadu_ps(texcoords[k]),
                                           _mm_loadu_ps(texcoords[k+1]));
         const __m128 uv = _mm_sub_ps(_mm_mul_ps(coords, size), _mm_set1_ps(0.5f));
-        const __m128i floor = repeat_floor_sse2(uv);
+        __m128i floor;
+        /* For |uv| < 2^22-1, both biased floats in ifloor have unit
+         * spacing. Round-to-nearest then gives mathematical floor. A
+         * binary32 difference from 0.5 is a multiple of 2^-25 here, so
+         * adding these texel coordinates to the double bias is exact.
+         * Keep the legacy calculation for exceptional values or modes. */
+        if (nearest && _mm_movemask_ps(_mm_cmplt_ps(
+                _mm_andnot_ps(_mm_set1_ps(-0.0f), uv),
+                _mm_set1_ps(4194303.0f))) == 15) {
+            const __m128i truncated = _mm_cvttps_epi32(uv);
+            floor = _mm_add_epi32(truncated, _mm_castps_si128(
+                _mm_cmplt_ps(uv, _mm_cvtepi32_ps(truncated))));
+        } else {
+            floor = repeat_floor_sse2(uv);
+        }
         const __m128 fraction = _mm_sub_ps(uv, _mm_cvtepi32_ps(floor));
         const __m128 scaled = _mm_mul_ps(fraction, _mm_set1_ps(ILERP_SCALE));
         /* Match IROUND, including negative fractions from the scalar floor

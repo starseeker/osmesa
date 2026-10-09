@@ -358,7 +358,7 @@ repeat_coordinates(GLcontext *ctx)
     GLfloat coords[SAMPLES][4], lod[SAMPLES] = {0};
     GLchan data[11*4*4], reference[SAMPLES+2][4], actual[SAMPLES+2][4];
     texture_sample_func sample;
-    unsigned i, axis, batch, n;
+    unsigned i, axis, batch, n, random = 0x13579bdu;
     int edge;
     memset(&obj, 0, sizeof(obj));
     memset(&img, 0, sizeof(img));
@@ -381,7 +381,7 @@ repeat_coordinates(GLcontext *ctx)
     sample = _swrast_choose_texture_sample_func(ctx, &obj);
     for (axis = 0; axis < 2; ++axis)
         for (edge = -32; edge <= 32; ++edge)
-            for (batch = 0; batch < 4; ++batch) {
+            for (batch = 0; batch < 5; ++batch) {
                 fi_type u;
 #ifdef DEBUG
                 /* DEBUG asserts the scalar floor trick's useful range;
@@ -396,8 +396,23 @@ repeat_coordinates(GLcontext *ctx)
                     fi_type adjacent;
                     GLuint bits = (GLuint) u.i + i - SAMPLES/2;
                     memcpy(&adjacent, &bits, sizeof(bits));
-                    coords[i][axis] = adjacent.f / (axis ? img.Height2 : img.Width2);
-                    coords[i][1-axis] = (GLfloat) ((int) i - 60) * .03125f;
+                    if (batch == 4) {
+                        unsigned c;
+                        /* Mix signs, mantissas and texel-space exponents
+                         * from subnormal through 2^21 in one pixel pair.
+                         * The earlier batches cover exact half-texel
+                         * boundaries and their closest float neighbors. */
+                        for (c = 0; c < 2; ++c) {
+                            const GLuint exponent = (i + 65*(edge+32) + 73*c) % 149;
+                            random = random*1664525u + 1013904223u;
+                            bits = (random & 0x807fffffu) | (exponent << 23);
+                            memcpy(&adjacent, &bits, sizeof(bits));
+                            coords[i][c] = adjacent.f / (c ? img.Height2 : img.Width2);
+                        }
+                    } else {
+                        coords[i][axis] = adjacent.f / (axis ? img.Height2 : img.Width2);
+                        coords[i][1-axis] = (GLfloat) ((int) i - 60) * .03125f;
+                    }
                     coords[i][2] = 0;
                     coords[i][3] = 1;
                 }

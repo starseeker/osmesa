@@ -1302,6 +1302,64 @@ under the sandbox. Obol passes 474 tests with six existing skips per
 backend. Four CAD/SG images match across backends and against f5221b1.
 All 1,007 exported symbols remain unchanged.
 
+Guard a cheaper repeat-sampler floor calculation, 2026-10-09
+
+The paired sampler now uses integer truncation plus a negative-fraction
+correction when all four texel coordinates have magnitude below 2^22-1
+and the current SSE rounding mode is round-to-nearest. In that interval,
+both biased floats in the legacy ifloor have unit spacing. Subtracting
+0.5 from a binary32 scaled coordinate produces multiples of 2^-25 here,
+so the double-bias additions are exact and the legacy result equals
+mathematical floor. The code records this argument beside the guard.
+Large or non-finite coordinates and other rounding modes retain the
+previous calculation. The rounding mode is read once per sampler call,
+so a caller can change it between draws. Single-sample VM calls retain
+their existing loop. No dependency, allocation or additional ISA is needed.
+
+The coordinate fixture adds deterministic mixed signs, mantissas and
+texel-space exponents from subnormal through 2^21. Existing cases cover
+the guard's large-coordinate boundary, exact half-texel neighbors, short
+packets, odd tails and all four rounding modes. Standalone checks pass
+with GCC and Clang, GCC x87, FMA-enabled builds of both compilers, DEBUG,
+scalar-only compilation and optimized ASan/UBSan. All 61 JIT and 46 non-JIT
+CTests pass. Obol passes 474 tests with six existing skips per backend;
+four CAD/SG images also match the saved 5be5bf0 results. All 1,007 exported
+symbols are unchanged.
+
+Six alternating parent/current repetitions compare the saved 5be5bf0
+library with this change on the same CPU 2/i7-8700K/GCC 13.3.0 setup.
+Native requests render 1024x768, with 24 timed frames after three warm-ups
+on grid 1 and twelve frames after two warm-ups on grids 32 and 128.
+Builds, correctness tests and profiles run separately. Median ns/pixel:
+
+Workload / grid                           Parent    Guarded
+------------------------------------- ---------- ----------
+GLSL linear lookup / 1                      20.15      19.23
+GLSL two lookups plus arithmetic / 1        38.96      37.62
+GLSL linear lookup / 32                     28.63      28.02
+GLSL two lookups plus arithmetic / 32       55.74      55.40
+GLSL linear lookup / 128                    60.02      59.50
+GLSL two lookups plus arithmetic / 128      90.57      89.59
+
+Large-triangle time falls by 3-5%, with 1.4-1.6% fewer process instructions.
+Grid 32 has about 0.8% fewer instructions and 0.6-2.1% lower draw times.
+Grid 128's roughly 1% timing changes are within the controls' variation;
+there is no reliable small-triangle speedup established here. Classic
+texture and varying-normal controls change by less than 0.7% on grids 1
+and 32, and by up to 2.5% on grid 128. All per-mode/grid hashes match.
+
+A separate three-repetition C/SSE2 comparison, using twelve timed frames
+on grid 1 and six on grids 32 and 128, lowers single-lookup costs from
+19.37/27.55/58.84 to 18.52/27.00/57.37 ns/pixel. Texture-arithmetic costs
+fall from 49.93/67.95/106.42 to 48.43/66.36/104.12 ns/pixel. Hashes match;
+the modest gains do not depend on native code. These local measurements
+do not establish a general shader or application speedup.
+
+A separate 72-frame native texture-arithmetic profile attributes about
+53% of sampled cycles to the paired sampler, 11% to block execution, 7%
+to interpolation and 6% to the texture callback. Sampling remains the
+largest cost in this workload.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
