@@ -5,6 +5,7 @@
  * Four disjoint draws inside each query change only client position memory:
  * clipping expansion must invalidate cached output strides without GL state
  * changes or an intervening readback to hide a stale emitter.
+ * --batch compares packet execution with the scalar vertex interpreter.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -38,7 +39,17 @@ make_program(unsigned arithmetic)
         "varying vec4 v; void main() { gl_Position=gl_Vertex;"
         "vec4 c=gl_Color*gain, s=shade*gain, t=gl_MultiTexCoord0*gain;"
         "gl_FrontColor=c; gl_BackColor=c.bgra; gl_FrontSecondaryColor=s;"
-        "gl_BackSecondaryColor=s.gbar; v=t; gl_TexCoord[0]=tint; }"
+        "gl_BackSecondaryColor=s.gbar; v=t; gl_TexCoord[0]=tint; }",
+        /* Read written outputs as well as inputs, temporaries and live
+         * uniforms. Each register file has a different packet base address;
+         * modifiers and repeated/permuted components must follow that base. */
+        "#version 110\nattribute vec4 shade; uniform vec4 tint; uniform float gain;"
+        "varying vec4 v; void main() { gl_Position=gl_Vertex; gl_TexCoord[0]=tint;"
+        "gl_FrontColor=gl_Color*gain;"
+        "vec4 t=-abs(gl_FrontColor.wzyx-gl_TexCoord[0]);"
+        "gl_BackColor=(vec4(1.0)+t).bgra; gl_FrontSecondaryColor=shade*gain;"
+        "gl_BackSecondaryColor=gl_FrontSecondaryColor.gbar;"
+        "v=gl_MultiTexCoord0.yxwz*gain+t.zwwx*.125; }"
     };
     const char *fragment = "#version 110\nvarying vec4 v; void main() {"
         "gl_FragColor=gl_Color*0.375+vec4(gl_SecondaryColor.rgb,0.0)*0.125"
@@ -106,13 +117,14 @@ int main(int argc, char **argv)
     void *buffers[2] = {NULL, NULL};
     struct snapshot *images = calloc(2, sizeof(*images));
     GLfloat positions[6][4], colors[6][4], shades[6][4], texcoords[6][4];
-    GLuint programs[2] = {0, 0};
+    GLuint programs[3] = {0, 0, 0};
     FILE *trace = NULL;
     const char *disable = "OSMESA_DISABLE_VERTEX_OUTPUT_PLANS";
     unsigned enabled, type, kind, primitive, flat, face, arrays, special, cases = 0;
     int failed = 1, arg;
     for (arg = 1; arg < argc; ++arg) {
         if (!strcmp(argv[arg], "--emit")) disable = "OSMESA_DISABLE_CONSTANT_VERTEX_EMIT";
+        else if (!strcmp(argv[arg], "--batch")) disable = "OSMESA_DISABLE_FAST_VERTEX_BATCH";
         else if (!strcmp(argv[arg], "--stores")) disable = "OSMESA_DISABLE_VERTEX_STORE_PLANS";
         else if (!strcmp(argv[arg], "--native-batch")) disable = "OSMESA_DISABLE_NATIVE_VERTEX_BATCH";
         else if (!strcmp(argv[arg], "--viewport")) disable = "OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT";
@@ -143,11 +155,12 @@ int main(int argc, char **argv)
         glTexCoordPointer(4, GL_FLOAT, 0, texcoords);
         glClearColor(.03f, .05f, .07f, .09f);
     }
-    programs[0] = make_program(0);
-    programs[1] = make_program(1);
-    if (!programs[0] || !programs[1]) goto cleanup;
+    for (kind = 0; kind < 3; ++kind) {
+        programs[kind] = make_program(kind);
+        if (!programs[kind]) goto cleanup;
+    }
     for (type = 0; type < 3; ++type)
-    for (kind = 0; kind < 2; ++kind)
+    for (kind = 0; kind < 3; ++kind)
     for (primitive = 0; primitive < 4; ++primitive)
     for (flat = 0; flat < 2; ++flat)
     for (face = 0; face < 2; ++face)
@@ -243,8 +256,8 @@ cleanup:
             OSMesaMakeCurrent(contexts[enabled], buffers[enabled], GL_FLOAT, WIDTH, HEIGHT))
             glUseProgram(0);
     if (OSMesaGetCurrentContext()) {
-        glDeleteProgram(programs[0]);
-        glDeleteProgram(programs[1]);
+        for (kind = 0; kind < 3; ++kind)
+            glDeleteProgram(programs[kind]);
     }
     OSMesaMakeCurrent(NULL, NULL, 0, 0, 0);
     if (contexts[1]) OSMesaDestroyContext(contexts[1]);

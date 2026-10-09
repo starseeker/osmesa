@@ -476,9 +476,15 @@ store_vector4(const struct prog_instruction *inst,
 }
 
 #if MESA_FAST_PROGRAM_SIMD
-/* Four fragments are held component-major. Keep this layout available to
+/* Four invocations are held component-major. Keep these layouts available to
  * the plan compiler so register-file addresses need not be reconstructed
  * for every operand of every packet. Offsets never capture a stack pointer. */
+struct gl_fast_vertex_simd_machine {
+    __m128 inputs[VERT_ATTRIB_MAX][4];
+    __m128 temporaries[MAX_PROGRAM_TEMPS][4];
+    __m128 outputs[MAX_PROGRAM_OUTPUTS][4];
+};
+
 struct gl_fast_fragment_simd_machine {
     __m128 inputs[FRAG_ATTRIB_MAX][4];
     __m128 temporaries[MAX_PROGRAM_TEMPS][4];
@@ -492,28 +498,33 @@ struct gl_fast_fragment_simd_machine {
 /* Uniforms retain their live scalar pointer. Only packet register files
  * receive a byte offset into the invocation-local SIMD machine. */
 static GLuint
-fast_fragment_simd_source_offset(GLuint file, GLint index)
+fast_simd_source_offset(GLenum target, GLuint file, GLint index)
 {
 #if MESA_FAST_PROGRAM_SIMD
+    const GLboolean vertex = target == GL_VERTEX_PROGRAM_ARB;
     if (index >= 0) switch (file) {
     case PROGRAM_INPUT:
-        if (index < FRAG_ATTRIB_MAX)
-            return offsetof(struct gl_fast_fragment_simd_machine, inputs) +
+        if (index < (vertex ? (GLint) VERT_ATTRIB_MAX : (GLint) FRAG_ATTRIB_MAX))
+            return (vertex ? offsetof(struct gl_fast_vertex_simd_machine, inputs) :
+                             offsetof(struct gl_fast_fragment_simd_machine, inputs)) +
                 index * 4 * sizeof(__m128);
         break;
     case PROGRAM_TEMPORARY:
         if (index < MAX_PROGRAM_TEMPS)
-            return offsetof(struct gl_fast_fragment_simd_machine, temporaries) +
+            return (vertex ? offsetof(struct gl_fast_vertex_simd_machine, temporaries) :
+                             offsetof(struct gl_fast_fragment_simd_machine, temporaries)) +
                 index * 4 * sizeof(__m128);
         break;
     case PROGRAM_OUTPUT:
         if (index < MAX_PROGRAM_OUTPUTS)
-            return offsetof(struct gl_fast_fragment_simd_machine, outputs) +
+            return (vertex ? offsetof(struct gl_fast_vertex_simd_machine, outputs) :
+                             offsetof(struct gl_fast_fragment_simd_machine, outputs)) +
                 index * 4 * sizeof(__m128);
         break;
     default: break;
     }
 #else
+    (void) target;
     (void) file;
     (void) index;
 #endif
@@ -999,8 +1010,8 @@ _mesa_create_fast_program(GLcontext *ctx,
 	    resolved->original = input;
 	    resolved->file = input->File;
 	    resolved->index = input->Index;
-            resolved->simdOffset = fast_fragment_simd_source_offset(input->File,
-                                                                    input->Index);
+            resolved->simdOffset = fast_simd_source_offset(program->Target,
+                                                         input->File, input->Index);
 	    resolved->dynamic = input->RelAddr ||
 		(input->File == PROGRAM_INPUT &&
 		 program->Target != GL_VERTEX_PROGRAM_ARB);
@@ -1008,7 +1019,10 @@ _mesa_create_fast_program(GLcontext *ctx,
 		NULL : get_register_pointer(input, machine);
 	    if (!resolved->dynamic && !resolved->value)
 		goto unsupported;
-	    if (resolved->dynamic)
+	    if (resolved->dynamic ||
+                (MESA_FAST_PROGRAM_SIMD && resolved->simdOffset == ~0u &&
+                 (input->File == PROGRAM_INPUT || input->File == PROGRAM_TEMPORARY ||
+                  input->File == PROGRAM_OUTPUT)))
 		fast->batchSupported = GL_FALSE;
 	    if (fast->fragmentSimdSupported) {
 		if (input->RelAddr ||
@@ -3236,12 +3250,6 @@ _mesa_execute_fast_fragment_program_simd(
 
 #if MESA_FAST_PROGRAM_SIMD
 
-struct gl_fast_vertex_simd_machine {
-    __m128 inputs[VERT_ATTRIB_MAX][4];
-    __m128 temporaries[MAX_PROGRAM_TEMPS][4];
-    __m128 outputs[MAX_PROGRAM_OUTPUTS][4];
-};
-
 #if defined(__GNUC__) || defined(__clang__)
 #define FAST_VERTEX_SIMD_INLINE \
     static __inline__ __attribute__((always_inline))
@@ -3280,28 +3288,15 @@ fast_vertex_simd_fetch_vector4(
 {
     GLuint component;
 
-    switch (source->file) {
-	case PROGRAM_INPUT:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    state->inputs[source->index][source->component[component]];
-	    break;
-	case PROGRAM_TEMPORARY:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    state->temporaries[source->index]
-			[source->component[component]];
-	    break;
-	case PROGRAM_OUTPUT:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    state->outputs[source->index][source->component[component]];
-	    break;
-	default:
-	    for (component = 0; component < 4; ++component)
-		result[component] =
-		    _mm_set1_ps(source->value[source->component[component]]);
-	    break;
+    if (source->simdOffset != ~0u) {
+        const __m128 *value = (const __m128 *)
+            ((const GLubyte *) state + source->simdOffset);
+        for (component = 0; component < 4; ++component)
+            result[component] = value[source->component[component]];
+    } else {
+        for (component = 0; component < 4; ++component)
+            result[component] =
+                _mm_set1_ps(source->value[source->component[component]]);
     }
     fast_vertex_simd_apply_modifiers(source, result);
 }

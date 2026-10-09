@@ -3803,6 +3803,92 @@ this change establishes no dense-scene speedup. Batching short spans and
 reducing vertex/setup costs remain more relevant there than opcode
 coverage. The optimized component and native backends remain opt-in.
 
+Decoded vertex operand bindings
+
+Profiles of 080de71's dense Obol scenes put 26.9% of decoded unlit samples
+and 38.5% of decoded normal samples in the vertex packet interpreter.
+Normal's scalar fragment interpreter and operand fetches account for
+10.3% and 3.9%, respectively. Improving vertex execution therefore offers
+more immediate headroom than changing the single-fragment span contract.
+
+The decoded plan now resolves vertex input, temporary and output operands
+to byte offsets in the vertex SIMD machine, extending the fragment plan's
+existing representation. The resolver uses each stage's register-file
+layout and input bound. Packet execution selects that address or a live
+scalar uniform before applying the original swizzle and modifiers. Relative
+addressing and invalid vector indices retain fallback. No invocation's
+stack address or uniform value is cached. Source/instruction records stay
+32/144 bytes on x64; GCC's vertex interpreter shrinks from 16,311 to 10,796
+code bytes, about 34%.
+
+Shrinking this large function inside the unity build also moved shared
+raster code. An initial comparison improved dense decoded rendering but
+slowed native/classic controls by 1-4%, despite unchanged instruction counts
+and identical normalized instructions in three hot triangle routines.
+The interpreter is now compiled as an independent C file, ordered after
+shared rendering sources, to limit these compiler and code-placement
+interactions. The usual compiler and linker suffice; no custom executable
+section or additional dependency is used.
+
+The vertex-output fixture adds a shader reading written outputs alongside
+inputs, temporaries and changing uniforms, with swizzles and modifiers.
+Its new --batch mode compares decoded packets directly with scalar vertex
+execution: all 3,456 paired four-draw snapshots match. The existing cases
+cover clipping, winding, flat/smooth shading, current/array attributes,
+byte/ushort/float buffers, signed zeros, infinities and partial batches.
+A debugger verifies 117 vertex and 252 fragment source bindings, including
+three output-reading vertex plans that enter SIMD execution. All 42
+parent/current vertex trace pairs and 80 Obol consumer images match.
+
+The final independent build passes 165 JIT and 120 non-JIT tests, eighteen
+targeted ASan/UBSan checks and Valgrind's decoded vertex fixture with no
+errors or leaks. Obol passes 474 rendering tests with six skips under
+reference, decoded and native settings. Clang compiles both changed C
+files; non-SSE2 GCC compilation retains its sixteen existing warnings.
+All 1,007 exports remain unchanged.
+
+Six alternating repetitions compare 080de71 with the final build on CPU 2
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. All of our build, validation and debugger processes finish before
+timing. All 192 hashes and sixteen saved image pairs match. A six-repeat
+follow-up on CPU 5 uses fifteen timed frames; all 108 hashes and nine
+image pairs match. Dense scenes have 524,288 triangles. The repeatable
+result is less decoded execution work, measured across the whole process
+including setup, probes and warmups:
+
+Dense decoded workload    Fewer instructions, CPU 2 / CPU 5    Fewer branches, CPU 2
+----------------------- ----------------------------------- ----------------------
+Unlit                                  3.13% / 3.14%                     4.23%
+Normal                                 5.37% / 5.39%                     6.90%
+Face                                   5.23% / 5.26%                     6.57%
+
+Small decoded scenes have 0.17-0.27% fewer instructions. Dense component,
+native and classic control instruction counts stay within 0.04%; small
+controls stay within 0.34%. The independent compilation boundary changes
+compiler decisions as well as addresses, so these measure the final build
+and operand optimization together.
+
+An earlier four-repeat comparison of the same final build on CPU 2, with
+fifteen timed frames, gave these warm-frame medians in milliseconds:
+
+Dense workload / executor                       Before       After
+-------------------------------------------- ------------ ------------
+GLSL normal / default decoded VM                 126.17       117.67
+GLSL normal / native kernel                       63.30        62.57
+GLSL unlit / native kernel                        40.94        41.70
+Classic unlit                                     38.62        38.17
+
+That run suggests about 6.7% faster dense decoded normal rendering, while
+native unlit is 1.9% slower. All 32 hashes and four image pairs match.
+Later, longer runs have large timing variation even in unchanged controls:
+parent classic run medians range from 41.33 to 78.14 ms on CPU 2. With our
+jobs stopped, host CPU statistics still show substantial activity on that
+CPU and its sibling. The CPU 5 follow-up also has wide frame ranges.
+Those loaded runs confirm the instruction reductions but cannot establish
+small frame-time changes or a general speedup for the other executors.
+Short-span batching, vertex data movement and triangle setup remain work
+to do; this stage does not change raster ordering or derivative contracts.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

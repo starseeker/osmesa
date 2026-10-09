@@ -96,7 +96,6 @@ set(osmesa_srcs
   shader/nvfragparse.c
   shader/nvprogram.c
   shader/nvvertparse.c
-  shader/prog_execute.c
   shader/prog_instruction.c
   shader/prog_kernel.c
   shader/prog_kernel_cache.c
@@ -189,6 +188,10 @@ set(osmesa_srcs
   vbo/vbo_split.c
   vbo/vbo_split_copy.c
   vbo/vbo_split_inplace.c
+  # Compile the interpreter independently and after shared rendering code.
+  # Its large dispatch loops otherwise couple shader changes to unrelated
+  # compiler decisions and the placement of hot raster functions.
+  shader/prog_execute.c
   )
 
 add_library(osmesa SHARED ${osmesa_srcs})
@@ -205,6 +208,7 @@ set_target_properties(osmesa PROPERTIES UNITY_BUILD ON)
 set_source_files_properties(
   shader/grammar/grammar_mesa.c
   shader/prog_kernel_jit.c
+  shader/prog_execute.c
   drivers/osmesa/osmesa.c
   math/m_translate.c
   math/m_xform.c
