@@ -180,11 +180,12 @@ do {						\
  */
 /*@{*/
 
+/* Bytes promote to signed int; cast before shifting into its sign bit. */
 #define PACK_COLOR_8888( R, G, B, A )					\
-   (((R) << 24) | ((G) << 16) | ((B) << 8) | (A))
+   (((GLuint)(R) << 24) | ((GLuint)(G) << 16) | ((GLuint)(B) << 8) | (GLuint)(A))
 
 #define PACK_COLOR_8888_REV( R, G, B, A )				\
-   (((A) << 24) | ((B) << 16) | ((G) << 8) | (R))
+   (((GLuint)(A) << 24) | ((GLuint)(B) << 16) | ((GLuint)(G) << 8) | (GLuint)(R))
 
 #define PACK_COLOR_888( R, G, B )					\
    (((R) << 16) | ((G) << 8) | (B))
