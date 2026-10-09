@@ -3742,6 +3742,67 @@ unlit remains about 8% behind classic in the dense control. Further decoded
 work can target repeated modifier, write-mask and invocation handling;
 the component kernel already avoids much of that general register model.
 
+Decoded SIMD less-or-equal comparisons
+
+Obol's directional face-normal fragment shader contains a single SLE.C
+instruction in its degenerate-normal guard. That comparison previously
+rejected the entire program from decoded SIMD, although its other
+instructions were supported. The SSE2 executor now accepts SLE and uses
+an ordered comparison: either NaN operand produces zero. Existing masked
+stores and condition-code updates handle the result. This improves the
+default decoded executor without requiring a component kernel or JIT.
+
+The public GLSL math fixture adds 96 fragment draws into a float target.
+It checks swizzled/modified operands, NaNs on either side, infinities,
+signed zeros, equality, partial writes, changing uniforms and both branch
+directions within a packet. Seven columns exercise complete packets and
+short tails. All 528 math cases retain the same float fingerprint across
+five executors and the saved parent library. Debugger checks confirm six
+SLE instructions, including two condition updates, in the new SIMD test
+program, and actual decoded SIMD execution of Obol's face-normal shader.
+
+All 164 JIT and 119 non-JIT tests pass, with twelve targeted ASan/UBSan
+checks. The complete decoded GLSL fixture passes Valgrind with no errors
+or leaks. Clang compiles both changed C files; GCC without SSE2 retains
+the same sixteen existing warnings. All 1,007 exports remain unchanged.
+Obol passes 474 rendering tests with six skips under reference, decoded
+and native settings. All 80 consumer images match a7eb51d.
+
+Five alternating repetitions compare a7eb51d with this change on CPU 2 of
+the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed frames.
+All builds, correctness checks and debugger runs finish before timing.
+All 240 hashes and 24 saved image pairs match. Warm-frame milliseconds
+are medians of run medians:
+
+Pipeline / executor                 Small before/after   Dense before/after
+--------------------------------- -------------------- --------------------
+GLSL face / default decoded VM        41.90 / 19.92        133.28 /134.35
+GLSL normal / default decoded VM      16.11 / 16.91        133.73 /130.65
+GLSL unlit / default decoded VM        5.53 /  5.52         72.93 / 70.85
+GLSL face / portable C kernel         25.10 / 25.51        140.79 /134.27
+GLSL face / SSE2 kernel               17.16 / 17.51        115.58 /115.31
+GLSL face / native kernel              8.99 /  9.21         70.79 / 70.41
+
+Small decoded face uses 47.5% fewer process instructions, 49.8% fewer
+cycles and 41.5% fewer branches. Every current frame median is below every
+parent median. Unaffected controls have substantial wall-time variation;
+their component/native/classic instruction counts stay within 0.02%.
+A separate six-repeat comparison with thirty timed frames confirms the
+face improvement at 40.18/19.50 ms, with 48.5% fewer instructions and 50.0%
+fewer cycles. Its decoded normal control is 16.06/15.94 ms, which does not
+reproduce the apparent slowdown in the broader run; classic unlit is
+2.13/2.16 ms.
+All 36 follow-up hashes and three image pairs match.
+
+Separate fragment statistics explain the scope of the gain. In the small
+scene, 747,306 of 785,700 fragments (95.1%) now use decoded SIMD, with no
+SIMD fallbacks. All 681,060 dense-scene fragments still use scalar single
+tails: no span has enough surviving fragments for a packet. Dense decoded
+face executes 0.12% more instructions from the newly eligible span path;
+this change establishes no dense-scene speedup. Batching short spans and
+reducing vertex/setup costs remain more relevant there than opcode
+coverage. The optimized component and native backends remain opt-in.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

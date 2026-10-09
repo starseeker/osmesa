@@ -4095,10 +4095,12 @@ test_glsl_obol_pop_specialized(int W, int H)
     }
 }
 
-/* Keep these programs on the scalar VM with a dynamic loop. Float targets
+/* Keep the power programs on the scalar VM with a dynamic loop. Float targets
  * retain POW precision and HDR results; byte conversion would hide errors.
  * SLE must handle equality and unordered operands while updating the branch
- * condition codes, and masked POW writes must preserve other components. */
+ * condition codes, and masked POW writes must preserve other components.
+ * The final program admits fragment SIMD and mixes both branch directions
+ * within packets, including equality at the varying threshold. */
 static void
 test_glsl_vm_math(int W, int H)
 {
@@ -4123,6 +4125,16 @@ test_glsl_vm_math(int W, int H)
         {-.5f, .5f, 0, 2}, {-1, 1, .5f, -1}, {-2, .25f, 2, -.5f}
     };
     const GLint counts[] = {0, 1, 2, 4};
+    const GLfloat packetOperands[][4] = {
+        {0, -0.0f, -1, -.5f}, {NAN, -INFINITY, INFINITY, NAN},
+        {-INFINITY, NAN, -0.0f, INFINITY}, {INFINITY, 0, NAN, -INFINITY}
+    };
+    const GLfloat packetInputs[][4] = {
+        {-.5f, -2, .25f, -.5f}, {0, -.5f, -.25f, -1},
+        {-0.0f, .25f, 0, -2}, {NAN, NAN, NAN, NAN},
+        {INFINITY, -INFINITY, INFINITY, -INFINITY},
+        {-INFINITY, INFINITY, -INFINITY, INFINITY}
+    };
     GLuint texture, fbo;
     GLint savedFbo, savedDraw, savedRead, savedTexture;
     unsigned stage, i, j, k, c, cases = 0, failures = 0;
@@ -4155,7 +4167,7 @@ test_glsl_vm_math(int W, int H)
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_CULL_FACE);
-    for (stage = 0; stage < 2; ++stage) {
+    for (stage = 0; stage < 3; ++stage) {
         char vertex[2048], fragment[2048];
         GLuint p;
         GLint aLoc, bLoc, loopsLoc;
@@ -4167,6 +4179,13 @@ test_glsl_vm_math(int W, int H)
             stage == 1 ? common : "#version 110\n",
             stage == 1 ? "void main() { gl_FragColor=evaluate(); }" :
                          "varying vec4 v; void main() { gl_FragColor=v; }");
+        if (stage == 2)
+            snprintf(fragment, sizeof(fragment), "%s",
+                "#version 110\nuniform vec4 a,b; uniform int loops;"
+                "void main() { vec4 c=vec4(lessThanEqual(-abs(a.wzyx),b));"
+                "if(a.x<=b.w) c.xz=vec2(.25,.75); else c.yw=vec2(.5,.125);"
+                "if(gl_FragCoord.x<=float(loops)+.5) c.xy=c.zw; else c.zw=c.yx;"
+                "gl_FragColor=c; }");
         p = make_program(vertex, fragment);
         if (!p) { ++failures; continue; }
         glUseProgram(p);
@@ -4174,38 +4193,58 @@ test_glsl_vm_math(int W, int H)
         bLoc = glGetUniformLocation(p, "b");
         loopsLoc = glGetUniformLocation(p, "loops");
         if (aLoc < 0 || bLoc < 0 || loopsLoc < 0) ++failures;
-        for (i = 0; i < sizeof(inputs)/sizeof(inputs[0]); ++i)
-            for (j = 0; j < sizeof(operands)/sizeof(operands[0]); ++j)
+        for (i = 0; i < (stage == 2 ? sizeof(packetInputs)/sizeof(packetInputs[0]) :
+                                     sizeof(inputs)/sizeof(inputs[0])); ++i)
+            for (j = 0; j < (stage == 2 ? sizeof(packetOperands)/sizeof(packetOperands[0]) :
+                                         sizeof(operands)/sizeof(operands[0])); ++j)
                 for (k = 0; k < sizeof(counts)/sizeof(counts[0]); ++k) {
-                    const GLfloat *a = inputs[i], *b = operands[j];
-                    const GLfloat power = (GLfloat)pow(fabsf(a[1]), b[2]);
-                    const GLfloat loopPower = (GLfloat)pow(fabsf(a[3]), -b[0]);
-                    GLfloat expected[4], pixel[4];
+                    const GLfloat *a = stage == 2 ? packetInputs[i] : inputs[i];
+                    const GLfloat *b = stage == 2 ? packetOperands[j] : operands[j];
+                    const GLfloat power = stage == 2 ? 0 : (GLfloat)pow(fabsf(a[1]), b[2]);
+                    const GLfloat loopPower = stage == 2 ? 0 : (GLfloat)pow(fabsf(a[3]), -b[0]);
+                    GLfloat expected[4], pixels[7][4];
+                    const unsigned width = stage == 2 ? 7 : 1;
+                    unsigned x;
                     GLint step;
-                    const unsigned char *bytes = (const unsigned char *)pixel;
+                    const unsigned char *bytes = (const unsigned char *)pixels;
                     for (c = 0; c < 4; ++c)
                         expected[c] = -fabsf(a[3-c]) <= b[c] ? 1 : 0;
-                    if (a[0] <= b[3]) expected[0] = expected[2] = power;
-                    else expected[1] = expected[3] = power;
-                    for (step = 0; step < counts[k]; ++step)
+                    if (a[0] <= b[3]) {
+                        expected[0] = stage == 2 ? .25f : power;
+                        expected[2] = stage == 2 ? .75f : power;
+                    } else {
+                        expected[1] = stage == 2 ? .5f : power;
+                        expected[3] = stage == 2 ? .125f : power;
+                    }
+                    for (step = 0; stage != 2 && step < counts[k]; ++step)
                         for (c = 0; c < 4; ++c)
                             expected[c] = loopPower <= b[1] ? expected[c]*.5f : expected[c]+.125f;
                     glUniform4fv(aLoc, 1, a);
                     glUniform4fv(bLoc, 1, b);
                     glUniform1i(loopsLoc, counts[k]);
+                    /* Seven columns exercise complete packets and a short tail. */
+                    glViewport(0, 0, stage == 2 ? 7 : 8, 8);
                     glClear(GL_COLOR_BUFFER_BIT);
                     draw_quad();
-                    glReadPixels(3, 3, 1, 1, GL_RGBA, GL_FLOAT, pixel);
-                    for (c = 0; c < 4; ++c) {
-                        const GLfloat tolerance = 2.0e-6f * (1.0f + fabsf(expected[c]));
-                        if (!(fabsf(pixel[c]-expected[c]) <= tolerance)) {
-                            if (failures < 4)
-                                fprintf(stderr, "  math stage=%u a=%u b=%u loops=%d channel=%u: %g/%g\n",
-                                    stage, i, j, counts[k], c, pixel[c], expected[c]);
-                            ++failures;
+                    glReadPixels(stage == 2 ? 0 : 3, 3, width, 1, GL_RGBA, GL_FLOAT, pixels);
+                    for (x = 0; x < width; ++x) {
+                        for (c = 0; c < 4; ++c) {
+                            unsigned source = c;
+                            GLfloat tolerance;
+                            if (stage == 2) {
+                                if (x <= (unsigned)counts[k] && c < 2) source = c + 2;
+                                if (x > (unsigned)counts[k] && c >= 2) source = 3 - c;
+                            }
+                            tolerance = stage == 2 ? 0 : 2.0e-6f * (1.0f + fabsf(expected[source]));
+                            if (!(fabsf(pixels[x][c]-expected[source]) <= tolerance)) {
+                                if (failures < 4)
+                                    fprintf(stderr, "  math stage=%u a=%u b=%u loops=%d x=%u channel=%u: %g/%g\n",
+                                        stage, i, j, counts[k], x, c, pixels[x][c], expected[source]);
+                                ++failures;
+                            }
                         }
                     }
-                    for (c = 0; c < sizeof(pixel); ++c)
+                    for (c = 0; c < width*sizeof(pixels[0]); ++c)
                         fingerprint = ((fingerprint ^ bytes[c]) * 16777619UL) & 0xffffffffUL;
                     ++cases;
                 }

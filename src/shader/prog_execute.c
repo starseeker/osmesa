@@ -813,9 +813,9 @@ fast_batch_opcode_supported(gl_inst_opcode opcode)
 /* This is deliberately a smaller language than the scalar fast VM.  SIMD
  * eligibility is established once, when the program is resolved, instead of
  * rediscovering it in every span.  The generated Obol directional-light
- * shaders fit this straight-line arithmetic subset; programs with texture
- * access, loops, calls, kills, or lane-dependent control flow retain the
- * complete scalar interpreter. */
+ * shaders fit this arithmetic subset with masked IF/ELSE execution;
+ * programs with texture access, loops, calls or kills retain the complete
+ * scalar interpreter. */
 static GLboolean
 fast_fragment_simd_opcode_supported(gl_inst_opcode opcode)
 {
@@ -841,6 +841,7 @@ fast_fragment_simd_opcode_supported(gl_inst_opcode opcode)
 	case OPCODE_SEQ:
 	case OPCODE_SGE:
 	case OPCODE_SGT:
+	case OPCODE_SLE:
 	case OPCODE_SLT:
 	case OPCODE_SNE:
 	case OPCODE_SUB:
@@ -3164,6 +3165,7 @@ _mesa_execute_fast_fragment_program_simd(
 	    case OPCODE_SEQ:
 	    case OPCODE_SGE:
 	    case OPCODE_SGT:
+	    case OPCODE_SLE:
 	    case OPCODE_SLT:
 	    case OPCODE_SNE:
 		fast_fragment_simd_fetch_vector4(
@@ -3178,6 +3180,10 @@ _mesa_execute_fast_fragment_program_simd(
 			condition = _mm_cmpge_ps(a[component], b[component]);
 		    else if (instruction->opcode == OPCODE_SGT)
 			condition = _mm_cmpgt_ps(a[component], b[component]);
+		    else if (instruction->opcode == OPCODE_SLE)
+                        /* Ordered comparison: unordered operands are false,
+                         * just as in the scalar VM, including SLE.C branches. */
+			condition = _mm_cmple_ps(a[component], b[component]);
 		    else if (instruction->opcode == OPCODE_SLT)
 			condition = _mm_cmplt_ps(a[component], b[component]);
 		    else
