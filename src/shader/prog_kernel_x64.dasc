@@ -92,7 +92,7 @@ kernel_x64_span_supported(const struct mesa_kernel *k)
 
 static void
 kernel_x64_span_inputs(struct kernel_assembler *Dst,
-                       const struct mesa_kernel *k, GLuint labels)
+                       const struct mesa_kernel *k, GLuint labels, GLuint lanes)
 {
     GLuint mapping[FRAG_ATTRIB_MAX][4][3];
     GLuint i, attr, c, kind;
@@ -149,20 +149,38 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
             | mov r10, [r9 + pointer]
             | movss xmm0, dword [r10 + current]
             | movss xmm1, dword [r10 + step]
-            /* Keep each addition and its operand order. Four samples also
-             * advance to the first numerator of the following packet. */
-            | movaps xmm2, xmm0
-            | addss xmm2, xmm1
-            | movaps xmm3, xmm2
-            | addss xmm3, xmm1
-            | movaps xmm4, xmm3
-            | addss xmm4, xmm1
-            | movaps xmm5, xmm4
+            /* Advance exactly the real samples before padding. Extra adds
+             * can change rounding and raise exceptions outside a C tail. */
+            if (lanes >= 2) {
+                | movaps xmm2, xmm0
+                | addss xmm2, xmm1
+            }
+            if (lanes >= 3) {
+                | movaps xmm3, xmm2
+                | addss xmm3, xmm1
+            }
+            if (lanes == 4) {
+                | movaps xmm4, xmm3
+                | addss xmm4, xmm1
+            }
+            | movaps xmm5, xmm(lanes == 1 ? 0 : lanes)
             | addss xmm5, xmm1
             | movss dword [r10 + current], xmm5
-            | unpcklps xmm0, xmm2
-            | unpcklps xmm3, xmm4
-            | movlhps xmm0, xmm3
+            if (lanes == 1) {
+                | pshufd xmm0, xmm0, 0
+            } else {
+                | unpcklps xmm0, xmm2
+                if (lanes == 2) {
+                    | pshufd xmm0, xmm0, 0x54
+                } else {
+                    if (lanes == 3) {
+                        | unpcklps xmm3, xmm3
+                    } else {
+                        | unpcklps xmm3, xmm4
+                    }
+                    | movlhps xmm0, xmm3
+                }
+            }
             | movups xmm5, [r9 + inverse]
             | mulps xmm0, xmm5
             for (kind = 0; kind < 3; ++kind) {
@@ -192,6 +210,39 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
             }
             |=>done:
         }
+}
+
+/* Keep the common full-packet entry free of a lane-count test. These
+ * specialized interpolation prologues join its shader body with empty
+ * resident-register state, just as its own input prologue does. */
+static void
+kernel_x64_span_tail(struct kernel_assembler *Dst, const struct mesa_kernel *k,
+                     GLuint label, GLuint body)
+{
+    GLuint lanes;
+    const GLuint count = offsetof(struct mesa_kernel_span_packet, lanes);
+    const GLuint labels = label + 4;
+    const GLuint stride = 5 * FRAG_ATTRIB_MAX * 4;
+    |.code
+    |=>label:
+    |.byte 0xf3, 0x0f, 0x1e, 0xfa
+#ifdef _WIN32
+    | mov rax, rcx
+    | mov r9, rdx
+#else
+    | mov rax, rdi
+    | mov r9, rsi
+    | mov r8, rdx
+#endif
+    | cmp dword [r9 + count], 1
+    | je =>label + 1
+    | cmp dword [r9 + count], 2
+    | je =>label + 2
+    for (lanes = 3; lanes; --lanes) {
+        |=>label + lanes:
+        kernel_x64_span_inputs(Dst, k, labels + (lanes - 1) * stride, lanes);
+        | jmp =>body
+    }
 }
 
 /* Transpose XMM0..3 into XMM0,2,4,5. The shader's resident values in
@@ -405,8 +456,10 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
 #endif
     if (fragment)
         kernel_x64_fragment_inputs(Dst, k, label_base + 3 * k->count);
-    if (span)
-        kernel_x64_span_inputs(Dst, k, label_base + 3 * k->count);
+    if (span) {
+        kernel_x64_span_inputs(Dst, k, label_base + 3 * k->count, 4);
+        |=>label + 1:
+    }
     if (vertex) {
         | test r8d, r8d
         | jz =>label + 2
@@ -728,6 +781,8 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     const GLboolean span = kernel_x64_span_supported(k);
     const GLuint span_label = vertex_label + (vertex || fragment ?
         3 + 3 * k->count + 6 * k->input_group_count + k->output_count : 0);
+    const GLuint span_tail_label = span_label + 2 + 3 * k->count +
+        5 * FRAG_ATTRIB_MAX * 4;
     GLboolean emitted = GL_FALSE;
     memset(Dst->registers, 0xff, k->count * sizeof(GLint));
     memset(Dst->resident, 0xff, sizeof(Dst->resident));
@@ -746,8 +801,8 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     dasm_init(Dst, 1);
     dasm_setupglobal(Dst, NULL, 0);
     dasm_setup(Dst, kernel_actions);
-    dasm_growpc(Dst, span_label + (span ?
-        1 + 3 * k->count + 5 * FRAG_ATTRIB_MAX * 4 : 0));
+    dasm_growpc(Dst, span ? span_tail_label + 4 +
+        3 * 5 * FRAG_ATTRIB_MAX * 4 : span_label);
     if (!k->texture_count) {
         if (!kernel_x64_emit_range(Dst, k, first, k->count, 0, labels, GL_FALSE, GL_FALSE, GL_FALSE))
             return GL_FALSE;
@@ -758,8 +813,10 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
             memset(Dst->registers, 0xff, k->count * sizeof(GLint));
             memset(Dst->resident, 0xff, sizeof(Dst->resident));
             if (!kernel_x64_emit_range(Dst, k, first, k->count, span_label,
-                                      span_label + 1, GL_FALSE, GL_FALSE, GL_TRUE)) return GL_FALSE;
+                                      span_label + 2, GL_FALSE, GL_FALSE, GL_TRUE)) return GL_FALSE;
+            kernel_x64_span_tail(Dst, k, span_tail_label, span_label + 1);
             Dst->span_label = span_label;
+            Dst->span_tail_label = span_tail_label;
         }
         if (vertex || fragment) {
             memset(Dst->registers, 0xff, k->count * sizeof(GLint));

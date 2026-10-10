@@ -184,13 +184,18 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
                 for (lane = 0; lane < 4; ++lane) reciprocal[lane] = 1.0f / w[lane];
         }
 #if SPAN_EXECUTE_NATIVE
-        if (lanes == 4) {
+        if (lanes == 4 || program->kernelNativeSpanTail) {
             _mm_storeu_ps(nativePacket.inverseQ, inverseQ);
             if (bits == 15)
                 k->native_span(program->kernelValues, &nativePacket, colors + base);
             else {
                 GLfloat result[4][4];
-                k->native_span(program->kernelValues, &nativePacket, result);
+                if (lanes == 4)
+                    k->native_span(program->kernelValues, &nativePacket, result);
+                else {
+                    nativePacket.lanes = lanes;
+                    k->native_span_tail(program->kernelValues, &nativePacket, result);
+                }
                 for (lane = 0; lane < 4; ++lane)
                     if (bits & (1u << lane)) COPY_4V(colors[base + lane], result[lane]);
             }

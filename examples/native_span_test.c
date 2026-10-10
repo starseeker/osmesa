@@ -16,6 +16,9 @@ static span_call volatile generated_span = _mesa_execute_interpolated_fragment_s
 static void (*native_entry)(GLfloat (*)[4],
     const struct mesa_kernel_span_packet *, GLfloat (*)[4]);
 static GLuint native_calls;
+static void (*tail_entry)(GLfloat (*)[4],
+    const struct mesa_kernel_span_packet *, GLfloat (*)[4]);
+static GLuint tail_calls[4];
 
 static void
 count_native_call(GLfloat (*values)[4], const struct mesa_kernel_span_packet *packet,
@@ -23,6 +26,15 @@ count_native_call(GLfloat (*values)[4], const struct mesa_kernel_span_packet *pa
 {
     ++native_calls;
     native_entry(values, packet, colors);
+}
+
+static void
+count_tail_call(GLfloat (*values)[4], const struct mesa_kernel_span_packet *packet,
+                GLfloat (*colors)[4])
+{
+    if (packet->lanes < 1 || packet->lanes > 3) abort();
+    ++tail_calls[packet->lanes];
+    tail_entry(values, packet, colors);
 }
 
 struct span_image {
@@ -178,6 +190,108 @@ compare_spans(struct source_program *source)
     return 0;
 }
 
+static int
+compare_overflow_frontiers(void)
+{
+    static const GLuint starts[] = {0x7f400000u, 0x7f200000u, 0x7f000000u};
+    static const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    struct source_program source;
+    struct mesa_kernel *kernel;
+    GLfloat start[FRAG_ATTRIB_MAX][4], dx[FRAG_ATTRIB_MAX][4], dy[FRAG_ATTRIB_MAX][4];
+    struct gl_fragment_span_inputs planes;
+    const GLubyte mask[4] = {1, 1, 1, 1};
+    GLuint r, ftz, sign, n, extra, total = 0;
+    GLuint calls[4];
+    size_t bytes;
+    GLfloat (*saved)[4], (*expected)[4];
+    CHECK(!source_create(&source));
+    _mesa_destroy_fast_program(source.fast);
+    _mesa_kernel_cache_invalidate(source.program);
+    /* A negation shader cannot hide an extra interpolation overflow behind an
+     * overflow in shader arithmetic. The first N advances are exact and
+     * finite; one more advance overflows in every rounding mode. */
+    source.program->NumInstructions = 2;
+    source.program->InputsRead = 1u << FRAG_ATTRIB_VAR0;
+    instruction(source.program->Instructions, OPCODE_MOV, PROGRAM_OUTPUT,
+                FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    source.program->Instructions[0].SrcReg[0].NegateBase = NEGATE_XYZW;
+    instruction(source.program->Instructions + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    source.fast = _mesa_create_fast_program(source.ctx, source.program, source.machine);
+    CHECK(source.fast);
+    source_uniforms(&source, 0);
+    kernel = (struct mesa_kernel *) source.fast->kernel;
+    CHECK(kernel && kernel->native_span && kernel->native_span_tail);
+    bytes = kernel->count * sizeof(*saved);
+    saved = (GLfloat (*)[4]) malloc(bytes);
+    expected = (GLfloat (*)[4]) malloc(bytes);
+    CHECK(saved && expected);
+    memcpy(saved, source.fast->kernelValues, bytes);
+    memcpy(calls, tail_calls, sizeof(calls));
+    native_entry = kernel->native_span;
+    tail_entry = kernel->native_span_tail;
+    kernel->native_span = count_native_call;
+    kernel->native_span_tail = count_tail_call;
+    planes.start = (const GLfloat (*)[4]) start;
+    planes.stepX = (const GLfloat (*)[4]) dx;
+    planes.stepY = (const GLfloat (*)[4]) dy;
+    planes.available = ~0u;
+    planes.facing = 1;
+    for (r = 0; r < 4; ++r)
+        for (ftz = 0; ftz < 2; ++ftz) {
+            CHECK(!fesetround(rounding[r]));
+#if MESA_FAST_PROGRAM_SIMD
+            _mm_setcsr((_mm_getcsr() & ~0x8040u) | (ftz ? 0x8040u : 0));
+#else
+            if (ftz) continue;
+#endif
+            for (sign = 0; sign < 2; ++sign)
+                for (n = 0; n < 3; ++n)
+                    for (extra = 0; extra < 2; ++extra) {
+                        const GLuint value = starts[n] | (sign << 31);
+                        const GLuint step = 0x7e000000u | (sign << 31);
+                        const GLuint count = n + 1 + extra;
+                        struct span_image old, actual;
+                        int old_flags, actual_flags;
+                        GLuint c;
+                        memset(start, 0, sizeof(start));
+                        memset(dx, 0, sizeof(dx));
+                        memset(dy, 0, sizeof(dy));
+                        start[FRAG_ATTRIB_WPOS][3] = 1;
+                        dx[FRAG_ATTRIB_WPOS][3] = .03125f;
+                        for (c = 0; c < 4; ++c) {
+                            memcpy(&start[FRAG_ATTRIB_VAR0][c], &value, sizeof(value));
+                            memcpy(&dx[FRAG_ATTRIB_VAR0][c], &step, sizeof(step));
+                        }
+                        memset(&old, 0xa5, sizeof(old));
+                        actual = old;
+                        memcpy(source.fast->kernelValues, saved, bytes);
+                        feclearexcept(FE_ALL_EXCEPT);
+                        feraiseexcept(FE_DIVBYZERO);
+                        CHECK(reference_span(source.fast, &planes, mask, count, old.colors));
+                        old_flags = fetestexcept(FE_ALL_EXCEPT);
+                        CHECK(!!(old_flags & FE_OVERFLOW) == extra);
+                        memcpy(expected, source.fast->kernelValues, bytes);
+                        memcpy(source.fast->kernelValues, saved, bytes);
+                        feclearexcept(FE_ALL_EXCEPT);
+                        feraiseexcept(FE_DIVBYZERO);
+                        CHECK(generated_span(source.fast, &planes, mask, count, actual.colors));
+                        actual_flags = fetestexcept(FE_ALL_EXCEPT);
+                        CHECK(old_flags == actual_flags && !memcmp(&old, &actual, sizeof(old)));
+                        CHECK(!memcmp(expected, source.fast->kernelValues, bytes));
+                        ++total;
+                    }
+        }
+    for (n = 1; n <= 3; ++n)
+        CHECK(source.fast->kernelNativeSpanTail ? tail_calls[n] > calls[n] : tail_calls[n] == calls[n]);
+    kernel->native_span = native_entry;
+    kernel->native_span_tail = tail_entry;
+    free(expected);
+    free(saved);
+    source_destroy(&source);
+    printf("PASS %u exact overflow-frontier comparisons\n", total);
+    return 0;
+}
+
 struct span_worker {
     struct gl_fragment_snapshot *snapshot;
     const struct span_image *expected;
@@ -232,6 +346,7 @@ snapshot_spans(struct source_program *source)
     source_uniforms(source, 0);
     snapshot = _mesa_capture_fragment_snapshot(source->fast, ~0u);
     CHECK(snapshot && snapshot->program.kernelNativeSpan == source->fast->kernelNativeSpan);
+    CHECK(snapshot->program.kernelNativeSpanTail == source->fast->kernelNativeSpanTail);
     planes.start = (const GLfloat (*)[4]) start;
     planes.stepX = (const GLfloat (*)[4]) dx;
     planes.stepY = (const GLfloat (*)[4]) dy;
@@ -286,6 +401,7 @@ main(int argc, char **argv)
     struct mesa_kernel *kernel;
     fenv_t environment;
     GLboolean pow_shader = GL_FALSE, uncached = GL_FALSE, disabled = GL_FALSE;
+    GLboolean tails_disabled = GL_FALSE;
     GLboolean mixed_guards = GL_FALSE, unconditional = GL_FALSE;
     int i, result;
 #if MESA_FAST_PROGRAM_SIMD
@@ -295,6 +411,7 @@ main(int argc, char **argv)
         if (!strcmp(argv[i], "--pow")) pow_shader = GL_TRUE;
         else if (!strcmp(argv[i], "--uncached")) uncached = GL_TRUE;
         else if (!strcmp(argv[i], "--disabled")) disabled = GL_TRUE;
+        else if (!strcmp(argv[i], "--tails-disabled")) tails_disabled = GL_TRUE;
         else if (!strcmp(argv[i], "--mixed-guards")) mixed_guards = GL_TRUE;
         else if (!strcmp(argv[i], "--unconditional")) unconditional = GL_TRUE;
         else { fprintf(stderr, "unknown option: %s\n", argv[i]); return 1; }
@@ -305,6 +422,7 @@ main(int argc, char **argv)
     option("OSMESA_DISABLE_FAST_FRAGMENT_SIMD", "0");
     option("OSMESA_DISABLE_SPAN_PLANS", uncached ? "1" : "0");
     option("OSMESA_DISABLE_NATIVE_SPANS", disabled ? "1" : "0");
+    option("OSMESA_DISABLE_NATIVE_SPAN_TAILS", tails_disabled ? "1" : "0");
     CHECK(!fegetenv(&environment));
     CHECK(!source_create(&source));
     if (pow_shader || mixed_guards || unconditional) {
@@ -325,15 +443,18 @@ main(int argc, char **argv)
         CHECK(source.fast);
     }
     kernel = (struct mesa_kernel *) source.fast->kernel;
-    if (!kernel || !kernel->native_span) {
+    if (!kernel || !kernel->native_span || !kernel->native_span_tail) {
         source_destroy(&source);
         puts("SKIP native span backend unavailable for this program/platform");
         return 77;
     }
     CHECK(source.fast->kernelNativeSpan == !disabled);
+    CHECK(source.fast->kernelNativeSpanTail == !(disabled || tails_disabled));
     CHECK((source.fast->kernelSpanPlan == NULL) == uncached);
     native_entry = kernel->native_span;
     kernel->native_span = count_native_call;
+    tail_entry = kernel->native_span_tail;
+    kernel->native_span_tail = count_tail_call;
     {
         struct gl_fragment_span_inputs unavailable;
         struct span_image colors, before;
@@ -342,15 +463,25 @@ main(int argc, char **argv)
         memset(&unavailable, 0, sizeof(unavailable));
         memset(&colors, 0xa5, sizeof(colors));
         before = colors;
-        CHECK(!generated_span(source.fast, &unavailable, mask, 4, colors.colors));
-        CHECK(!memcmp(&before, &colors, sizeof(colors)) && !native_calls);
+        GLuint count;
+        for (count = 1; count <= 4; ++count) {
+            CHECK(!generated_span(source.fast, &unavailable, mask, count, colors.colors));
+            CHECK(!memcmp(&before, &colors, sizeof(colors)) && !native_calls);
+            CHECK(!tail_calls[1] && !tail_calls[2] && !tail_calls[3]);
+        }
     }
     result = compare_spans(&source);
     kernel->native_span = native_entry;
+    kernel->native_span_tail = tail_entry;
     CHECK(!result);
     CHECK(disabled ? !native_calls : native_calls != 0);
+    for (i = 1; i <= 3; ++i)
+        CHECK(disabled || tails_disabled ? !tail_calls[i] : tail_calls[i] != 0);
     printf("NATIVE span calls %u (pow=%u uncached=%u disabled=%u mixed=%u unconditional=%u)\n",
         native_calls, pow_shader, uncached, disabled, mixed_guards, unconditional);
+    printf("NATIVE partial calls 1=%u 2=%u 3=%u (disabled=%u)\n",
+        tail_calls[1], tail_calls[2], tail_calls[3], tails_disabled);
+    CHECK(!compare_overflow_frontiers());
     CHECK(!fesetround(FE_TONEAREST));
 #if MESA_FAST_PROGRAM_SIMD
     _mm_setcsr(_mm_getcsr() & ~0x8040u);

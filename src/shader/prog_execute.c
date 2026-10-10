@@ -558,6 +558,7 @@ struct gl_program_fast {
     GLboolean kernelNativeVertex;
     GLboolean fragmentSimdSupported;
     GLboolean kernelNativeSpan;
+    GLboolean kernelNativeSpanTail;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
     struct mesa_kernel_cache_entry *kernelCache;
@@ -1147,6 +1148,9 @@ compile_kernel:
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_NATIVE_SPANS");
                 fast->kernelNativeSpan = fast->kernelFragmentBatch && k->native_span &&
+                    !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_NATIVE_SPAN_TAILS");
+                fast->kernelNativeSpanTail = fast->kernelNativeSpan && k->native_span_tail &&
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_GATHER_SPANS");
                 if (fast->kernelFragmentBatch &&
@@ -1757,7 +1761,8 @@ _mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
     GLuint count, GLfloat (*colors)[4])
 {
 #if defined(OSMESA_ENABLE_SHADER_JIT) && MESA_FAST_PROGRAM_SIMD
-    if (program && program->kernelNativeSpan && count >= 4 &&
+    if (program && program->kernelNativeSpan && count &&
+        (count >= 4 || program->kernelNativeSpanTail) &&
         !(program->kernel->inputs & ~span->available)) {
         GLuint slope;
         /* Inspect both signs of zero without adding a floating-point
@@ -2008,6 +2013,7 @@ _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
     program->kernelGatherSpan = GL_TRUE;
     program->kernelFragmentBatch = GL_TRUE;
     program->kernelNativeSpan = source->kernelNativeSpan;
+    program->kernelNativeSpanTail = source->kernelNativeSpanTail;
     program->kernelValues = (GLfloat (*)[4]) calloc(kernel->count, sizeof(*program->kernelValues));
     program->kernelSpanPlan = (struct fast_span_plan *) malloc(sizeof(*program->kernelSpanPlan));
     if (!program->kernelValues || !program->kernelSpanPlan) goto fail;

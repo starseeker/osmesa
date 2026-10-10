@@ -91,6 +91,7 @@ struct mesa_kernel_span_interpolant {
 struct mesa_kernel_span_packet {
     struct mesa_kernel_span_interpolant *inputs[FRAG_ATTRIB_MAX][4];
     GLfloat inverseQ[4], dq, dqy;
+    GLuint lanes; /* Only the partial entry reads this: one to three. */
 };
 
 struct mesa_kernel {
@@ -145,9 +146,13 @@ struct mesa_kernel {
                             const GLuint *, GLfloat (*)[4]);
     /* Advance four varying-W samples from finite planes, interpolate active
      * inputs (including analytic derivatives), shade and pack RGBA.
-     * Coverage and partial-packet tails stay with C. */
+     * Coverage stays with C; this entry does not read the lane count. */
     void (*native_span)(GLfloat (*)[4], const struct mesa_kernel_span_packet *,
                        GLfloat (*)[4]);
+    /* Advance one to three samples, padding with the last real numerator.
+     * Interpolation prologues join the full entry's shader/store body. */
+    void (*native_span_tail)(GLfloat (*)[4], const struct mesa_kernel_span_packet *,
+                            GLfloat (*)[4]);
 };
 
 extern struct mesa_kernel *
