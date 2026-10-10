@@ -334,9 +334,14 @@ target_link_libraries(raster_snapshot_test osmesa ${M_LIBRARY})
 add_executable(raster_queue_test raster_queue_test.c)
 target_include_directories(raster_queue_test PRIVATE ../src/main ../src/glapi ../src/shader ../src/swrast ../src)
 target_link_libraries(raster_queue_test osmesa ${M_LIBRARY})
+add_executable(raster_workers_test raster_queue_test.c)
+target_include_directories(raster_workers_test PRIVATE ../src/main ../src/glapi ../src/shader ../src/swrast ../src)
+target_compile_definitions(raster_workers_test PRIVATE RASTER_REQUIRE_WORKERS=4)
+target_link_libraries(raster_workers_test osmesa ${M_LIBRARY})
 foreach (variant portable sse2)
   add_test(NAME osmesa_raster_snapshots_${variant} COMMAND raster_snapshot_test)
   add_test(NAME osmesa_raster_queue_${variant} COMMAND raster_queue_test)
+  add_test(NAME osmesa_raster_workers_${variant} COMMAND raster_workers_test)
 endforeach ()
 set_tests_properties(osmesa_raster_snapshots_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1;OSMESA_KERNEL_JIT=0")
@@ -346,12 +351,19 @@ set_tests_properties(osmesa_raster_queue_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1;OSMESA_KERNEL_JIT=0")
 set_tests_properties(osmesa_raster_queue_sse2 PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+set_tests_properties(osmesa_raster_workers_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1;OSMESA_KERNEL_JIT=0")
+set_tests_properties(osmesa_raster_workers_sse2 PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_raster_snapshots_native COMMAND raster_snapshot_test)
   set_tests_properties(osmesa_raster_snapshots_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_raster_queue_native COMMAND raster_queue_test)
+  add_test(NAME osmesa_raster_workers_native COMMAND raster_workers_test)
   set_tests_properties(osmesa_raster_queue_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  set_tests_properties(osmesa_raster_workers_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 foreach (variant default kernel portable)

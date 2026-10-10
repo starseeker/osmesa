@@ -229,7 +229,7 @@ set_source_files_properties(
   vbo/vbo_save_api.c
   PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
 )
-target_link_libraries(osmesa ${M_LIBRARY})
+target_link_libraries(osmesa ${M_LIBRARY} Threads::Threads)
 install(TARGETS osmesa
   RUNTIME DESTINATION ${BIN_DIR}
   LIBRARY DESTINATION ${LIB_DIR}

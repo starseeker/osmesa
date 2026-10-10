@@ -104,6 +104,63 @@ osmesa_span_row(struct gl_renderbuffer *rb, GLint y)
     return OSMESA_RENDERBUFFER(rb)->rowaddr[y];
 }
 
+static GLboolean
+osmesa_disjoint_storage(uintptr_t begin, uintptr_t end,
+                        struct gl_renderbuffer *rb)
+{
+    uintptr_t other;
+    size_t bytes;
+    if (!rb) return GL_TRUE;
+    while (rb->Wrapped && rb->Wrapped != rb) rb = rb->Wrapped;
+    if (!rb->Data) return GL_FALSE;
+    switch (rb->DataType) {
+    case GL_UNSIGNED_BYTE: bytes = 1; break;
+    case GL_UNSIGNED_SHORT: bytes = 2; break;
+    case GL_UNSIGNED_INT: case GL_UNSIGNED_INT_24_8_EXT: bytes = 4; break;
+    default: return GL_FALSE;
+    }
+    bytes *= (size_t) rb->Width * rb->Height;
+    other = (uintptr_t) rb->Data;
+    if (bytes > UINTPTR_MAX - other) return GL_FALSE;
+    return end <= other || other + bytes <= begin;
+}
+
+static GLboolean
+osmesa_parallel_rows(GLcontext *ctx)
+{
+    const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+    const struct gl_renderbuffer *rb = osmesa->rb;
+    uintptr_t begin, end;
+    size_t bytes;
+    /* FBO attachments use ordinary software-owned storage. Client window
+     * rows may overlap when OSMesaPixelStore specifies a short stride. A
+     * caller can also rebind the pointer returned by OSMesaGetDepthBuffer
+     * as its color buffer: reversed Y or different pixel sizes then alias
+     * other logical rows. Reject these layouts before dispatching threads. */
+    if (ctx->DrawBuffer->Name) return GL_TRUE;
+    if (osmesa->userRowLength && osmesa->userRowLength < (GLint) rb->Width)
+        return GL_FALSE;
+    if (!rb->Height) return GL_FALSE;
+    if (osmesa->format == OSMESA_RGB_565) bytes = 2;
+    else {
+        switch (rb->DataType) {
+        case GL_UNSIGNED_BYTE: bytes = 1; break;
+        case GL_UNSIGNED_SHORT: bytes = 2; break;
+        case GL_FLOAT: bytes = 4; break;
+        default: return GL_FALSE;
+        }
+        bytes *= osmesa->format == OSMESA_RGB || osmesa->format == OSMESA_BGR ? 3 : 4;
+    }
+    bytes *= rb->Width;
+    begin = (uintptr_t) OSMESA_RENDERBUFFER(rb)->rowaddr[0];
+    end = (uintptr_t) OSMESA_RENDERBUFFER(rb)->rowaddr[rb->Height - 1];
+    if (begin > end) { uintptr_t swap = begin; begin = end; end = swap; }
+    if (bytes > UINTPTR_MAX - end) return GL_FALSE;
+    end += bytes;
+    return osmesa_disjoint_storage(begin, end, ctx->DrawBuffer->_DepthBuffer) &&
+           osmesa_disjoint_storage(begin, end, ctx->DrawBuffer->_StencilBuffer);
+}
+
 
 /**********************************************************************/
 /*** Private Device Driver Functions                                ***/
@@ -1541,6 +1598,7 @@ OSMesaCreateContextExt(GLenum format, GLint depthBits, GLint stencilBits,
 	    swrast->choose_line = osmesa_choose_line;
 	    swrast->choose_triangle = osmesa_choose_triangle;
         swrast->Driver.IndependentSpanCallbacks = GL_TRUE;
+        swrast->Driver.ParallelRows = osmesa_parallel_rows;
 	}
     }
     return osmesa;

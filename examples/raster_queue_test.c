@@ -12,12 +12,18 @@
 
 static unsigned long long queued_batches;
 static unsigned peak_batches;
+static unsigned long long parallel_drains, parallel_jobs;
+#ifndef RASTER_REQUIRE_WORKERS
+#define RASTER_REQUIRE_WORKERS 0
+#endif
 
 static void checked_destroy(OSMesaContext osmesa)
 {
     const GLcontext *context = (const GLcontext *) osmesa;
     const SWcontext *sw = SWRAST_CONTEXT(context);
     queued_batches += sw->RasterQueuedBatches;
+    parallel_drains += sw->RasterParallelDrains;
+    parallel_jobs += sw->RasterParallelJobs;
     if (sw->RasterQueuePeak > peak_batches) peak_batches = sw->RasterQueuePeak;
     OSMesaDestroyContext(osmesa);
 }
@@ -33,14 +39,14 @@ static void checked_destroy(OSMesaContext osmesa)
 
 enum barrier {
     FINISH, FLUSH, READ, COLOR_POINTER, DEPTH_POINTER, CLEAR, CLASSIC,
-    LINE, POINT, DISCARD, ROW_LENGTH, Y_UP, UNBIND, SWITCH, REBIND, SEPARATE, END_QUERY,
+    LINE, POINT, DISCARD, ROW_LENGTH, ROW_ALIAS, Y_UP, UNBIND, SWITCH, REBIND, SEPARATE, END_QUERY,
     BEGIN_QUERY, DESTROY, CAPACITY, COPY_PIXELS, DRAW_PIXELS, BITMAP,
     TEX_READ, TEX_SUBIMAGE, TEX_REPLACE, TEX_DELETE, RB_STORAGE, RB_DELETE,
     FB_DETACH, FB_DELETE, FB_BIND, MIPMAP, BLIT, FB_DESTROY, BARRIER_COUNT
 };
 static const char *barrier_names[] = {
     "finish", "flush", "read", "color pointer", "depth pointer", "clear",
-    "classic triangle", "line", "point", "discard", "row length", "y orientation",
+    "classic triangle", "line", "point", "discard", "row length", "overlapping rows", "y orientation",
     "unbind", "switch", "rebind", "separate buffers", "end query", "begin query", "destroy",
     "capacity", "copy pixels", "draw pixels", "bitmap", "texture read",
     "texture subimage", "texture replace", "texture delete", "storage",
@@ -52,8 +58,10 @@ static void queue_option(int enabled)
 {
 #ifdef _WIN32
     _putenv_s("OSMESA_RASTER_QUEUE", enabled ? "1" : "0");
+    if (RASTER_REQUIRE_WORKERS) _putenv_s("OSMESA_RASTER_WORKERS", enabled ? "4" : "0");
 #else
     setenv("OSMESA_RASTER_QUEUE", enabled ? "1" : "0", 1);
+    if (RASTER_REQUIRE_WORKERS) setenv("OSMESA_RASTER_WORKERS", enabled ? "4" : "0", 1);
 #endif
 }
 
@@ -117,6 +125,7 @@ static int barrier_run(enum barrier test, int floating, int queued,
         !OSMesaMakeCurrent(ctx, pixels, type, WIDTH, HEIGHT)) return 1;
     context = (GLcontext *) ctx;
     sw = SWRAST_CONTEXT(context);
+    if (test == ROW_ALIAS) OSMesaPixelStore(OSMESA_ROW_LENGTH, WIDTH/2);
     p = queue_program();
     if (!p) return 1;
     if (fbo) {
@@ -179,6 +188,7 @@ static int barrier_run(enum barrier test, int floating, int queued,
         glDisableClientState(GL_VERTEX_ARRAY); break;
     }
     case ROW_LENGTH: OSMesaPixelStore(OSMESA_ROW_LENGTH, WIDTH); break;
+    case ROW_ALIAS: glFinish(); break;
     case DISCARD:
         p = program(9); queue_triangle(p,0);
         glUseProgram(0); glDeleteProgram(p); break;
@@ -236,6 +246,7 @@ static int barrier_run(enum barrier test, int floating, int queued,
         fprintf(stderr,"%s: pending work survived its barrier\n",barrier_names[test]);
         return 1;
     }
+    if (test == ROW_ALIAS && sw->RasterParallelDrains) return 1;
     if (test != END_QUERY) glEndQuery(GL_SAMPLES_PASSED);
     glGetQueryObjectuiv(query,GL_QUERY_RESULT,&result->samples);
     glDeleteQueries(1,&query);
@@ -262,6 +273,50 @@ static int barrier_run(enum barrier test, int floating, int queued,
     return 0;
 }
 
+/* A client color buffer may legally be the context's own depth allocation.
+ * Opposite Y directions make distinct logical rows share physical bytes. */
+static int depth_alias_run(int queued, int yup, void *raw, GLuint *samples)
+{
+    GLubyte *initial = calloc(PIXELS, 4);
+    OSMesaContext ctx;
+    GLcontext *context;
+    GLuint p, query, i;
+    GLint w, h, bpp;
+    void *storage;
+    int failed;
+    queue_option(queued);
+    ctx = OSMesaCreateContextExt(OSMESA_RGBA, 24, 0, 0, NULL);
+    if (!ctx || !initial ||
+        !OSMesaMakeCurrent(ctx, initial, GL_UNSIGNED_BYTE, WIDTH, HEIGHT) ||
+        !OSMesaGetDepthBuffer(ctx, &w, &h, &bpp, &storage) || bpp != 4 ||
+        !OSMesaMakeCurrent(ctx, storage, GL_UNSIGNED_BYTE, WIDTH, HEIGHT)) return 1;
+    context = (GLcontext *) ctx;
+    OSMesaPixelStore(OSMESA_Y_UP, yup);
+    glViewport(0, 0, WIDTH, HEIGHT);
+    glClearColor(.1f, .2f, .3f, 1);
+    glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+    glEnable(GL_DEPTH_TEST);
+    glDepthFunc(GL_LEQUAL);
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    p = queue_program();
+    if (!p) return 1;
+    glGenQueries(1, &query);
+    glBeginQuery(GL_SAMPLES_PASSED, query);
+    for (i = 0; i < 8; ++i) queue_triangle(p, i);
+    glEndQuery(GL_SAMPLES_PASSED);
+    glGetQueryObjectuiv(query, GL_QUERY_RESULT, samples);
+    memcpy(raw, storage, PIXELS * 4);
+    failed = glGetError() != GL_NO_ERROR ||
+        SWRAST_CONTEXT(context)->RasterParallelDrains != 0;
+    glDeleteQueries(1, &query);
+    glUseProgram(0);
+    glDeleteProgram(p);
+    checked_destroy(ctx);
+    free(initial);
+    return failed;
+}
+
 int main(void)
 {
     char name[] = "raster_queue_test", mode[] = "--fragment-packets";
@@ -282,9 +337,23 @@ int main(void)
             return 1;
         }
     }
+    for (test=0; test<2; ++test) {
+        GLuint reference_samples, actual_samples;
+        if (depth_alias_run(0,test,a,&reference_samples) ||
+            depth_alias_run(1,test,b,&actual_samples) ||
+            reference_samples != actual_samples || memcmp(a,b,PIXELS*4)) {
+            fprintf(stderr,"Overlapping color/depth mismatch, Y up %u\n",test);
+            return 1;
+        }
+    }
     if (SWRAST_PREPARED_COMPACT_COORDS && (!queued_batches || peak_batches < 2)) return 1;
+#if defined(PTHREADS) || defined(WIN32_THREADS)
+    if (RASTER_REQUIRE_WORKERS && SWRAST_PREPARED_COMPACT_COORDS &&
+        (!parallel_drains || !parallel_jobs)) return 1;
+#endif
     printf("Queued %llu batches; peak %u; %u barrier comparisons passed\n",
-           queued_batches,peak_batches,2*BARRIER_COUNT);
+           queued_batches,peak_batches,2*BARRIER_COUNT+2);
+    printf("Parallel drains %llu; band jobs %llu\n",parallel_drains,parallel_jobs);
     free(reference); free(actual); free(a); free(b);
     return 0;
 }

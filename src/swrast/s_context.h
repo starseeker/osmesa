@@ -296,6 +296,9 @@ typedef struct {
     size_t RasterQueueBytes;
     GLuint RasterQueueCount, RasterQueuePeak;
     unsigned long long RasterQueuedBatches, RasterQueueDrains;
+    GLuint RasterWorkers;
+    struct sw_raster_pool *RasterPool;
+    unsigned long long RasterParallelDrains, RasterParallelJobs;
 
 } SWcontext;
 

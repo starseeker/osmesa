@@ -7,6 +7,7 @@
 struct gl_fragment_snapshot;
 struct sw_raster_batch;
 struct sw_raster_worker;
+struct sw_raster_pool;
 
 /* Capture prepared compact triangles after draw validation. Vertices,
  * indices, scalar raster state and shader state become independently owned.
@@ -40,6 +41,7 @@ extern GLboolean
 _swrast_queue_raster_batch(GLcontext *ctx, const GLfloat *vertices,
                           const GLuint *elements, GLuint count);
 extern void _swrast_flush_raster_queue(GLcontext *ctx);
+extern void _swrast_destroy_raster_pool(struct sw_raster_pool *pool);
 
 /* Dedicated template adapter: captured draws never consult a live shader. */
 struct sw_snapshot_packet {

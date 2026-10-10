@@ -821,8 +821,13 @@ _swrast_CreateContext(GLcontext *ctx)
     {
 	const char *stats = getenv("OSMESA_FRAGMENT_STATS");
         const char *queue = getenv("OSMESA_RASTER_QUEUE");
+        const char *workers = getenv("OSMESA_RASTER_WORKERS");
         const char *snapshots = getenv("OSMESA_RASTER_SNAPSHOTS");
         swrast->RasterQueueEnabled = queue && queue[0] && queue[0] != '0';
+        if (workers && workers[0] >= '2' && workers[0] <= '8' && !workers[1]) {
+            swrast->RasterWorkers = workers[0] - '0';
+            if (!queue || !queue[0]) swrast->RasterQueueEnabled = GL_TRUE;
+        }
         swrast->RasterSnapshotReplay = snapshots && snapshots[0] && snapshots[0] != '0';
 	const char *tiles = getenv("OSMESA_DISABLE_SHADER_TILES");
         const char *varyingPlan = getenv("OSMESA_DISABLE_VARYING_PLANS");
@@ -971,6 +976,7 @@ _swrast_DestroyContext(GLcontext *ctx)
 	free(swrast->ZoomedArrays);
     free(swrast->TexelBuffer);
     _mesa_destroy_fast_program(swrast->FragProgFast);
+    _swrast_destroy_raster_pool(swrast->RasterPool);
     _swrast_destroy_raster_worker(swrast->RasterWorker);
     free(swrast);
 

@@ -6311,9 +6311,9 @@ A separate debugger check confirms 2,304 captured batches in the CAD run.
 Bounded cross-draw raster queue
 
 OSMESA_RASTER_QUEUE=1 retains eligible captured draws across application
-submissions. It remains experimental and off by default. This stage drains
-in submission order on the calling thread; it creates no worker threads
-and claims no parallel speedup. Unsupported primitives, rejected captures
+submissions. It remains experimental and off by default. With raster workers
+unset, it drains in submission order on the calling thread and claims no
+parallel speedup. Unsupported primitives, rejected captures
 and allocation failures drain earlier work before ordinary rasterization.
 The synchronous OSMESA_RASTER_SNAPSHOTS diagnostic remains available.
 
@@ -6321,8 +6321,8 @@ The queue retains at most 256 batches or 16 MiB of owned draw storage,
 including copied geometry, shader scratch and active bindings. This excludes
 shared compiled kernels, framebuffer storage and the persistent worker.
 Capture temporarily allocates one additional batch; an oversized batch
-drains earlier work and executes immediately. All allocations required by
-accepted rendering occur at submission. Source arrays, uniforms and shader
+drains earlier work and executes immediately. All storage required for
+serial replay is reserved at submission. Source arrays, uniforms and shader
 programs may subsequently change or be destroyed without altering a draw.
 
 Vertex submission and rendering completion are now separate operations.
@@ -6380,6 +6380,83 @@ Separate non-inlined drain helpers keep that work in the fallback branch.
 The final default-off instruction increase relative to a9b95b6 is 0.21%
 for classic and below 0.002% for these GLSL cases. This remaining default
 cost and queue storage costs should stay visible in subsequent comparisons.
+
+Coarse raster workers
+
+OSMESA_RASTER_WORKERS=2 through 8 enables persistent raster workers and,
+unless explicitly overridden, the cross-draw queue. OSMESA_RASTER_QUEUE=0
+still disables queuing. Other worker values retain serial execution. This
+path remains experimental and off by default. It uses pthreads or Win32
+threads, with a serial fallback on other platforms; the library still needs
+only C and its vendored optional JIT. Windows execution is untested here.
+
+Each drain assigns disjoint logical row bands using an estimated work
+histogram over captured draw bounds. The caller handles one band and wakes
+the remaining workers once for the complete drain. Each band retains draw
+and triangle order, so blending, depth, stencil and query semantics remain
+ordered within every pixel. Exact triangle filtering and framebuffer clips
+use the existing prepared coordinates and rasterizer. Unsupported shaders,
+single-batch drains and layouts without independent physical rows retain
+serial replay. Short client row strides and client color storage overlapping
+the context's depth/stencil allocation also retain serial replay.
+
+Workers borrow immutable captured geometry and attachments, with private
+context/span scratch and independent shader scratch. A crossing draw lends
+its original shader snapshot to one band and clones it for the others.
+Every job/clone/index allocation finishes before any worker writes pixels;
+failure releases partial jobs and replays the complete drain serially.
+Partial thread-pool creation also falls back cleanly. All resource changes,
+query reduction and snapshot destruction stay on the submitting thread
+after completion. Persistent scratch costs about 1.6 MiB per background
+worker, plus bounded index storage; shader clones add temporary drain
+storage outside the queue's 16 MiB capture limit.
+
+All 241 JIT-build and 180 non-JIT-build tests pass with workers enabled.
+The worker fixture requires actual parallel dispatch and reuses all 39 span
+cases, with 74 additional byte/float/barrier/alias comparisons. Four workers
+produce 68 parallel drains and 4,208 band jobs; an eight-worker native probe
+produces 8,416 band jobs with identical results. ASan/UBSan passes all three
+executors. A supplemental probe preserves exact colors, depth, stencil and
+queries through 408 allocation/thread-creation fault probes, also under
+ASan/UBSan. Helgrind reports no errors for repeated pool reuse across eight
+drains per context. All eight rounding/flush-to-zero configurations pass,
+and Clang compiles the changed C implementations independently of unity
+builds, including the no-thread raster fallback. Exports remain at 1,007.
+
+All 168 CAD images across automatic, reference, decoded, portable, SSE2 and
+native execution match the saved images with four workers. An untimed
+debugger probe confirms 27 parallel drains and 2,637 band jobs in the dense
+CAD path, rather than merely setting an unused environment option.
+Another 32 CAD images with two/eight workers and 80 scene-graph images with
+four workers match their saved references. Obol's native render suite passes
+474 tests with its six existing feature skips. Its broader CTest setup also
+lists unavailable executables in this local build; those targets were not
+validated.
+
+Four alternating comparisons use saved ee4409e, current ordinary execution,
+serial queuing, two workers and four workers. Native kernels render 512x512
+images with 524,288 triangles, 16 measured frames, three warmups and CPUs 1-4
+of the i7-8700K. Timing includes the complete Obol frame and measures both
+wall time and total process CPU time. Builds, tests and debuggers finish
+before measurement. Classic parent/current/worker-option controls bring the
+total to 52 runs; all 832 timed images and saved reference hashes match.
+
+Paired wall-time reductions relative to the saved serial parent:
+
+Normals       Two workers, median/range     Four workers, median/range
+------------ --------------------------- ----------------------------
+Authored          15.00% / 13.86-21.91%          24.23% / 13.59-41.41%
+Derivative         9.04% /  7.38-16.43%          24.32% / -6.95-32.36%
+
+Four-worker median gains are about 1.32x, with 32.64%/40.48% more total CPU
+time for authored/derivative normals. One derivative comparison regresses,
+and classic worker-option controls range from -9.17% to +5.07%, so the
+magnitude remains noisy. An earlier three-comparison prototype run gave
+29.83%/32.55% lower wall time and 480 exact timed images; it should not
+replace the final measurements. Coarse drains recover the serial capture
+cost on these dense cases, but do not establish universal worker scaling.
+Capture/clone overhead, repeated boundary setup and serial vertex work
+remain the main opportunities before increasing the worker count further.
 
 The next stages should address the costs the measurements leave exposed:
 

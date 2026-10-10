@@ -43,6 +43,8 @@ struct sw_raster_batch {
     struct gl_fragment_snapshot *shader;
     GLfloat *vertices;
     GLuint *elements, count;
+    GLint firstRow, lastRow;
+    GLboolean parallelRows;
     fenv_t environment;
 #ifdef RASTER_SSE_ENVIRONMENT
     GLuint mxcsr;
@@ -149,6 +151,23 @@ _swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
     _mesa_reference_renderbuffer(&batch->colorBuffer, fb->_ColorDrawBuffers[0][0]);
     _mesa_reference_renderbuffer(&batch->depthBuffer, fb->_DepthBuffer);
     _mesa_reference_renderbuffer(&batch->stencilBuffer, fb->_StencilBuffer);
+    if (swrast->RasterWorkers > 1 && swrast->Driver.ParallelRows &&
+        swrast->Driver.ParallelRows(ctx)) {
+        GLfloat low = vertices[(size_t) (elements ? elements[0] : 0) * stride + 1];
+        GLfloat high = low;
+        for (i = 1; i < count; ++i) {
+            const GLfloat y = vertices[(size_t) (elements ? elements[i] : i) * stride + 1];
+            low = MIN2(low, y); high = MAX2(high, y);
+        }
+        /* Prepared coordinates are exact signed fixed-point values. Integer
+         * division computes ceil without overflowing at either endpoint. */
+        {
+            const GLint a = (GLint) low, b = (GLint) high;
+            batch->firstRow = MAX2(batch->ymin, a / FIXED_ONE + (a % FIXED_ONE > 0));
+            batch->lastRow = MIN2(batch->ymax, b / FIXED_ONE + (b % FIXED_ONE > 0));
+        }
+        batch->parallelRows = GL_TRUE;
+    }
     return batch;
 fail:
     _swrast_destroy_raster_batch(batch);
@@ -191,9 +210,10 @@ _swrast_destroy_raster_worker(struct sw_raster_worker *worker)
     free(worker);
 }
 
-GLboolean
-_swrast_execute_raster_batch(struct sw_raster_worker *worker,
-                            struct sw_raster_batch *batch, GLuint64EXT *samples)
+static GLboolean
+execute_raster_region(struct sw_raster_worker *worker,
+    const struct sw_raster_batch *batch, struct gl_fragment_snapshot *shader,
+    const GLuint *elements, GLuint count, GLint lo, GLint hi, GLuint64EXT *samples)
 {
     GLcontext *ctx = &worker->context;
     SWcontext *swrast = &worker->swrast;
@@ -234,6 +254,11 @@ _swrast_execute_raster_batch(struct sw_raster_worker *worker,
     fb->Width = batch->width; fb->Height = batch->height;
     fb->_Xmin = batch->xmin; fb->_Xmax = batch->xmax;
     fb->_Ymin = batch->ymin; fb->_Ymax = batch->ymax;
+    if (lo > fb->_Ymin || hi < fb->_Ymax) {
+        fb->_Ymin = MAX2(fb->_Ymin, lo);
+        fb->_Ymax = MIN2(fb->_Ymax, hi);
+        swrast->_RasterMask |= CLIP_BIT;
+    }
     fb->Visual.depthBits = batch->depthBits;
     fb->Visual.stencilBits = batch->stencilBits;
     fb->_DepthMax = batch->depthMax;
@@ -244,8 +269,7 @@ _swrast_execute_raster_batch(struct sw_raster_worker *worker,
     fb->_StencilBuffer = batch->stencilBuffer;
     if (ctx->Color.BlendEnabled)
         _swrast_choose_blend_func(ctx, batch->colorBuffer->DataType);
-    _swrast_render_snapshot_triangles(ctx, batch->vertices, batch->elements,
-                                       batch->count, batch->shader);
+    _swrast_render_snapshot_triangles(ctx, batch->vertices, elements, count, shader);
     *samples = worker->query.Result;
     /* Only scalar state remains in scratch between draws. Resource pointers
      * are borrowed from the batch and may be released immediately afterward. */
@@ -255,6 +279,14 @@ _swrast_execute_raster_batch(struct sw_raster_worker *worker,
     _mm_setcsr(callerMxcsr);
 #endif
     return GL_TRUE;
+}
+
+GLboolean
+_swrast_execute_raster_batch(struct sw_raster_worker *worker,
+                            struct sw_raster_batch *batch, GLuint64EXT *samples)
+{
+    return execute_raster_region(worker, batch, batch->shader, batch->elements,
+                                 batch->count, batch->ymin, batch->ymax, samples);
 }
 
 GLboolean
@@ -283,20 +315,26 @@ _swrast_replay_raster_batch(GLcontext *ctx, const GLfloat *vertices,
 #define RASTER_QUEUE_BYTES (16u * 1024u * 1024u)
 #define RASTER_QUEUE_BATCHES 256u
 
+#include "s_raster_workers.h"
+
 void
 _swrast_flush_raster_queue(GLcontext *ctx)
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     struct sw_raster_batch *batch = swrast->RasterQueueHead;
+    GLboolean parallel;
     if (!batch) return;
     ++swrast->RasterQueueDrains;
+    parallel = execute_raster_queue_parallel(ctx, batch, swrast->RasterQueueCount);
     swrast->RasterQueueHead = swrast->RasterQueueTail = NULL;
     swrast->RasterQueueCount = 0;
     swrast->RasterQueueBytes = 0;
     while (batch) {
         struct sw_raster_batch *next = batch->next;
         GLuint64EXT samples;
-        if (_swrast_execute_raster_batch(swrast->RasterWorker, batch, &samples)) {
+        if (parallel) {
+            ++swrast->RasterSnapshotBatches;
+        } else if (_swrast_execute_raster_batch(swrast->RasterWorker, batch, &samples)) {
             if (batch->query) {
                 /* Begin/EndQuery drain before replacing the current object. */
                 ASSERT(ctx->Query.CurrentOcclusionObject);
@@ -304,8 +342,8 @@ _swrast_flush_raster_queue(GLcontext *ctx)
             }
             ++swrast->RasterSnapshotBatches;
         } else {
-            /* All allocation occurs before accepting a draw. The only
-             * remaining failure is an unusable saved FP environment. */
+            /* Serial replay needs no allocations. Its only remaining
+             * failure is an unusable saved FP environment. */
             _mesa_error(ctx, GL_INVALID_OPERATION, "raster queue FP environment");
             swrast->RasterQueueEnabled = GL_FALSE;
         }

@@ -320,6 +320,8 @@ struct swrast_device_driver {
     /* Renderbuffer accessors need no live driver context or GL dispatch.
      * The driver also guarantees this for its software FBO accessors. */
     GLboolean IndependentSpanCallbacks;
+    /* Independent logical rows must also own disjoint physical storage. */
+    GLboolean (*ParallelRows)(GLcontext *ctx);
 };
 
 
