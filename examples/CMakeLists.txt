@@ -290,6 +290,9 @@ add_test(NAME osmesa_shader_setup_portable COMMAND shader_span_test --setup)
 set_tests_properties(osmesa_shader_setup_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_shader_native_fragments COMMAND shader_span_test --native-fragment)
+  set_tests_properties(osmesa_shader_native_fragments PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_spans_native COMMAND shader_span_test)
   set_tests_properties(osmesa_shader_spans_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")

@@ -29,6 +29,7 @@ struct kernel_assembler {
     void *code;
     size_t size;
     GLuint vertex_label;
+    GLuint fragment_label;
 };
 
 /* DynASM's default allocator exits on OOM. Keep the old allocation alive
@@ -136,6 +137,10 @@ kernel_native_compile(struct mesa_kernel *k)
         const int offset = dasm_getpclabel(a, a->vertex_label);
         if (offset < 0 || (size_t) offset >= a->size) goto cleanup;
     }
+    if (a->fragment_label) {
+        const int offset = dasm_getpclabel(a, a->fragment_label);
+        if (offset < 0 || (size_t) offset >= a->size) goto cleanup;
+    }
     a->code = kernel_code_alloc(a->size);
     if (!a->code || dasm_encode(a, a->code) != DASM_S_OK ||
         !kernel_code_seal(a->code, a->size)) goto cleanup;
@@ -154,6 +159,10 @@ kernel_native_compile(struct mesa_kernel *k)
     if (a->vertex_label) {
         void *entry = (GLubyte *) a->code + dasm_getpclabel(a, a->vertex_label);
         memcpy(&k->native_vertex, &entry, sizeof(k->native_vertex));
+    }
+    if (a->fragment_label) {
+        void *entry = (GLubyte *) a->code + dasm_getpclabel(a, a->fragment_label);
+        memcpy(&k->native_fragment, &entry, sizeof(k->native_fragment));
     }
     a->code = NULL;
 cleanup:

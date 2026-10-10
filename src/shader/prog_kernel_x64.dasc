@@ -34,6 +34,33 @@ kernel_x64_vertex_supported(const struct mesa_kernel *k)
     return GL_TRUE;
 }
 
+static GLboolean
+kernel_x64_fragment_supported(const struct mesa_kernel *k)
+{
+    GLuint i, c;
+    if (k->target != GL_FRAGMENT_PROGRAM_ARB || k->texture_count || k->quad ||
+        k->output_count != 1 ||
+        k->output_attributes[0] != FRAG_RESULT_COLR) return GL_FALSE;
+    for (i = 0; i < 4; ++i)
+        if (k->output[FRAG_RESULT_COLR][i] == MESA_KERNEL_NONE) return GL_FALSE;
+    /* Guarded derivatives can be inactive for a whole draw. The adapter
+     * checks its current input plan before calling this entry. Unconditional
+     * derivatives can never use it, so avoid emitting unused code. */
+    for (i = 0; i < k->input_group_count; ++i)
+        if (k->input_groups[i].op != MESA_K_INPUT)
+            for (c = 0; c < 4; ++c) {
+                const GLuint value = k->input_groups[i].value[c];
+                if (value != MESA_KERNEL_NONE &&
+                    (!k->guards || k->guards[value] == MESA_KERNEL_NONE))
+                    return GL_FALSE;
+            }
+    /* This entry retains the output pointer in a volatile register.
+     * Helper calls keep the old adapter. */
+    for (i = k->uniform_count + k->input_count; i < k->count; ++i)
+        if (k->nodes[k->schedule[i]].op == MESA_K_POW) return GL_FALSE;
+    return GL_TRUE;
+}
+
 /* Transpose XMM0..3 into XMM0,2,4,5. The shader's resident values in
  * XMM6..15 survive output packing; arithmetic constants are reloaded at
  * the start of the next packet. No floating-point arithmetic is added. */
@@ -52,6 +79,65 @@ kernel_x64_transpose(struct kernel_assembler *Dst)
     | movaps xmm3, xmm4
     | movlhps xmm4, xmm5
     | movhlps xmm5, xmm3
+}
+
+static void
+kernel_x64_fragment_inputs(struct kernel_assembler *Dst,
+                            const struct mesa_kernel *k, GLuint labels)
+{
+    static const GLuint reg[4] = {0, 2, 4, 5};
+    GLuint i, c;
+    for (i = 0; i < k->input_group_count; ++i) {
+        const struct mesa_kernel_input *input = k->input_groups + i;
+        const GLuint offset = input->attribute * MAX_WIDTH * 4 * sizeof(GLfloat);
+        const GLuint done = labels + 6 * i;
+        GLuint guards[4], common = MESA_KERNEL_NONE;
+        GLboolean first = GL_TRUE, mixed = GL_FALSE, unconditional = GL_FALSE;
+        if (input->op != MESA_K_INPUT) continue;
+        for (c = 0; c < 4; ++c) {
+            const GLuint value = input->value[c];
+            if (value == MESA_KERNEL_NONE) continue;
+            guards[c] = k->guards ? k->guards[value] : MESA_KERNEL_NONE;
+            if (first) { common = guards[c]; first = GL_FALSE; }
+            else if (common != guards[c]) mixed = GL_TRUE;
+            unconditional |= guards[c] == MESA_KERNEL_NONE;
+        }
+        if (first) continue;
+        /* Raster setup can omit an attribute whose inputs are all inactive.
+         * Test the same canonical uniform guards before touching its array. */
+        if (!unconditional) {
+            if (!mixed) {
+                | cmp dword [rax + common * 16], 0
+                | je =>done
+            } else {
+                for (c = 0; c < 4; ++c)
+                    if (input->value[c] != MESA_KERNEL_NONE) {
+                        | cmp dword [rax + guards[c] * 16], 0
+                        | jne =>done + 1
+                    }
+                | jmp =>done
+                |=>done + 1:
+            }
+        }
+        for (c = 0; c < 4; ++c) {
+            | mov edx, [r10 + c * 4]
+            | shl rdx, 4
+            | movups xmm(c), [r9 + rdx + offset]
+        }
+        kernel_x64_transpose(Dst);
+        for (c = 0; c < 4; ++c)
+            if (input->value[c] != MESA_KERNEL_NONE) {
+                if (mixed && guards[c] != MESA_KERNEL_NONE) {
+                    | cmp dword [rax + guards[c] * 16], 0
+                    | je =>done + 2 + c
+                }
+                | movups [rax + input->value[c] * 16], xmm(reg[c])
+                if (mixed && guards[c] != MESA_KERNEL_NONE) {
+                    |=>done + 2 + c:
+                }
+            }
+        |=>done:
+    }
 }
 
 static void
@@ -149,7 +235,7 @@ kernel_x64_vertex_outputs(struct kernel_assembler *Dst,
 static GLboolean
 kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                       GLuint first, GLuint end, GLuint label,
-                      GLuint label_base, GLboolean vertex)
+                      GLuint label_base, GLboolean vertex, GLboolean fragment)
 {
     GLuint step, i, block_end = first, guard = MESA_KERNEL_NONE, skip = 0;
     |.code
@@ -159,17 +245,27 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
     |.byte 0xf3, 0x0f, 0x1e, 0xfa
 #ifdef _WIN32
     | mov rax, rcx
-    if (vertex) {
+    if (fragment) {
+        | mov r10, r8
+        | mov r8, r9
+        | mov r9, rdx
+    } else if (vertex) {
         | mov r9, r8
         | mov r8d, edx
     }
 #else
     | mov rax, rdi
-    if (vertex) {
+    if (fragment) {
+        | mov r9, rsi
+        | mov r10, rdx
+        | mov r8, rcx
+    } else if (vertex) {
         | mov r9, rdx
         | mov r8d, esi
     }
 #endif
+    if (fragment)
+        kernel_x64_fragment_inputs(Dst, k, label_base + 3 * k->count);
     if (vertex) {
         | test r8d, r8d
         | jz =>label + 2
@@ -412,15 +508,24 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         Dst->resident[slot] = id;
         Dst->registers[id] = slot + 6;
         | movaps xmm(slot + 6), xmm0
-        if ((!vertex && Dst->outputs[id]) ||
+        if ((!vertex && !fragment && Dst->outputs[id]) ||
             (Dst->last_use[id] >= block_end &&
-             (!vertex || block_end < end || !Dst->outputs[id]))) {
+             ((!vertex && !fragment) || block_end < end || !Dst->outputs[id]))) {
             | movups [rax + id * 16], xmm0
         }
 #endif
     }
     if (guard != MESA_KERNEL_NONE) {
         |=>skip:
+    }
+    if (fragment) {
+        for (i = 0; i < 4; ++i)
+            kernel_x64_load(Dst, k->output[FRAG_RESULT_COLR][i], i);
+        kernel_x64_transpose(Dst);
+        | movups [r8], xmm0
+        | movups [r8 + 16], xmm2
+        | movups [r8 + 32], xmm4
+        | movups [r8 + 48], xmm5
     }
     if (vertex) {
         kernel_x64_vertex_outputs(Dst, k,
@@ -449,6 +554,7 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     const GLuint labels = k->texture_count ? k->stage_count : 1;
     const GLuint vertex_label = labels + 3 * k->count;
     const GLboolean vertex = kernel_x64_vertex_supported(k);
+    const GLboolean fragment = kernel_x64_fragment_supported(k);
     GLboolean emitted = GL_FALSE;
     memset(Dst->registers, 0xff, k->count * sizeof(GLint));
     memset(Dst->resident, 0xff, sizeof(Dst->resident));
@@ -467,12 +573,12 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     dasm_init(Dst, 1);
     dasm_setupglobal(Dst, NULL, 0);
     dasm_setup(Dst, kernel_actions);
-    dasm_growpc(Dst, vertex_label + (vertex ?
+    dasm_growpc(Dst, vertex_label + (vertex || fragment ?
         3 + 3 * k->count + 6 * k->input_group_count + k->output_count : 0));
     if (!k->texture_count) {
-        if (!kernel_x64_emit_range(Dst, k, first, k->count, 0, labels, GL_FALSE))
+        if (!kernel_x64_emit_range(Dst, k, first, k->count, 0, labels, GL_FALSE, GL_FALSE))
             return GL_FALSE;
-        if (vertex) {
+        if (vertex || fragment) {
             memset(Dst->registers, 0xff, k->count * sizeof(GLint));
             memset(Dst->resident, 0xff, sizeof(Dst->resident));
             /* Keep final outputs live through direct stores. Values that
@@ -480,15 +586,16 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
             for (i = 0; i < k->count; ++i)
                 if (Dst->outputs[i]) Dst->last_use[i] = k->count;
             if (!kernel_x64_emit_range(Dst, k, first, k->count, vertex_label,
-                                      vertex_label + 3, GL_TRUE)) return GL_FALSE;
-            Dst->vertex_label = vertex_label;
+                                      vertex_label + 3, vertex, fragment)) return GL_FALSE;
+            if (vertex) Dst->vertex_label = vertex_label;
+            else Dst->fragment_label = vertex_label;
         }
         return GL_TRUE;
     }
     for (i = 0; i < k->stage_count; ++i) {
         const struct mesa_kernel_stage *stage = k->stages + i;
         if (stage->texture != MESA_KERNEL_NONE) continue;
-        if (!kernel_x64_emit_range(Dst, k, stage->first, stage->end, i, labels, GL_FALSE))
+        if (!kernel_x64_emit_range(Dst, k, stage->first, stage->end, i, labels, GL_FALSE, GL_FALSE))
             return GL_FALSE;
         emitted = GL_TRUE;
     }

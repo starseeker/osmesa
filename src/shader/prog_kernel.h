@@ -121,6 +121,12 @@ struct mesa_kernel {
     GLenum target;
     void (*native_vertex)(GLfloat (*)[4], GLuint,
                           const struct mesa_kernel_vertex_batch *);
+    /* Gather four already interpolated columns and store complete RGBA.
+     * The caller must exclude draws with active analytic derivatives.
+     * Columns may repeat for padded tails; outputs do not publish scratch.
+     * All input reads precede output writes, permitting in-place colors. */
+    void (*native_fragment)(GLfloat (*)[4], const GLfloat (*)[MAX_WIDTH][4],
+                            const GLuint *, GLfloat (*)[4]);
 };
 
 extern struct mesa_kernel *

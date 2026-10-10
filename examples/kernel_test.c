@@ -119,6 +119,152 @@ cache_policy(void)
     return 0;
 }
 
+static GLuint native_fragment_cases;
+
+/* Compare fused gather/shading/store with the ordinary native entry.
+ * Gather padded and scattered columns at allocation boundaries, alternate
+ * live uniforms, and alias RGBA output with input storage. Poisoned input
+ * scratch also detects stores to components excluded by uniform guards. */
+static int
+native_fragment_packets(const struct gl_program *p, const struct mesa_kernel *k)
+{
+    static const GLuint columns[][4] = {
+        {0, 1, 2, 3},
+        {MAX_WIDTH - 4, MAX_WIDTH - 2, MAX_WIDTH - 3, MAX_WIDTH - 1},
+        {MAX_WIDTH - 1, MAX_WIDTH - 1, MAX_WIDTH - 1, MAX_WIDTH - 1},
+        {1, MAX_WIDTH - 1, MAX_WIDTH - 1, MAX_WIDTH - 1},
+        {MAX_WIDTH - 1, 0, 3, 3},
+        {MAX_WIDTH - 1, 0, MAX_WIDTH / 2, MAX_WIDTH - 2}
+    };
+    static const GLuint bits[] = {
+        0, 0x80000000, 0x3e800000, 0xbfa00000, 0x3f19999a,
+        1, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc12345, 0xffc54321
+    };
+    GLuint attributes = 1, pattern, exceptional, alias, attr, c, lane, i;
+    size_t bytes;
+    GLfloat (*inputs)[MAX_WIDTH][4], (*saved)[MAX_WIDTH][4];
+    GLfloat (*actual)[4], (*reference)[4];
+    CHECK(k->native_fragment);
+    for (i = 0; i < k->input_group_count; ++i)
+        if (attributes <= k->input_groups[i].attribute)
+            attributes = k->input_groups[i].attribute + 1;
+    bytes = attributes * sizeof(*inputs);
+    inputs = (GLfloat (*)[MAX_WIDTH][4]) malloc(bytes);
+    saved = (GLfloat (*)[MAX_WIDTH][4]) malloc(bytes);
+    actual = (GLfloat (*)[4]) malloc((k->count + 2) * sizeof(*actual));
+    reference = (GLfloat (*)[4]) malloc(k->count * sizeof(*reference));
+    CHECK(inputs && saved && actual && reference);
+    for (pattern = 0; pattern < sizeof(columns) / sizeof(columns[0]); ++pattern)
+        for (exceptional = 0; exceptional < 2; ++exceptional)
+            for (alias = 0; alias < 2; ++alias) {
+                GLfloat colors[6][4], expected[4][4];
+                GLfloat (*output)[4] = alias ? inputs[0] + MAX_WIDTH - 4 : colors + 1;
+                const GLuint samples = exceptional ? sizeof(bits) / sizeof(bits[0]) : 5;
+                memset(inputs, 0xac, bytes);
+                memset(colors, 0x5a, sizeof(colors));
+                for (attr = 0; attr < attributes; ++attr)
+                    for (lane = 0; lane < 4; ++lane)
+                        for (c = 0; c < 4; ++c) {
+                            const GLuint column = columns[pattern][lane];
+                            const GLuint sample = (column + attr * 7 + c * 3 + pattern) % samples;
+                            memcpy(inputs[attr][column] + c, bits + sample, sizeof(GLfloat));
+                        }
+                memcpy(saved, inputs, bytes);
+                memset(actual, 0xa5, (k->count + 2) * sizeof(*actual));
+                _mesa_kernel_prepare(k, p, NULL, actual + 1);
+                memcpy(reference, actual + 1, k->count * sizeof(*reference));
+                for (i = 0; i < k->count; ++i)
+                    if (k->nodes[i].op == MESA_K_INPUT &&
+                        (!k->guards || k->guards[i] == MESA_KERNEL_NONE ||
+                         reference[k->guards[i]][0] != 0.0f))
+                        for (lane = 0; lane < 4; ++lane)
+                            reference[i][lane] = inputs[k->nodes[i].index]
+                                [columns[pattern][lane]][k->nodes[i].component];
+                _mesa_kernel_execute(k, reference);
+                for (lane = 0; lane < 4; ++lane)
+                    for (c = 0; c < 4; ++c)
+                        expected[lane][c] = reference[k->output[FRAG_RESULT_COLR][c]][lane];
+                k->native_fragment(actual + 1,
+                    (const GLfloat (*)[MAX_WIDTH][4]) inputs, columns[pattern], output);
+                CHECK(!memcmp(output, expected, sizeof(expected)));
+                for (i = 0; i < sizeof(*actual); ++i) {
+                    CHECK(((const GLubyte *) actual[0])[i] == 0xa5);
+                    CHECK(((const GLubyte *) actual[k->count + 1])[i] == 0xa5);
+                    CHECK(((const GLubyte *) colors[0])[i] == 0x5a);
+                    CHECK(((const GLubyte *) colors[5])[i] == 0x5a);
+                }
+                for (i = 0; i < k->count; ++i)
+                    if (k->nodes[i].op == MESA_K_INPUT)
+                        CHECK(!memcmp(actual[i + 1], reference[i], sizeof(*actual)));
+                if (alias) memcpy(saved[0] + MAX_WIDTH - 4, expected, sizeof(expected));
+                CHECK(!memcmp(inputs, saved, bytes));
+                ++native_fragment_cases;
+            }
+    free(inputs);
+    free(saved);
+    free(actual);
+    free(reference);
+    return 0;
+}
+
+/* Give each component of one attribute a different uniform guard. The
+ * all-guarded variant can omit the entire array; the other always needs X
+ * while still leaving inactive Y/Z/W input scratch untouched. */
+static int
+native_fragment_component_guards(void)
+{
+    struct gl_program p;
+    struct prog_instruction inst[20];
+    GLuint unconditional, pc, c, flags;
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_FRAGMENT_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.OutputsWritten = 1u << FRAG_RESULT_COLR;
+    for (c = 0; c < 4; ++c) p.LocalParams[1][c] = (c + 1) * .25f;
+    for (unconditional = 0; unconditional < 2; ++unconditional) {
+        struct mesa_kernel *k;
+        pc = 0;
+        instruction(inst + pc, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+        inst[pc].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+        inst[pc++].SrcReg[0].Index = 1;
+        for (c = 0; c < 4; ++c) {
+            GLuint branch = 0;
+            if (c || !unconditional) {
+                instruction(inst + pc, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+                inst[pc].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+                inst[pc].SrcReg[0].Swizzle = MAKE_SWIZZLE4(c, c, c, c);
+                inst[pc++].CondUpdate = 1;
+                branch = pc++;
+                instruction(inst + branch, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+                inst[branch].SrcReg[0].File = PROGRAM_UNDEFINED;
+                inst[branch].DstReg.CondMask = COND_NE;
+                inst[branch].DstReg.CondSwizzle = SWIZZLE_XXXX;
+            }
+            instruction(inst + pc, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, 1u << c);
+            inst[pc].SrcReg[0].Index = FRAG_ATTRIB_COL0;
+            inst[pc].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+            inst[pc++].SrcReg[1].Index = 1;
+            if (branch) {
+                inst[branch].BranchTarget = pc;
+                instruction(inst + pc++, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+            }
+        }
+        instruction(inst + pc++, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        p.NumInstructions = pc;
+        CHECK(pc <= sizeof(inst) / sizeof(inst[0]));
+        k = _mesa_kernel_create(&p);
+        CHECK(k);
+        if (k->native)
+            for (flags = 0; flags < 16; ++flags) {
+                for (c = 0; c < 4; ++c)
+                    p.LocalParams[0][c] = flags & (1u << c) ? -1.0f : -0.0f;
+                CHECK(native_fragment_packets(&p, k) == 0);
+            }
+        _mesa_kernel_destroy(k);
+    }
+    return 0;
+}
+
 struct cache_worker {
     const struct gl_program *program;
     const struct mesa_kernel *kernel;
@@ -1112,6 +1258,8 @@ uniform_guard_packets(void)
                         if (k->nodes[i].op == MESA_K_INPUT) ++skippedInputs;
                     }
                 ++cases;
+                if (!mode && k->native)
+                    CHECK(native_fragment_packets(&p, k) == 0);
             }
     CHECK(skippedInputs > 0 && skipped > skippedInputs);
     printf("Uniform guards: %u packets, %u skipped value checks, %u inputs (%s)\n",
@@ -1693,6 +1841,7 @@ int main(void)
     CHECK(interned_chains() == 0);
     CHECK(portable_packets() == 0);
     CHECK(uniform_guard_packets() == 0);
+    CHECK(native_fragment_component_guards() == 0);
     CHECK(indexed_power_packets() == 0);
     CHECK(bounded_loop_packets() == 0);
     CHECK(floor_vectors(OPCODE_FLR) == 0);
@@ -1836,6 +1985,12 @@ int main(void)
                 }
             free(values);
             _mesa_kernel_destroy(k);
+            p.Target = GL_FRAGMENT_PROGRAM_ARB;
+            k = _mesa_kernel_create(&p);
+            CHECK(k);
+            if (k->native) CHECK(native_fragment_packets(&p, k) == 0);
+            _mesa_kernel_destroy(k);
+            p.Target = GL_VERTEX_PROGRAM_ARB;
         }
     }
     /* Divergent lanes must merge values using the saved IF predicate,
@@ -2024,6 +2179,7 @@ int main(void)
     CHECK(texture_range_pressure() == 0);
     CHECK(texture_color_proof() == 0);
     CHECK(texture_layouts() == 0);
+    printf("Native fragment packets: %u exact comparisons\n", native_fragment_cases);
     CHECK(cache_policy() == 0);
     puts("Kernel compiler, cache lifetimes, portable and SIMD execution passed");
     return 0;

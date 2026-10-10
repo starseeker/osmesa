@@ -2,7 +2,8 @@
  * Compare invariant shading, direct interpolation, cached bindings or
  * reduced triangle setup with the ordinary adapter. Read colors as floats too, so
  * framebuffer quantization cannot hide errors. --scalar compares decoded
- * scalar fragment execution with the reference interpreter.
+ * scalar fragment execution with the reference interpreter. --native-fragment
+ * compares fused native gathering/output with the ordinary packet adapter.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -415,8 +416,9 @@ int main(int argc, char **argv)
     const int varyingPlans = nargs == 2 && !strcmp(argv[1], "--varying-plans");
     const int setup = nargs == 2 && !strcmp(argv[1], "--setup");
     const int scalar = nargs == 2 && !strcmp(argv[1], "--scalar");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar] [--snapshot FILE]\n", argv[0]);
+    const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -429,6 +431,7 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
+            if (nativeFragment) _putenv_s("OSMESA_DISABLE_NATIVE_FRAGMENT", enabled ? "0" : "1");
             if (scalar) {
                 _putenv_s("OSMESA_SHADER_KERNEL", "0");
                 _putenv_s("OSMESA_DISABLE_FAST_FRAGMENT_SIMD", "1");
@@ -436,7 +439,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) _putenv_s("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1");
             if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
@@ -444,6 +447,7 @@ int main(int argc, char **argv)
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
+            if (nativeFragment) setenv("OSMESA_DISABLE_NATIVE_FRAGMENT", enabled ? "0" : "1", 1);
             if (scalar) {
                 setenv("OSMESA_SHADER_KERNEL", "0", 1);
                 setenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD", "1", 1);
@@ -451,7 +455,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) setenv("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1", 1);
             if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
@@ -473,7 +477,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar, trace);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment, trace);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -482,9 +486,10 @@ int main(int argc, char **argv)
                         GLfloat delta = fabsf(actual->rgba[i][c] - r->rgba[i][c]);
                         /* Native scalar tails may use different RSQ rounding;
                          * bytes remain exact, floats allow a few ulps. Plan,
-                         * gather, emit, pruning, input plans and scalar decoding keep arithmetic,
+                         * gather, emit, pruning, input plans, scalar decoding and native
+                         * packet fusion keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

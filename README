@@ -292,6 +292,15 @@ entry that gathers inputs, evaluates arithmetic and stores complete output
 vectors in one loop. OSMESA_DISABLE_NATIVE_VERTEX_BATCH=1 restores the
 per-packet entry. Partial outputs and varying pow retain that entry; array
 descriptors are supplied per call and never embedded in generated code.
+Eligible color-only fragment programs also have a native packet entry that
+gathers four interpolated columns, shades them and writes RGBA directly.
+It accepts padded/scattered columns and in-place color output; the caller
+still applies coverage. Uniform guards omit inactive inputs. The adapter
+checks the current draw's input plan and retains ordinary execution when
+analytic derivatives are active. Computed derivatives, texture stages,
+helper calls and partial/multiple outputs keep their existing adapters.
+OSMESA_DISABLE_NATIVE_FRAGMENT=1 restores separate gathering and output
+packing for comparisons. Shader arithmetic and interpolation are unchanged.
 Native builds compile the vendored minilua and run
 DynASM to generate the emitter in the build directory. No installed Lua,
 assembler, or runtime compiler is needed. Cross-builds require a host
@@ -4710,6 +4719,84 @@ moves by only 0.14/0.17 us. The build opt-in therefore trades additional
 first-use work for the demonstrated sustained-rendering gains; automatic
 native selection is not a guarantee that every draw becomes faster.
 
+Fused native fragment packets
+
+Eligible native fragment programs now gather interpolated inputs, execute
+arithmetic and store complete RGBA in one entry. The existing arithmetic
+entry remains available. The new entry handles four consecutive, scattered
+or repeated columns; all input reads precede output writes, so primary
+color can be both input and output. The span adapter writes consecutive
+packets directly and scatters only covered lanes for masked/padded packets.
+Interpolation, coverage and floating-point operations are unchanged.
+
+Input gathering observes each component's canonical uniform guard and
+avoids reading arrays whose components are all inactive. Guarded analytic
+derivatives can remain in the compiled program, but the caller checks the
+current draw's input plan and only selects fusion when no derivative input
+is active. Uniform changes therefore restore the ordinary adapter without
+relinking. Unconditional derivatives, computed spatial quads, textures,
+varying pow helpers and partial/multiple outputs retain existing adapters.
+OSMESA_DISABLE_NATIVE_FRAGMENT=1 disables selection for comparisons; it
+does not remove the additional entry from compiled code.
+
+All 181 JIT and 135 non-JIT tests pass, along with 31 targeted ASan/UBSan
+checks. The direct fixture adds 2,424 bit-exact packet comparisons covering
+mixed component guards, register pressure, padded/scattered columns,
+in-place output, allocation boundaries and exceptional float inputs.
+The public span fixture compares fusion enabled/disabled through 39 shader
+cases in byte and float buffers, including derivative uniform changes,
+coverage, depth and stencil. Valgrind reports no errors or leaks in the
+complete direct kernel fixture. Clang and non-SSE2 compilation succeed;
+all 1,007 public exports are unchanged.
+
+Six parent/current trace pairs preserve 224,640 draw hashes and 936 sample
+counts across automatic, fusion-disabled, reference, decoded scalar,
+decoded packet and explicit native execution. All 96 Obol consumer images
+match the saved ad85a58 parent. Obol passes 474 tests with six skips under
+both automatic and fusion-disabled settings. Debugger probes confirm
+execution of the new entry for ordinary Obol normal shading and observe
+the same linked span-test program switching between active and inactive
+derivative input plans.
+
+Six alternating repetitions compare ad85a58 with this change on CPU 2 of
+the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed frames.
+Builds, tests, debuggers and other measurements finish before timing.
+All 120 render hashes and ten saved image pairs match. Small/dense scenes
+have 2,048/524,288 triangles. Process instruction medians:
+
+Normal shading                  Before (billions)  After (billions)  Reduction
+------------------------------ ------------------ ---------------- ----------
+Small                                      1.1226           1.0383      7.51%
+Dense                                     10.5241          10.2471      2.63%
+
+An earlier four-pair series reproduces these instruction reductions.
+Counters include startup, probes and warmups. Disabling fusion retains
+its dispatch checks and adds 0.24%/0.10% instructions in small/dense normal
+shading. Active-derivative face shading adds 0.15%/0.09%; unlit and classic
+control instruction counts remain within 0.02%. Whole-frame timing is
+inconclusive in both series: unchanged controls vary substantially, and
+some individual dense-classic frame medians exceed twice their peers.
+These measurements do not establish a whole-frame speedup.
+
+A separate executable links the actual current library objects and calls
+the packet adapter with fusion enabled/disabled on the same normal-lighting
+program. It alternates 200,000-call batches over sixteen pairs per column
+pattern on CPU 2, using thread CPU time to exclude descheduling. Inputs
+and outputs match before timing. Median paired CPU-time reductions are
+33.8% for consecutive columns, 31.9% for scattered columns and 32.0% for
+four repeated columns. All pairs improve, although individual reductions
+vary. This isolates four-lane packet execution; it is not a whole-frame
+measurement or a comparison with the separate scalar-single adapter.
+
+The second body adds code and compilation work. Obol's normal fragment
+grows from 4,659 to 9,987 native bytes; its vertex remains 3,624 bytes.
+A six-pair tiny-draw probe preserves all 144 hashes. Automatic first-use
+medians change from 5.60/5.60 us to 5.69/5.65 us for copy/uniform-color
+programs, and from 35.83/48.63 us to 34.25/49.73 us for two ftransform()
+programs. Those fixtures do not isolate compilation of the larger Obol
+fragment. Its additional cold-start cost remains unquantified under the
+host's variable load; the packet savings apply after compilation.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -4728,8 +4815,9 @@ The next stages should address the costs the measurements leave exposed:
   sensitive to unrelated rebuilds; use fixed workloads and counter
   comparisons to distinguish source improvements from build effects.
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
-  immutable program caching, render-batch uniform preludes and gathered
-  span dispatch are now implemented; one-pixel spans still execute arithmetic for four lanes.
+  immutable program caching, render-batch uniform preludes, gathered
+  span dispatch and eligible native gather/shade/store fusion are now
+  implemented; one-pixel spans still execute arithmetic for four lanes.
   Proven primary-color copies now retain byte colors and use reduced
   triangle setup; remaining edge walking, vertex data movement and
   per-span validation costs still need work against the matched controls.

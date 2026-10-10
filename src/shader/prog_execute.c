@@ -562,6 +562,7 @@ struct gl_program_fast {
     struct mesa_kernel_cache_entry *kernelCache;
     GLfloat (*kernelValues)[4];
     GLboolean kernelFragmentBatch;
+    GLboolean kernelNativeFragment;
     GLboolean kernelGatherSpan;
     GLboolean kernelTextureSpan;
     struct fast_kernel_inputs kernelInputs;
@@ -1139,6 +1140,9 @@ compile_kernel:
             } else {
                 disable = getenv("OSMESA_DISABLE_FAST_FRAGMENT_SIMD");
                 fast->kernelFragmentBatch =
+                    !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_NATIVE_FRAGMENT");
+                fast->kernelNativeFragment = fast->kernelFragmentBatch && k->native_fragment &&
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_GATHER_SPANS");
                 if (fast->kernelFragmentBatch &&
@@ -1886,8 +1890,10 @@ _mesa_execute_kernel_fragment_span(const struct gl_program_fast *program,
     struct gl_program_machine *machine;
     const GLuint *output;
     GLuint column = start;
-    GLboolean setFacing;
+    GLboolean setFacing, native;
     if (!program || !program->kernelGatherSpan) return GL_FALSE;
+    native = program->kernelNativeFragment &&
+        !fast_kernel_input_bindings(program)->derivatives;
     machine = program->machine;
     machine->Attribs = attribs;
     machine->DerivX = derivX;
@@ -1907,6 +1913,23 @@ _mesa_execute_kernel_fragment_span(const struct gl_program_fast *program,
         }
         if (!count) break;
         for (lane = count; lane < 4; ++lane) columns[lane] = columns[count - 1];
+        if (native) {
+            /* The leaf entry loads all four columns before writing colors.
+             * Masked/padded packets use temporary output so only covered
+             * columns are changed, including an in-place primary color. */
+            if (count == 4 && columns[3] == columns[0] + 3) {
+                program->kernel->native_fragment(program->kernelValues,
+                    (const GLfloat (*)[MAX_WIDTH][4]) attribs, columns,
+                    attribs[FRAG_ATTRIB_COL0] + columns[0]);
+            } else {
+                GLfloat colors[4][4];
+                program->kernel->native_fragment(program->kernelValues,
+                    (const GLfloat (*)[MAX_WIDTH][4]) attribs, columns, colors);
+                for (lane = 0; lane < count; ++lane)
+                    COPY_4V(attribs[FRAG_ATTRIB_COL0][columns[lane]], colors[lane]);
+            }
+            continue;
+        }
         /* Preserve the established one-lane gather (and its derivative
          * rounding), even though the selected arithmetic kernel is SIMD. */
         fast_kernel_fragment(program, columns, count == 1);
@@ -3036,6 +3059,13 @@ _mesa_execute_fast_fragment_program_simd(
     if (program && program->kernel) {
         GLuint component;
         if (program->kernel->quad) return GL_FALSE;
+        if (program->kernelNativeFragment &&
+            !fast_kernel_input_bindings(program)->derivatives) {
+            program->kernel->native_fragment(program->kernelValues,
+                (const GLfloat (*)[MAX_WIDTH][4]) program->machine->Attribs,
+                columns, output);
+            return GL_TRUE;
+        }
         for (component = 0; component < 4; ++component)
             if (program->kernel->output[FRAG_RESULT_COLR][component] ==
                 MESA_KERNEL_NONE) return GL_FALSE;
