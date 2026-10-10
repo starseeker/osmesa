@@ -6087,6 +6087,63 @@ The scalar path and saved rendering traces provide its reference. Moving
 views and imported or heavily occluded models should extend the consumer
 workloads before extrapolating results from the current procedural scenes.
 
+Experimental raster workers
+
+A removed prototype used persistent pthread workers, private complete
+driver-context copies, private span/kernel scratch and framebuffer views
+with disjoint Y bounds. Each band retained submission order. Occlusion
+counts were accumulated privately and reduced after joining each batch;
+workers inherited the submitting thread's floating-point environment.
+Only prepared compact triangles with the existing pure-color packet proof
+were eligible. Other shaders retained serial execution.
+
+An untimed distribution probe found 2,048 triangles per prepared batch in
+the dense CAD fixture. Its 524,288 triangles belong to 256 small objects.
+Four or eight fixed framebuffer bands gave only about 1.01x ideal setup
+concurrency: almost every batch lay in one band. Splitting each batch's
+own bounds exposed more parallel work, with repeated setup for triangles
+crossing band boundaries. The worker prototype used exact prepared Y
+coverage bounds and the ordinary span clipper to enforce ownership.
+
+Three alternating comparisons used native kernels, 512x512 output,
+16 measured frames, three warmups and CPUs 1-4 (four physical cores on
+the i7-8700K). Median run times in milliseconds:
+
+Normals                    Saved serial  Prototype serial  Two workers  Four workers
+-------------------------- ------------ ----------------- ------------ -------------
+Authored                          29.62             29.95        34.14         44.97
+Derivative                        30.70             30.93        34.90         49.34
+
+Total process CPU time also increased: two workers used 44.87/46.87 ms
+and four used 63.98/64.18 ms for authored/derivative normals. Builds,
+tests and debugger runs finished before measurement. All 384 timed images
+matched the saved references. The prototype was slower, not a scaling win.
+
+Increasing vertex capacity did not enlarge those submissions. A debugger
+confirmed that Obol itself issued the 6,144-index calls, without an
+intervening Mesa split. A second scene kept 524,288 triangles but used
+64 objects with 8,192 triangles each. Larger vertex buffers let those
+objects reach the rasterizer in one batch. Two/four workers still lost
+to serial execution in all three alternating comparisons; all 384 timed
+images matched. The serial buffer-capacity change was isolated for a
+separate experiment.
+
+The worker prototype passed all 225 existing JIT tests, 96 CAD image
+comparisons across portable/SSE2/native kernels, 32 enlarged-buffer CAD
+images and 12 larger-object images. An enlarged public span fixture also
+matched exact float/byte colors, depth, stencil, queries and per-draw
+fingerprints, with worker counters confirming actual dispatch. These
+checks establish the tested behavior, not general thread-safety or
+portability. The pthread experiment and its instrumentation were removed.
+
+Joining workers after each small draw is too expensive for these cases.
+Further parallel work needs enough queued work to amortize state capture,
+binning and wakeups, with explicit resource lifetimes and synchronization
+before framebuffer reads or conflicting writes. Larger TNL buffers alone
+cannot combine separate application draw calls. A compact immutable
+raster-state representation would also avoid copying an 80,984-byte
+driver context into every worker for every batch.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
