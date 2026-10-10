@@ -9,6 +9,7 @@
  * --prepared-vertices compares reused vertices with/without prepared X/Y.
  * --offset-triangles compares deferred compact offset with ordinary setup.
  * --prepared-offset compares offset records with/without prepared X/Y.
+ * --geometry-packets compares packed sorting/area with scalar setup.
  * --fragment-packets compares cross-triangle shading with ordinary spans.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -328,7 +329,7 @@ fingerprint_draw(struct snapshot *result)
 static int
 render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
        FILE *trace, int triangle_batch, int compact_vertices, int prepared_vertices,
-       int offset_triangles, int fragment_packets)
+       int offset_triangles, int fragment_packets, int geometry_packets)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
@@ -500,7 +501,7 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
         /* A per-draw trace catches changes that later overdraw would hide.
          * Run this executable against a saved library and the current one
          * to compare the shared triangle code, not just two current paths. */
-        if (trace || fragment_packets) {
+        if (trace || fragment_packets || geometry_packets) {
             const uint64_t hash = fingerprint_draw(result);
             result->draws = (result->draws ^ hash) * UINT64_C(1099511628211);
             if (trace && fwrite(&hash, sizeof(hash), 1, trace) != 1) return 1;
@@ -557,10 +558,11 @@ int main(int argc, char **argv)
     const int preparedOffset = nargs == 2 && !strcmp(argv[1], "--prepared-offset");
     const int prepared = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--prepared-vertices"));
     const int offset = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--offset-triangles"));
+    const int geometry = nargs == 2 && !strcmp(argv[1], "--geometry-packets");
     const int packets = nargs == 2 && !strcmp(argv[1], "--fragment-packets");
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset|--fragment-packets] [--snapshot FILE]\n", argv[0]);
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset|--fragment-packets|--geometry-packets] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -573,6 +575,7 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
+            if (geometry) _putenv_s("OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS", enabled ? "0" : "1");
             if (packets) _putenv_s("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1");
             if (offset) _putenv_s("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1");
             if (prepared) _putenv_s("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1");
@@ -586,7 +589,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) _putenv_s("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1");
             if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
@@ -594,6 +597,7 @@ int main(int argc, char **argv)
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
+            if (geometry) setenv("OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS", enabled ? "0" : "1", 1);
             if (packets) setenv("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1", 1);
             if (offset) setenv("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1", 1);
             if (prepared) setenv("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1", 1);
@@ -607,7 +611,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) setenv("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1", 1);
             if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
@@ -629,7 +633,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets, trace, triangleBatch || compact || prepared || offset || packets, compact || prepared || offset || packets, prepared || offset || packets, offset || packets, packets);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry, trace, triangleBatch || compact || prepared || offset || packets || geometry, compact || prepared || offset || packets || geometry, prepared || offset || packets || geometry, offset || packets || geometry, packets, geometry);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -641,7 +645,7 @@ int main(int argc, char **argv)
                          * gather, emit, pruning, input plans, scalar decoding and native
                          * packet fusion keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch || compact || prepared || offset || packets ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch || compact || prepared || offset || packets || geometry ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))
@@ -654,7 +658,7 @@ int main(int argc, char **argv)
                 printf("%s: %u color, %u depth, %u stencil mismatches; "
                        "max delta %g; samples %u/%u\n", names[test], colors,
                        depths, stencils, maxDelta, actual->samples, r->samples);
-                if (packets && actual->draws != r->draws) {
+                if ((packets || geometry) && actual->draws != r->draws) {
                     fprintf(stderr, "%s: per-draw fingerprints differ\n", names[test]);
                     ++failures;
                 }

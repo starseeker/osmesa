@@ -238,6 +238,13 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #ifdef TRIANGLE_BATCH
     const GLfloat backfaceSign = swrast->_BackfaceSign;
     const GLuint vertexStride = TRI_STRIDE;
+#if defined(TRIANGLE_PREPARED) && SWRAST_PREPARED_GEOMETRY_PACKETS
+    const GLboolean geometryPackets = !swrast->TriangleGeometryPacketsDisabled &&
+                                     !swrast->EmptyTriangleCullDisabled;
+    struct sw_compact_geometry_packet geometry;
+    GLuint geometryEnd = 0, geometryLane = 0, geometryMask = 0;
+    GLboolean geometryReady = GL_FALSE;
+#endif
 #ifdef TRIANGLE_FRAGMENT_PACKETS
     struct sw_fragment_packet fragments;
     _swrast_begin_fragment_packets(ctx, &fragments);
@@ -245,9 +252,47 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
     GLuint triangle;
     count -= count % 3;
     for (triangle = 0; triangle < count; triangle += 3) {
-    const TRI_VERTEX *v0 = vertices + vertexStride * (elements ? elements[triangle] : triangle);
-    const TRI_VERTEX *v1 = vertices + vertexStride * (elements ? elements[triangle + 1] : triangle + 1);
-    const TRI_VERTEX *v2 = vertices + vertexStride * (elements ? elements[triangle + 2] : triangle + 2);
+    const TRI_VERTEX *v0, *v1, *v2;
+#if defined(TRIANGLE_PREPARED) && SWRAST_PREPARED_GEOMETRY_PACKETS
+    GLuint geometryIndex = 0;
+    if (geometryPackets) {
+        if (triangle == geometryEnd) {
+            /* Only complete groups may read twelve vertices. The final
+             * one to three triangles keep the original scalar setup. */
+            geometryReady = count - triangle >= 12;
+            geometryEnd = geometryReady ? triangle + 12 : count;
+            geometryLane = 0;
+            if (geometryReady) {
+                geometryMask = sw_prepare_compact_geometry(
+                    elements ? vertices : vertices + vertexStride * triangle,
+                    vertexStride, elements ? elements + triangle : NULL,
+                    backfaceSign, swrast->_BackfaceCullSign, &geometry);
+                if (!geometryMask) {
+                    triangle = geometryEnd - 3;
+                    continue;
+                }
+            }
+        }
+        if (geometryReady) {
+            geometryIndex = geometryLane++;
+            if (!(geometryMask & 1)) {
+                geometryMask >>= 1;
+                continue;
+            }
+            geometryMask >>= 1;
+        }
+    }
+    if (geometryReady) {
+        v0 = geometry.vertex[geometryIndex][0];
+        v1 = geometry.vertex[geometryIndex][1];
+        v2 = geometry.vertex[geometryIndex][2];
+    } else
+#endif
+    {
+        v0 = vertices + vertexStride * (elements ? elements[triangle] : triangle);
+        v1 = vertices + vertexStride * (elements ? elements[triangle + 1] : triangle + 1);
+        v2 = vertices + vertexStride * (elements ? elements[triangle + 2] : triangle + 2);
+    }
 #endif
     EdgeT eMaj = EDGET_INIT_ZERO, eTop = EDGET_INIT_ZERO, eBot = EDGET_INIT_ZERO;
     GLfloat oneOverArea = 0.0;
@@ -288,6 +333,18 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
      * And find the order of the 3 vertices along the Y axis.
      */
     {
+#if defined(TRIANGLE_PREPARED) && SWRAST_PREPARED_GEOMETRY_PACKETS
+        if (geometryReady) {
+            const GLuint order = sw_compact_geometry_order[geometry.order[geometryIndex]];
+            vMin = geometry.vertex[geometryIndex][order & 3];
+            vMid = geometry.vertex[geometryIndex][(order >> 2) & 3];
+            vMax = geometry.vertex[geometryIndex][order >> 4];
+            vMin_fy = (GLfixed) TRI_WIN(vMin)[1];
+            vMid_fy = (GLfixed) TRI_WIN(vMid)[1];
+            vMax_fy = (GLfixed) TRI_WIN(vMax)[1];
+        } else
+#endif
+        {
 #if TRIANGLE_WALK_DOUBLE
 	const GLdouble fy0 = TRI_WIN(v0)[1] - 0.5;
 	const GLdouble fy1 = TRI_WIN(v1)[1] - 0.5;
@@ -358,11 +415,16 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 	    }
 	}
 
+        }
+
 	/* The first row is ceil(minY), while maxY is exclusive. Reject an
 	 * empty row interval before X snapping, area and slope calculations.
 	 * Fixed coordinates are already snapped. Unsigned subtraction gives
 	 * their exact nonnegative height and distance to the next integer row
 	 * without overflowing at either end of the signed coordinate range. */
+#if defined(TRIANGLE_PREPARED) && SWRAST_PREPARED_GEOMETRY_PACKETS
+        if (!geometryReady)
+#endif
 	if (!swrast->EmptyTriangleCullDisabled) {
 #if TRIANGLE_WALK_DOUBLE
 	    if (vMax_fy <= CEILF(vMin_fy))
@@ -402,6 +464,19 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
     eBot.v0 = vMin;
     eBot.v1 = vMid;
 
+#if defined(TRIANGLE_PREPARED) && SWRAST_PREPARED_GEOMETRY_PACKETS
+    if (geometryReady) {
+        eMaj.dx = geometry.dx[0][geometryIndex];
+        eMaj.dy = geometry.dy[0][geometryIndex];
+        eTop.dx = geometry.dx[1][geometryIndex];
+        eTop.dy = geometry.dy[1][geometryIndex];
+        eBot.dx = geometry.dx[2][geometryIndex];
+        eBot.dy = geometry.dy[2][geometryIndex];
+        oneOverArea = geometry.inverseArea[geometryIndex];
+        span.facing = geometry.facing[geometryIndex];
+    } else
+#endif
+    {
     /* compute deltas for each edge:  vertex[upper] - vertex[lower] */
 #if TRIANGLE_WALK_DOUBLE
     eMaj.dx = vMax_fx - vMin_fx;
@@ -436,6 +511,8 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 
 	/* 0 = front, 1 = back */
 	span.facing = oneOverArea * bf > 0.0F;
+    }
+
     }
 
     /* Edge setup.  For a triangle strip these could be reused... */

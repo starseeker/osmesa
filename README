@@ -5837,6 +5837,88 @@ from 18.32% in the preceding profile. Packet gathering accounts for
 2.40-4.28% across these cases. Profiles include initialization, audits
 and warmups; triangle setup and interpolation remain the leading costs.
 
+Four-triangle geometry preparation
+
+Eligible prepared triangle lists now sort vertices, form edge differences,
+reject empty/culled/degenerate triangles and divide by area in groups of
+four using SSE2. Each surviving triangle reuses those results in the
+existing edge walker. The packed sort preserves the scalar Y-tie rules
+and facing, including indexed and consecutive records. Slopes, coverage,
+polygon offset and interpolation still use the existing calculations.
+Short tails retain scalar setup; the batch adds no allocation, dependency
+or public entry point.
+
+OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS=1 selects the previous setup.
+Disabling empty-triangle rejection also disables geometry packets. The
+path requires ordinary float evaluation and the existing prepared fixed
+coordinate contract. Non-SSE2, x87, FMA and relaxed-math builds retain
+scalar geometry preparation. This FMA restriction follows an observed
+GCC/Clang rounding difference between scalar and packed expressions;
+reciprocal approximations and arithmetic reassociation are not used.
+
+The direct geometry fixture compares 1,048,576 classifications against the
+scalar sort, edge arithmetic and rejection rules. It covers all six vertex
+orders, all 16 rejection masks, indexed reuse, unaligned/padded records,
+coordinate extremes, culling, rounding modes and flush-to-zero settings.
+GCC and Clang pass; guarded FMA, x87 and fast-math configurations retain
+scalar setup. The x87 and FMA production translation units have identical
+machine code to their respective saved-parent builds.
+
+The public --geometry-packets fixture also compares exact colors, depth,
+stencil, query counts and per-draw fingerprints through mixed triangle
+sizes, culling, offset and vertex layouts. All 217 JIT and 163 non-JIT
+tests pass, together with 26 focused sanitizer tests and eight sanitized
+CAD cases. The public fixture passes all eight rounding/flush-to-zero
+configurations and Clang compilation. The direct and public fixtures are
+clean under Valgrind. All 1,007 exported symbols remain unchanged.
+
+All 168 CAD images and 96 scene-graph images match their saved baselines.
+Obol passes 474 tests with six existing skips both automatically and with
+native fragment fusion disabled. Fourteen saved-parent/current trace
+pairs match 524,160 per-draw hashes and 2,184 sample counts, including six
+executor settings for the geometry fixture and the existing
+setup/prepared controls.
+
+The temporary CAD benchmark switches the private geometry-disable flag
+in one context and verifies it around each measured draw. It uses native
+kernels, 512x512 output, 64 alternating-order pairs per configuration and
+three warmups per half on CPU 2 of the i7-8700K. Both material halves make
+the same actual palette transition. Thread CPU time and unmultiplexed
+per-thread instruction counts exclude image checks and audits. Builds,
+tests and debuggers finish before timing. All 2,048 timed images and the
+saved reference hashes match across the 16 configurations.
+
+Dense 524,288-triangle GLSL reductions (medians of pair reductions):
+
+Normals / updates                       CPU time    Instructions
+------------------------------------ ------------ --------------
+Authored / static                           2.77%          5.48%
+Authored / material                         4.63%          5.48%
+Derivative / static                         8.73%          5.40%
+Derivative / material                       6.80%          5.40%
+
+All four CPU interquartile ranges cross zero, and the authored/static
+order medians disagree at -1.25% and +4.45%. The other three cases have
+positive medians in both orders. Small 8,192-triangle GLSL instruction
+counts fall 0.61-0.80%, while CPU medians range from -4.27% to +5.06% and
+all interquartile ranges cross zero. No small-scene speedup is established.
+Classic controls have essentially unchanged instruction counts; their
+CPU medians range from -2.01% to +1.08%, with all interquartile ranges
+crossing zero.
+
+An initial saved-parent/current comparison used four alternating run
+pairs and 16 frames per run. Dense authored/static and derivative/static
+CPU medians improved 5.05% and 4.60%, with 5.52% and 5.40% fewer
+instructions. Its classic control was -0.19%, with unchanged instructions;
+all 384 timed images matched. Together the comparisons support a modest
+dense workload benefit with considerable uncertainty in its exact timing.
+
+A preceding experiment packed only empty-row rejection while retaining
+scalar sorting and setup for survivors. It added 2.54% to instruction
+counts and made the dense GLSL cases 2.30-2.59% slower, despite rejecting
+25.46% of triangles. That implementation was discarded: surviving lanes
+need to reuse the packed setup results to repay the gathering cost.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
