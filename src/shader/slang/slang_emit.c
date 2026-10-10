@@ -583,7 +583,8 @@ emit_mat_vec_mul(slang_emit_info *emitInfo, slang_ir_node *n)
 
     dimension = (GLint) n->Value[0];
     assert(dimension >= 2 && dimension <= 4);
-    assert(n->Children[0]->Store->Size == dimension * dimension);
+    /* Each column occupies a vec4 register, including mat2 and mat3. */
+    assert(n->Children[0]->Store->Size == dimension * 4);
 
     if (!n->Store)
 	if (!alloc_temp_storage(emitInfo, n, dimension))

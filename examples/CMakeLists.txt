@@ -43,6 +43,28 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
+add_executable(shader_matrix_test shader_matrix_test.c)
+target_link_libraries(shader_matrix_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_matrix_test PRIVATE GL_DLL_IMPORTS)
+foreach(variant automatic reference decoded portable sse2 native)
+  if(variant STREQUAL "native" AND NOT OSMESA_ENABLE_SHADER_JIT)
+    continue()
+  endif()
+  add_test(NAME osmesa_shader_matrices_${variant} COMMAND shader_matrix_test)
+endforeach()
+set_tests_properties(osmesa_shader_matrices_reference PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+set_tests_properties(osmesa_shader_matrices_decoded PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+set_tests_properties(osmesa_shader_matrices_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+set_tests_properties(osmesa_shader_matrices_sse2 PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+if(OSMESA_ENABLE_SHADER_JIT)
+  set_tests_properties(osmesa_shader_matrices_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif()
+
 # Compile the internal backend directly: its symbols remain private in
 # libosmesa, and the portable executor can be tested without a GL context.
 add_executable(kernel_test kernel_test.c ../src/shader/prog_kernel.c

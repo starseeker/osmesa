@@ -5389,6 +5389,30 @@ controls still show host variation; the strongest result is the roughly
 3% dense normal improvement, with other benefits bounded by vertex reuse
 and the fraction of time spent preparing triangles.
 
+Matrix storage checks reached by CAD shaders
+
+The actual SoCADAssembly vertex programs exposed a debug assertion in
+square-matrix/vector lowering: named mat2/mat3 values occupy two/three
+vec4 registers (8/12 floats), not 4/9 packed floats. The emitter already
+addresses columns by register; its assertion now checks that storage
+contract. Matrix classification also forms its bit-31 identity mask with
+unsigned shifts, avoiding signed-shift undefined behavior.
+
+A standalone C fixture checks uniform, local, uniform-array and local-array
+mat2/mat3/mat4 products against CPU column-major calculations. Seven points
+cover full vertex packets and tails, with swizzled operands, alternating
+array indices and changing uniform coefficients. Each executor validates
+72 draws and 2,016 result components. A nonuniform model transform also
+exercises the classifier. The old debug library reproduces the assertion
+and UBSan reports; all six executor variants pass with ASan/UBSan after
+the fixes. The release library's .text section is byte-identical to 5a1c487.
+
+All 149 non-JIT tests pass. The JIT suite passes 198 of 199 initially;
+osmesa_shader_setup exits with SIGBUS once, then passes an immediate rerun,
+ten further repetitions and a sanitizer run. No cause was established for
+that isolated failure; it is not counted as an initially clean suite.
+
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

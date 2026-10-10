@@ -1233,8 +1233,9 @@ _math_matrix_set_identity(GLmatrix *mat)
 /** \name Matrix analysis */
 /*@{*/
 
-#define ZERO(x) (1<<x)
-#define ONE(x)  (1<<(x+16))
+/* The last identity bit is bit 31; form it in the unsigned mask type. */
+#define ZERO(x) (1U<<(x))
+#define ONE(x)  (1U<<((x)+16))
 
 #define MASK_NO_TRX      (ZERO(12) | ZERO(13) | ZERO(14))
 #define MASK_NO_2D_SCALE ( ONE(0)  | ONE(5))
@@ -1287,13 +1288,13 @@ static void analyse_from_scratch(GLmatrix *mat)
     GLuint i;
 
     for (i = 0 ; i < 16 ; i++) {
-	if (m[i] == 0.0) mask |= (1<<i);
+	if (m[i] == 0.0) mask |= ZERO(i);
     }
 
-    if (m[0] == 1.0F) mask |= (1<<16);
-    if (m[5] == 1.0F) mask |= (1<<21);
-    if (m[10] == 1.0F) mask |= (1<<26);
-    if (m[15] == 1.0F) mask |= (1<<31);
+    if (m[0] == 1.0F) mask |= ONE(0);
+    if (m[5] == 1.0F) mask |= ONE(5);
+    if (m[10] == 1.0F) mask |= ONE(10);
+    if (m[15] == 1.0F) mask |= ONE(15);
 
     mat->flags &= ~MAT_FLAGS_GEOMETRY;
 
