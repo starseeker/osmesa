@@ -90,19 +90,32 @@ Useful diagnostic controls are:
 * `OSMESA_DISABLE_FAST_FRAGMENT_VM=1`
 * `OSMESA_DISABLE_FAST_VERTEX_BATCH=1`
 * `OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1`
+* `OSMESA_DISABLE_VERTEX_TRANSFORMS=1`
 * `OSMESA_FRAGMENT_STATS=1`
 
 Simple MOV-only programs now use component kernels automatically when
 the compiler proves that vertices only copy input/uniform components, or
 that fragments return one complete input vector or a uniform color.
 These paths use C copies and fills, without native code generation.
-Arithmetic, relative addressing, predicated writes and source modifiers
-retain the decoded VM by default. A cheap instruction filter avoids
+General arithmetic, relative addressing, predicated writes and source
+modifiers retain the decoded VM by default. A cheap instruction filter avoids
 compiling those programs just to reject them; the component compiler
 then checks each candidate's final output contract. In particular,
 swizzled or mixed-input fragment colors keep the VM unless uniform.
 `OSMESA_SHADER_KERNEL=0` (or an empty value) disables this automatic
 selection; `OSMESA_SHADER_KERNEL=auto` explicitly requests the default.
+
+On SSE2 targets, decoded vertex plans also recognize linear expressions
+made from input components and live uniform/state coefficients. MOV,
+DP3/DP4 and chains of MUL/MAD can become direct output expressions, avoiding
+instruction dispatch and temporary register traffic. Source swizzles,
+partial writes and reads of earlier outputs are resolved when preparing
+the context's adapter. Dot products and multiply/add chains keep their
+original arithmetic grouping; scalar tails keep their existing executor.
+Unsupported expressions, incomplete requested outputs and non-SSE2 builds
+retain the VM. OSMESA_DISABLE_VERTEX_TRANSFORMS=1 restores decoded packet
+dispatch. This optimization also applies with OSMESA_SHADER_KERNEL=0;
+it neither compiles component kernels nor generates native code.
 
 The broader experimental component-SSA backend can be selected with
 `OSMESA_SHADER_KERNEL=1`. It eliminates unused components and register
@@ -4096,6 +4109,106 @@ The instruction-count estimate avoids the much larger rehashing cost seen
 when every program initially received a minimum-size table. These results
 support cheaper common-case startup and smaller transient storage, not a
 claim that every shader compiles faster. Runtime kernels retain the same IR.
+
+Decoded linear vertex output plans
+
+The default SSE2 vertex executor now recognizes expressions made from
+input components and live uniform/state coefficients. It resolves MOV,
+DP3/DP4 and MUL/MAD chains into final output expressions, removing the
+instruction dispatch and temporary-register traffic for those programs.
+Each arithmetic expression uses one input attribute and at most four
+products. Nested transforms, varying coefficients, general arithmetic,
+control flow and source modifiers retain the established VM. Partial
+writes, input swizzles and reads of previous outputs are resolved in
+instruction order, including a MOV that swizzles its own destination.
+
+The optional plan belongs to the context's decoded adapter. It borrows
+the same live uniform pointers and is freed with that adapter; no uniform
+value or invocation address enters shared compiled state. Complete input
+packets are gathered and all requested outputs evaluated before storing
+in the original output/lane order. This preserves overlapping arrays and
+zero strides. Undefined requested output components reject the shortcut
+before any stores. Scalar tails retain their original executor. DP4 keeps
+the decoded SSE2 balanced sum, DP3 its left-associated sum, and MAD chains
+their original product-plus-accumulator order. No reassociation or new
+fused arithmetic is introduced.
+
+OSMESA_DISABLE_VERTEX_TRANSFORMS=1 restores decoded packet dispatch.
+This works with automatic selection and OSMESA_SHADER_KERNEL=0; explicit
+component/native kernel requests retain their existing executors.
+Non-SSE2 builds keep the portable decoded VM. The specialization uses C
+and SSE2 intrinsics without executable memory or a new dependency.
+
+A private header shares the existing decoded operand layout. The new
+recognizer and executor compile separately after prog_execute.c, limiting
+compiler and code-placement interactions with the large VM. In this GCC
+build, the vertex interpreter and native batch routine retain the parent's
+sizes and addresses. The scalar interpreter still changes from 13,328 to
+13,857 bytes, so disabled-feature controls remain necessary when assigning
+performance changes to the specialization.
+
+The vertex-output fixture adds --transforms with a fourth shader using
+matrix multiplication in both operand orders, DP3/DP4, MUL/MAD chains,
+output reads and live coefficients. All 4,608 paired four-draw snapshots
+match decoded dispatch across clipped primitives, winding, flat/smooth
+shading, short/current/array attributes, three buffer formats, signed
+zeros, infinities and packet tails. Large cancelling terms distinguish
+the DP4 grouping: a debugger mutation replacing its balanced sum with a
+left-associated sum fails case 1,158. Two direct executor probes compare
+800 cases covering short input sizes, zero strides, overlapping outputs,
+input/output overlap across packet boundaries and counts 4 through 13;
+all returned counts and entire backing buffers match decoded execution.
+
+All 172 JIT and 127 non-JIT tests pass, with 39 targeted ASan/UBSan checks.
+The expanded decoded fixture passes Valgrind without errors or leaks.
+Clang compiles both execution files and the fixture; non-SSE2 GCC builds
+both execution files with only the VM's sixteen existing warnings.
+All 1,007 exports remain unchanged. All 96 Obol consumer images match the
+prior stage, and Obol passes 474 rendering tests with six skips under both
+automatic and native settings.
+
+Six alternating repetitions compare b311bd7 with the final separate-file
+build on CPU 6 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and
+seven timed frames. All build, test and debugger processes finish before
+timing. All 168 render hashes and fourteen saved image pairs match.
+Small/dense scenes have 2,048/524,288 triangles. Warm-frame medians in ms:
+
+Workload / executor                     Small before/after   Dense before/after
+-------------------------------------- -------------------- --------------------
+GLSL unlit / default                         2.31 /  2.36        61.05 / 53.24
+GLSL normal / default                      16.18 / 16.26       120.51 / 99.78
+GLSL unlit / transforms disabled             2.36 /  2.40        60.89 / 60.44
+GLSL normal / transforms disabled           16.31 / 16.13       119.95 /120.53
+GLSL unlit / native                          2.39 /  2.37        44.56 / 43.75
+GLSL normal / native                         5.98 /  6.14        66.92 / 66.47
+Classic unlit                               2.32 /  2.20        41.50 / 41.64
+
+Dense default unlit and normal improve about 13% and 17%, with 13.3% and
+15.7% fewer process instructions. These counters include setup, probes and
+warmups. Comparing enabled/disabled execution within the current build
+gives 13.3%/16.4% fewer instructions. Disabled normal instead executes
+0.81% more instructions than the parent from the scalar VM rebuild;
+native, classic and disabled-unlit controls stay within 0.01%. Small-scene
+results are mixed: default unlit has 0.31% fewer instructions, while normal
+has 0.19% more after accounting for the scalar VM changes. These results
+support a dense-vertex improvement, not a general small-scene speedup.
+
+A focused off-screen vertex probe adapts shader_bench's pass shader to
+ftransform(), using a non-identity scale/rotation/translation and the same
+VBO for GLSL and fixed-function execution. Six alternating repetitions,
+262,144 vertices, twenty frames and two warmups give 16.71/10.20 ns per
+GLSL vertex, about 39% faster; process instructions fall 34.3%. The classic
+control is 5.36/5.21 ns per vertex. Avoiding dispatch does not yet eliminate
+the remaining gap in vertex data movement and expression evaluation.
+
+The existing 8x8 public-API setup probe measures 256 freshly linked
+programs after sixteen warmups per repetition. Copy-only first draws stay
+near 5 us. Programs with ftransform() vertices now cost 4.66/5.54 us and
+3.51/4.63 us for first use, depending on the fragment shader. Their warm
+draws remain near 1.92-1.95 us. These three-vertex draws use scalar tails,
+so they pay roughly 0.9-1.1 us to prepare a transform plan without a packet
+execution benefit. All 48 setup hashes match. Deferring plan creation for
+tiny draws and reducing per-output metadata remain opportunities.
 
 The next stages should address the costs the measurements leave exposed:
 

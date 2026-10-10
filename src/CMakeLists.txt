@@ -192,6 +192,7 @@ set(osmesa_srcs
   # Its large dispatch loops otherwise couple shader changes to unrelated
   # compiler decisions and the placement of hot raster functions.
   shader/prog_execute.c
+  shader/prog_vertex_transform.c
   )
 
 add_library(osmesa SHARED ${osmesa_srcs})
@@ -209,6 +210,7 @@ set_source_files_properties(
   shader/grammar/grammar_mesa.c
   shader/prog_kernel_jit.c
   shader/prog_execute.c
+  shader/prog_vertex_transform.c
   drivers/osmesa/osmesa.c
   math/m_translate.c
   math/m_xform.c

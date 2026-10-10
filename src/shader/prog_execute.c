@@ -47,13 +47,7 @@
 #include "prog_kernel.h"
 #include <stddef.h>
 
-#if defined(__SSE2__) || defined(_M_X64) || \
-    (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2)
-#include <emmintrin.h>
-#define MESA_FAST_PROGRAM_SIMD 1
-#else
-#define MESA_FAST_PROGRAM_SIMD 0
-#endif
+#include "prog_execute_private.h"
 
 
 /* debug predicate */
@@ -531,37 +525,6 @@ fast_simd_source_offset(GLenum target, GLuint file, GLint index)
     return ~0u;
 }
 
-/*
- * The general interpreter above accepts the full ARB/NV/GLSL program model.
- * Software vertex shaders spend most of their time repeatedly resolving that
- * model's register files, however.  Straight-line GLSL emitted by slang is a
- * much smaller problem: resolve its source and destination registers once per
- * TNL batch, then retain only swizzles and write masks in the hot loop.
- */
-struct gl_fast_source {
-    const GLfloat *value;
-    const struct prog_src_register *original;
-    GLubyte component[4];
-    GLubyte modifiers;
-    GLubyte file;
-    GLubyte dynamic;
-    GLint index;
-    GLuint simdOffset;
-};
-
-struct gl_fast_instruction {
-    gl_inst_opcode opcode;
-    struct gl_fast_source source[3];
-    GLfloat *destination;
-    GLuint writeMask;
-    GLubyte destinationFile;
-    GLint destinationIndex;
-    GLuint condUpdate;
-    GLuint condMask;
-    GLuint condSwizzle;
-    GLuint branchTarget;
-};
-
 struct fast_span_binding {
     GLuint attribute, component;
     GLuint value[3];
@@ -607,6 +570,7 @@ struct gl_program_fast {
     GLfloat (*kernelBlockValues)[4];
     GLuint kernelBlockPackets;
     GLcontext *ctx;
+    struct fast_vertex_transform_plan *vertexTransforms;
 };
 
 static INLINE const struct fast_kernel_inputs *
@@ -1218,6 +1182,11 @@ compile_kernel:
         _mesa_destroy_fast_program(fast);
         return NULL;
     }
+#if MESA_FAST_PROGRAM_SIMD
+    if (!fast->kernel && fast->batchSupported)
+        fast->vertexTransforms =
+            _mesa_create_vertex_transforms(fast->instructions, fast->count);
+#endif
     return fast;
 
 unsupported:
@@ -1239,6 +1208,7 @@ _mesa_destroy_fast_program(struct gl_program_fast *program)
     free(program->kernelBlockValues);
     free(program->kernelActiveInputs);
     free(program->kernelSpanPlan);
+    free(program->vertexTransforms);
     free(program);
 }
 
@@ -3284,7 +3254,6 @@ _mesa_execute_fast_fragment_program_simd(
 #endif
 }
 
-#define FAST_BATCH_WIDTH 4
 
 #if MESA_FAST_PROGRAM_SIMD
 
@@ -3737,6 +3706,13 @@ _mesa_execute_fast_program_batch(
             inputSizes, inputStrides, inputData, numOutputs,
             outputAttributes, outputData, outputStrides);
 #if MESA_FAST_PROGRAM_SIMD
+    if (program && program->vertexTransforms) {
+        const GLuint transformed = _mesa_vertex_transform_batch(
+            program->vertexTransforms, count, numInputs, inputAttributes,
+            inputSizes, inputStrides, inputData, numOutputs, outputAttributes,
+            outputData, outputStrides);
+        if (transformed) return transformed;
+    }
     return fast_program_batch_simd(
 	program, count, numInputs, inputAttributes, inputSizes, inputStrides,
 	inputData, numOutputs, outputAttributes, outputData, outputStrides);

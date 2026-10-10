@@ -6,6 +6,7 @@
  * clipping expansion must invalidate cached output strides without GL state
  * changes or an intervening readback to hide a stale emitter.
  * --batch compares packet execution with the scalar vertex interpreter.
+ * --transforms compares resolved matrix/dot outputs with decoded packets.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -49,7 +50,15 @@ make_program(unsigned arithmetic)
         "vec4 t=-abs(gl_FrontColor.wzyx-gl_TexCoord[0]);"
         "gl_BackColor=(vec4(1.0)+t).bgra; gl_FrontSecondaryColor=shade*gain;"
         "gl_BackSecondaryColor=gl_FrontSecondaryColor.gbar;"
-        "v=gl_MultiTexCoord0.yxwz*gain+t.zwwx*.125; }"
+        "v=gl_MultiTexCoord0.yxwz*gain+t.zwwx*.125; }",
+        /* Matrix products lower to dots or multiply/add chains. Exercise
+         * both operand orders, mixed output components and output reads. */
+        "#version 110\nattribute vec4 shade; uniform vec4 tint; uniform mat4 warp;"
+        "varying vec4 v; void main() { gl_Position=ftransform();"
+        "gl_FrontColor=warp*gl_Color; gl_BackColor=gl_FrontColor.bgra;"
+        "gl_FrontSecondaryColor=vec4(mat3(warp)*shade.xyz,shade.w);"
+        "gl_BackSecondaryColor=gl_FrontSecondaryColor.gbar;"
+        "v=gl_MultiTexCoord0*warp; gl_TexCoord[0]=tint; }"
     };
     const char *fragment = "#version 110\nvarying vec4 v; void main() {"
         "gl_FragColor=gl_Color*0.375+vec4(gl_SecondaryColor.rgb,0.0)*0.125"
@@ -117,14 +126,19 @@ int main(int argc, char **argv)
     void *buffers[2] = {NULL, NULL};
     struct snapshot *images = calloc(2, sizeof(*images));
     GLfloat positions[6][4], colors[6][4], shades[6][4], texcoords[6][4];
-    GLuint programs[3] = {0, 0, 0};
+    GLuint programs[4] = {0, 0, 0, 0};
     FILE *trace = NULL;
     const char *disable = "OSMESA_DISABLE_VERTEX_OUTPUT_PLANS";
     unsigned enabled, type, kind, primitive, flat, face, arrays, special, cases = 0;
     int failed = 1, arg;
+    unsigned programCount = 3;
     for (arg = 1; arg < argc; ++arg) {
         if (!strcmp(argv[arg], "--emit")) disable = "OSMESA_DISABLE_CONSTANT_VERTEX_EMIT";
         else if (!strcmp(argv[arg], "--batch")) disable = "OSMESA_DISABLE_FAST_VERTEX_BATCH";
+        else if (!strcmp(argv[arg], "--transforms")) {
+            disable = "OSMESA_DISABLE_VERTEX_TRANSFORMS";
+            programCount = 4;
+        }
         else if (!strcmp(argv[arg], "--stores")) disable = "OSMESA_DISABLE_VERTEX_STORE_PLANS";
         else if (!strcmp(argv[arg], "--native-batch")) disable = "OSMESA_DISABLE_NATIVE_VERTEX_BATCH";
         else if (!strcmp(argv[arg], "--viewport")) disable = "OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT";
@@ -155,12 +169,12 @@ int main(int argc, char **argv)
         glTexCoordPointer(4, GL_FLOAT, 0, texcoords);
         glClearColor(.03f, .05f, .07f, .09f);
     }
-    for (kind = 0; kind < 3; ++kind) {
+    for (kind = 0; kind < programCount; ++kind) {
         programs[kind] = make_program(kind);
         if (!programs[kind]) goto cleanup;
     }
     for (type = 0; type < 3; ++type)
-    for (kind = 0; kind < 3; ++kind)
+    for (kind = 0; kind < programCount; ++kind)
     for (primitive = 0; primitive < 4; ++primitive)
     for (flat = 0; flat < 2; ++flat)
     for (face = 0; face < 2; ++face)
@@ -172,6 +186,8 @@ int main(int argc, char **argv)
         GLfloat texcoord[4] = {.125f, .375f, .5f, .25f};
         GLfloat tint[4] = {.03125f*arrays, .25f*face, .125f*flat, .5f};
         unsigned i, c;
+        if (kind == 3 && special == 0)
+            for (c = 0; c < 4; ++c) color[c] = texcoord[c] = 1.0f;
         if (special == 1) {
             color[0] = -0.0f;
             shade[1] = -0.0f;
@@ -203,6 +219,17 @@ int main(int argc, char **argv)
             glUseProgram(program);
             glUniform4fv(glGetUniformLocation(program, "tint"), 1, tint);
             glUniform1f(glGetUniformLocation(program, "gain"), .5f + .125f*arrays);
+            if (kind == 3) {
+                /* Short attributes supply zero XYZ and unit W defaults;
+                 * alternating shared contexts must bind their own arrays. */
+                glVertexAttribPointer(6, 1 + arrays % 4, GL_FLOAT, GL_FALSE,
+                                      sizeof(shades[0]), shades);
+                glTexCoordPointer(1 + arrays % 4, GL_FLOAT,
+                                  sizeof(texcoords[0]), texcoords);
+            } else {
+                glVertexAttribPointer(6, 4, GL_FLOAT, GL_FALSE, 0, shades);
+                glTexCoordPointer(4, GL_FLOAT, 0, texcoords);
+            }
             glShadeModel(flat ? GL_FLAT : GL_SMOOTH);
             glFrontFace(face ? GL_CW : GL_CCW);
             if (arrays & 1) glEnableClientState(GL_COLOR_ARRAY);
@@ -218,6 +245,27 @@ int main(int argc, char **argv)
             glGenQueries(1, &query);
             glBeginQuery(GL_SAMPLES_PASSED, query);
             for (band = 0; band < 4; ++band) {
+                if (kind == 3) {
+                    GLfloat warp[16] = {
+                        .125f, .0625f, .03125f, .25f,
+                        .25f, .125f, .0625f, .03125f,
+                        .03125f, .25f, .125f, .0625f,
+                        .0625f, .03125f, .25f, .125f
+                    };
+                    /* Refresh coefficients without rebuilding the program.
+                     * These large cancelling terms also distinguish a
+                     * balanced DP4 from a left-associated component sum. */
+                    if (band == 1) {
+                        warp[0] = 16777216.0f; warp[1] = 1.0f;
+                        warp[2] = -16777216.0f; warp[3] = 1.0f;
+                    }
+                    warp[5] += .03125f * (band + arrays);
+                    glUniformMatrix4fv(glGetUniformLocation(program, "warp"),
+                                       1, GL_FALSE, warp);
+                    glMatrixMode(GL_MODELVIEW);
+                    glLoadIdentity();
+                    glTranslatef(.0078125f * band, -.00390625f * arrays, .015625f);
+                }
                 for (i = 0; i < counts[primitive]; ++i) {
                     const unsigned corner = corners[primitive][i];
                     const GLfloat w = .625f + .125f*i;
@@ -256,7 +304,7 @@ cleanup:
             OSMesaMakeCurrent(contexts[enabled], buffers[enabled], GL_FLOAT, WIDTH, HEIGHT))
             glUseProgram(0);
     if (OSMesaGetCurrentContext()) {
-        for (kind = 0; kind < 3; ++kind)
+        for (kind = 0; kind < programCount; ++kind)
             glDeleteProgram(programs[kind]);
     }
     OSMesaMakeCurrent(NULL, NULL, 0, 0, 0);
