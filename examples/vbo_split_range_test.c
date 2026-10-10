@@ -9,7 +9,8 @@
 #include "main/mtypes.h"
 #include "vbo/vbo_split.h"
 
-static GLuint source[129], emitted, calls, vertex_limit;
+static GLuint source[129], source_count, emitted, calls, vertex_limit;
+static GLuint copied, closed;
 static GLenum mode;
 
 static void
@@ -34,19 +35,48 @@ check_draw(GLcontext *ctx, const struct gl_client_array **arrays,
         if (indices[i] > largest) largest = indices[i];
     if (min_index != 0 || max_index != largest || max_index >= vertex_limit)
         fail("inclusive range contains an unemitted vertex");
+    copied += max_index + 1;
     for (i = 0; i < nr_prims; ++i) {
         const struct _mesa_prim *p = prims + i;
-        if (p->mode != mode || p->start + p->count > ib->count)
+        const GLenum output_mode = mode == GL_LINE_LOOP ? GL_LINE_STRIP : mode;
+        const GLuint previous = emitted;
+        GLuint prefix = 0;
+        if (p->mode != output_mode || p->start + p->count > ib->count)
             fail("invalid primitive range or mode");
+        if (p->begin != (previous == 0))
+            fail("split lost the primitive's begin flag");
+        /* Continuations repeat the previous edge, or the fan's anchor and
+         * previous vertex. Check those copies too, without advancing the
+         * source stream twice. Triangle/quad strips must retain parity. */
+        if (previous) {
+            if (mode == GL_LINE_STRIP || mode == GL_LINE_LOOP) prefix = 1;
+            if (mode == GL_TRIANGLE_STRIP || mode == GL_QUAD_STRIP ||
+                mode == GL_TRIANGLE_FAN || mode == GL_POLYGON) prefix = 2;
+            if ((mode == GL_TRIANGLE_STRIP || mode == GL_QUAD_STRIP) &&
+                (previous & 1)) fail("strip restart changed primitive winding");
+        }
         for (j = 0; j < p->count; ++j) {
             const GLuint index = indices[p->start + j];
+            GLuint expected;
             const GLfloat *v = (const GLfloat *)
                 ((const GLubyte *) arrays[0]->Ptr + index * arrays[0]->StrideB);
-            if (emitted >= 129 || v[0] != (GLfloat) source[emitted] ||
-                v[1] != -(GLfloat) source[emitted] || v[2] != .5f || v[3] != 1)
+            if (j < prefix) {
+                expected = (mode == GL_TRIANGLE_FAN || mode == GL_POLYGON) ?
+                    (j ? source[previous - 1] : source[0]) :
+                    source[previous - prefix + j];
+            } else if (mode == GL_LINE_LOOP && emitted == source_count) {
+                expected = source[0];
+                if (++closed != 1) fail("line loop closed more than once");
+            } else {
+                if (emitted >= source_count) fail("split added a source vertex");
+                expected = source[emitted++];
+            }
+            if (v[0] != (GLfloat) expected ||
+                v[1] != -(GLfloat) expected || v[2] != .5f || v[3] != 1)
                 fail("split changed an indexed vertex payload");
-            ++emitted;
         }
+        if (p->end != (emitted == source_count))
+            fail("split lost the primitive's end flag");
     }
     ++calls;
 }
@@ -57,11 +87,16 @@ int main(void)
                                     63, 64, 65, 129};
     static const GLuint limits[] = {8, 17, 64};
     static const GLenum types[] = {GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT, GL_UNSIGNED_INT};
+    static const GLenum modes[] = {
+        GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_LINE_LOOP, GL_TRIANGLES,
+        GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN, GL_POLYGON, GL_QUADS, GL_QUAD_STRIP
+    };
     GLcontext *ctx = calloc(1, sizeof(*ctx));
     struct gl_buffer_object buffer = {0};
     struct gl_client_array position = {0}, constant = {0};
     const struct gl_client_array *arrays[VERT_ATTRIB_MAX];
-    GLfloat vertices[37][4], current[4] = {0, 0, 0, 1};
+    GLfloat vertices[37][4];
+    GLfloat current[4] = {0, 0, 0, 1};
     GLubyte bytes[129];
     GLushort shorts[129];
     GLuint i, l, t, c, primitive, cases = 0;
@@ -88,17 +123,22 @@ int main(void)
         bytes[i] = (GLubyte) source[i];
         shorts[i] = (GLushort) source[i];
     }
-    for (primitive = 0; primitive < 2; ++primitive)
+    for (primitive = 0; primitive < sizeof(modes)/sizeof(modes[0]); ++primitive)
         for (l = 0; l < sizeof(limits)/sizeof(limits[0]); ++l)
             for (t = 0; t < sizeof(types)/sizeof(types[0]); ++t)
                 for (c = 0; c < sizeof(counts)/sizeof(counts[0]); ++c) {
                     struct _mesa_prim prim = {0};
                     struct _mesa_index_buffer ib = {0};
                     struct split_limits limit = {0};
-                    mode = primitive ? GL_TRIANGLES : GL_POINTS;
+                    GLuint first, increment;
+                    mode = modes[primitive];
                     prim.mode = mode;
                     prim.begin = prim.end = prim.indexed = GL_TRUE;
-                    prim.count = primitive ? counts[c] - counts[c] % 3 : counts[c];
+                    (void) split_prim_inplace(mode, &first, &increment);
+                    if (mode == GL_LINE_LOOP) first = 2;
+                    prim.count = counts[c] >= first ? counts[c] - counts[c] % increment : 0;
+                    source_count = (mode == GL_TRIANGLE_FAN || mode == GL_POLYGON) &&
+                        prim.count < 3 ? 0 : prim.count;
                     ib.type = types[t];
                     ib.count = prim.count;
                     ib.obj = &buffer;
@@ -107,12 +147,15 @@ int main(void)
                     vertex_limit = limit.max_verts = limits[l];
                     limit.max_indices = 32;
                     limit.max_vb_size = ~0u;
-                    emitted = calls = 0;
+                    emitted = calls = copied = closed = 0;
                     vbo_split_copy(ctx, arrays, &prim, 1, &ib, check_draw, &limit);
-                    if (emitted != prim.count || (!calls != !prim.count))
+                    if (emitted != source_count || (!calls != !source_count))
                         fail("missing vertices or unexpected empty draw");
+                    if (closed != (mode == GL_LINE_LOOP && prim.count != 0))
+                        fail("missing line-loop closing edge");
                     ++cases;
                 }
+
     free(ctx);
     printf("Split ranges: %u cases passed\n", cases);
     return 0;

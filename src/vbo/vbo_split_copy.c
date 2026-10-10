@@ -311,8 +311,9 @@ static void replay_elts(struct copy_context *copy)
 	    case GL_TRIANGLE_FAN:
 	    case GL_POLYGON:
 		j = 2;
-		while (j != prim->count) {
-		    begin(copy, prim->mode, prim->begin && j == 0);
+		/* Incomplete fans have no triangle or edge to replay. */
+		while (j < prim->count) {
+		    begin(copy, prim->mode, prim->begin && j == 2);
 
 		    split = elt(copy, start+0);
 		    assert(!split);
@@ -325,11 +326,8 @@ static void replay_elts(struct copy_context *copy)
 
 		    end(copy, prim->end && j == prim->count);
 
-		    if (j != prim->count) {
-			/* Wrapped the primitive, need to repeat some vertices:
-			*/
-			j -= 1;
-		    }
+		    /* j is the next unread vertex. The next batch already replays
+		     * the anchor and j-1 above; backing up j would repeat a triangle. */
 		}
 		break;
 

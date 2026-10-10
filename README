@@ -4870,6 +4870,22 @@ the per-process medians gives 18.6-19.6% lower fused-packet CPU time and
 and repeated columns. Every process pair improves in both modes. These
 local savings are separate from the whole-frame measurements above.
 
+Indexed fan and polygon continuation
+
+Expanding splitter validation before changing its vertex cache exposed
+three existing fan/polygon errors. Empty or incomplete primitives could
+read vertices without a complete triangle; the first batch lost its begin
+flag; and each continuation backed up an index already replayed by the
+anchor/previous-vertex prefix, duplicating a triangle. Replay now starts
+only when a triangle exists and keeps the next unread index after a flush.
+
+The direct splitter fixture now covers all ten primitive modes, all three
+index widths, small vertex/index limits and empty/incomplete inputs. It
+checks ordered payloads, repeated continuation edges, strip parity,
+line-loop closure, begin/end flags and inclusive draw ranges. All 1,350
+cases pass in ordinary and ASan/UBSan builds; Valgrind reports no errors
+or leaks. This correction is separate from the subsequent cache tuning.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
