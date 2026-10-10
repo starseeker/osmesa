@@ -76,7 +76,10 @@ _mesa_align_malloc(size_t bytes, unsigned long alignment)
 #if defined(HAVE_POSIX_MEMALIGN)
     void *mem;
 
-    (void) posix_memalign(& mem, alignment, bytes);
+    /* A failed call leaves mem unchanged. Optional callers need a reliable
+     * NULL result to select their allocation-free fallback. */
+    if (posix_memalign(&mem, alignment, bytes) != 0)
+	return NULL;
     return mem;
 #elif defined(_WIN32) && defined(_MSC_VER)
     return _aligned_malloc(bytes, alignment);
