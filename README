@@ -6017,6 +6017,76 @@ The derivative-normal run has the same ratio. Counting runs were separate
 from timing, and the temporary counters were removed. Vertex reuse alone
 does not justify moving this work ahead of coverage rejection.
 
+Further raster setup experiments
+
+Separate 120-frame profiles of 60f1eca put the prepared offset rasterizer
+at 47.78% of authored/static, 49.27% of derivative/static and 47.35% of
+authored/material sampled cycles. These CPU-2 profiles include startup,
+audits and warmups. Raster setup remains the leading cost after the
+one-row shortcut.
+
+Debugger inspection finds seven live generic components in two four-wide
+attributes for the authored case, and ten in three attributes for the
+derivative case. These layouts retain the same number of SIMD vectors
+after removing unused components. Component packing may reduce storage,
+but these particular layouts do not reduce the number of four-wide
+arithmetic groups.
+
+Six prototypes were compared with saved 60f1eca, using four alternating
+run pairs, 16 frames per run, native kernels and 512x512 output on CPU 2.
+Thread CPU time and per-thread instruction counts exclude image audits.
+Builds, tests, counting runs and debuggers finish before measurement.
+Every candidate passed its focused checks and all 384 timed image checks.
+Instruction reductions below are medians across the four run pairs;
+negative values mean the candidate executed more instructions.
+
+Prototype                                    Authored/static  Derivative/static
+-------------------------------------------- ---------------- -----------------
+Depth tests before one-row varying setup               -0.52%            -0.51%
+Four-triangle edge setup                               -1.09%            -1.04%
+Three edges of one triangle in SIMD                     -0.87%            -0.82%
+Combined attribute-plane/initial-value loop              0.01%             0.10%
+Explicit SSE2 and reuse of weighted input values         0.23%             0.33%
+Also omit unread gradient-plane stores                   0.07%             0.13%
+
+The early-test variant reuses one-row depth initialization, unlike the
+earlier experiment that duplicated it. A separate counting run still
+finds only 2,835 failures among 147,825 eligible tests (1.92%), in both
+normal modes. Too few samples reject to repay the additional control
+flow on these scenes. This does not characterize high-overdraw models.
+
+The two edge variants retain exact division, signed fixed-point rounding
+and initial edge positions. The smaller variant also matches 1,370,439
+active edge starts and representable steps in the direct geometry fixture,
+including all eight rounding/flush-to-zero configurations. Its initial
+CPU medians improved 4.06%/2.35%, so it received a second comparison that
+switches only the private edge flag within one context.
+
+That comparison uses 64 alternating pairs, three warmups per half and
+unmultiplexed instruction/cycle counters in each of four dense GLSL cases
+and a classic control. All 640 timed images match. GLSL instructions rise
+1.39-1.41%, while cycle medians fall 0.53-1.17%. Every cycle interquartile
+range crosses zero; derivative/static has opposing order medians of
++6.83% and -3.55%. The classic cycle median also falls 0.61%, with unchanged
+instructions. This does not establish a dependable whole-frame benefit.
+
+Combining the attribute passes preserves the old operations while reducing
+repeated traversal. The explicit SIMD variant also reuses the lower
+vertex's weighted value. The last variant derives a per-draw derivative
+mask from the packet input plan and omits unconsumed gradient stores only
+for eligible one-pixel packets. Their instruction savings remain below
+0.34%; CPU medians and the unchanged classic control vary substantially.
+All six prototypes were removed. Production raster arithmetic, packet
+contracts and context layout remain those of 60f1eca.
+
+These results make larger work batches and parallel raster execution the
+next design priority. A worker prototype needs immutable draw state,
+private interpolation/kernel scratch, ordered primitive processing within
+each owned framebuffer region, and exact reduction of query results.
+The scalar path and saved rendering traces provide its reference. Moving
+views and imported or heavily occluded models should extend the consumer
+workloads before extrapolating results from the current procedural scenes.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
