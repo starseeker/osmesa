@@ -245,6 +245,14 @@ target_include_directories(triangle_geometry_test PRIVATE
 target_link_libraries(triangle_geometry_test ${M_LIBRARY})
 add_test(NAME osmesa_triangle_geometry COMMAND triangle_geometry_test)
 
+add_executable(raster_filter_test raster_filter_test.c)
+target_include_directories(raster_filter_test PRIVATE ../src ../src/main ../src/glapi)
+target_link_libraries(raster_filter_test ${M_LIBRARY})
+if (CMAKE_C_COMPILER_ID MATCHES "Clang" AND OSMESA_VERTEX_TEST_STRICT_FP)
+  target_compile_options(raster_filter_test PRIVATE -ffp-model=strict)
+endif ()
+add_test(NAME osmesa_raster_filter COMMAND raster_filter_test)
+
 add_executable(shader_quad_test shader_quad_test.c)
 target_link_libraries(shader_quad_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_quad_test PRIVATE GL_DLL_IMPORTS)

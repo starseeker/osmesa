@@ -6735,6 +6735,78 @@ including startup and audits, fall 1.12%/0.49% for GLSL and change less than
 zero, so these controls establish reduced ordinary GLSL instruction work
 but not a reliable default-path frame-time gain.
 
+C worker-band bounds
+
+Parallel queue replay now compares prepared Y bounds directly with each
+worker band's fixed-coordinate limits. The limits are computed once per
+batch instead of repeating signed integer row rounding for every triangle.
+For integer rows L/H, ceil(Y/FIXED_ONE) > L is equivalent to Y > L*FIXED_ONE,
+and ceil(Y/FIXED_ONE) < H is equivalent to Y <= (H-1)*FIXED_ONE. The existing
+prepared-coordinate contract makes those comparisons exact, including
+negative coordinates and band boundaries. A private C helper retains the
+same ordered candidate indices; the ordinary rasterizer still decides
+coverage and clips to the band's rows. Allocation, ownership, threading,
+query reduction, serial replay and default queue-disabled behavior keep
+their existing paths. No ISA requirement, dependency or public API is added.
+
+The direct fixture compares 524,288 complete candidate lists with the old
+integer-row filter, including output canaries, input preservation and FP
+flags. It covers indexed/consecutive and padded records, repeated indices,
+empty triangles, short batches, signed extremes, one-row bands and exact
+boundaries under all four rounding modes. SSE2 builds also vary FTZ/DAZ.
+The fixture checks the helper independently of the full rasterizer's
+precision gate: all cases also pass a build without SSE2 and builds with
+16- and 20-bit fixed fractions, using UBSan. The header compiles on its own
+as C. Clang's fixture uses supported strict FP mode; production flags stay
+unchanged.
+
+All 249 JIT-build and 187 non-JIT-build tests pass, along with seven focused
+ASan/UBSan tests and seven Clang tests. The final direct fixture is rebuilt
+and rerun in all four configurations after its portability extensions.
+All eight public rounding/FTZ configurations pass. All 168 CAD images match
+saved references. With the queue and four workers enabled, Obol passes
+474 render tests with six existing skips. Public exports remain at 1,007;
+Windows execution is untested here.
+
+Profiles of the saved 122cfb2 build put band filtering at 2.92%/3.28% of
+authored/derivative sampled cycles, versus 46.20%/46.34% in rasterization.
+Those profiles include startup, audits and warmups. Two final comparisons
+use four alternating parent/current run pairs for each of 11 configurations,
+16 measured frames per run, three initial warmups, native kernels and
+512x512 output. Each passes 88 runs and 1,408 exact timed images. Frame
+instruction counts cover the caller and every live worker, with three
+background workers required for parallel GLSL cases; counters must not
+multiplex. Image checks stay outside measurement. The fixed series pins
+the four render threads to separate physical cores; the flexible series
+allows movement among CPUs 1-4. Builds, tests and debuggers finish first.
+
+Dense four-worker reductions versus the saved parent:
+
+Normals / updates           Fixed wall  Flexible wall  All-thread instructions
+-------------------------- ----------- -------------- -----------------------
+Authored / static                6.52%         -3.98%                  1.345%
+Authored / material              7.35%          8.79%                  1.344%
+Derivative / static            -18.44%          6.64%            1.351-1.352%
+Derivative / material           -6.36%          3.18%                  1.351%
+
+All dense wall/CPU interquartile ranges cross zero in both series. The
+unchanged classic control's wall medians also regress 6.06%/7.57%.
+Queue-disabled and serial-queue controls keep the same instruction counts
+within 0.001%, while their timings also move substantially. Small worker
+cases use 0.18-0.22% fewer instructions, with mixed timings. These results
+establish reduced work, but no reliable whole-frame timing benefit.
+
+A separate component comparison captures one real Obol batch per normal
+mode: 6,144 indices and 2,064 prepared records, with 14/18-float strides.
+The old and new C filters process lower-half, upper-half and one-row bands
+on those immutable records. Each case uses 64 alternating-order pairs on
+CPU 2, 300 warmup calls per half and 1,000 calls per measurement. All 384
+pairs retain exact candidate lists. CPU medians fall 49.54-55.85%, cycles
+49.26-54.52% and instructions 46.73-49.98%. Both pair orders and all CPU/cycle
+interquartile ranges improve. This is a repeatedly accessed filter-only
+workload, not a rendering speedup; it supports keeping the simpler C filter
+while the larger raster setup costs remain the next target.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

@@ -5,6 +5,7 @@
  * The submitter retains every captured resource until all bands finish.
  */
 #if defined(PTHREADS) || defined(WIN32_THREADS)
+#include "s_raster_filter.h"
 #define RASTER_WORKERS_MAX 8
 
 struct raster_job {
@@ -46,13 +47,6 @@ struct sw_raster_pool {
     GLint64EXT rows[MAX_HEIGHT + 1];
 };
 
-static GLint
-raster_row_ceil(GLfloat y)
-{
-    const GLint fixed = (GLint) y;
-    return fixed / FIXED_ONE + (fixed % FIXED_ONE > 0);
-}
-
 static void
 run_raster_band(struct raster_band *band)
 {
@@ -71,23 +65,8 @@ run_raster_band(struct raster_band *band)
         if (batch->firstRow < band->lo || batch->lastRow > band->hi) {
             const GLuint stride = 4 * (batch->attributeCount + 1) +
                                   (batch->polygon.OffsetFill ? 2 : 0);
-            GLuint i;
-            count = 0;
-            for (i = 0; i < batch->count; i += 3) {
-                const GLuint a = elements ? elements[i] : i;
-                const GLuint b = elements ? elements[i+1] : i+1;
-                const GLuint c = elements ? elements[i+2] : i+2;
-                const GLfloat y0 = batch->vertices[(size_t) a * stride + 1];
-                const GLfloat y1 = batch->vertices[(size_t) b * stride + 1];
-                const GLfloat y2 = batch->vertices[(size_t) c * stride + 1];
-                const GLint lo = raster_row_ceil(MIN2(MIN2(y0,y1),y2));
-                const GLint hi = raster_row_ceil(MAX2(MAX2(y0,y1),y2));
-                if (hi > band->lo && lo < band->hi) {
-                    band->indices[count++] = a;
-                    band->indices[count++] = b;
-                    band->indices[count++] = c;
-                }
-            }
+            count = sw_filter_raster_band(batch->vertices, stride, elements,
+                count, band->lo, band->hi, band->indices);
             elements = band->indices;
         }
         if (!count) continue;
