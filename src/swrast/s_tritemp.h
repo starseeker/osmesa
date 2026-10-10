@@ -64,6 +64,8 @@
  *                       by four floats per active attribute in list order
  *    TRIANGLE_PREPARED - compact X/Y contain snapped fixed coordinates,
  *                        represented exactly as floats (fixed walker only)
+ *                        offset records retain raw X/Y after the window
+ *                        vector, before their attribute payload
  *    TRIANGLE_OFFSET - apply filled polygon offset to depth, after coverage
  *                      rejection; requires original, unsnapped window X/Y
  *
@@ -160,19 +162,25 @@ do {								\
 #ifdef TRIANGLE_COMPACT
 #define TRI_VERTEX GLfloat
 #define TRI_WIN(v) (v)
-#define TRI_ATTRIB(v, attr, a) ((v) + 4 * ((a) + 1))
-#define TRI_STRIDE (4 * (swrast->_NumActiveAttribs + 1))
+#if defined(TRIANGLE_PREPARED) && defined(TRIANGLE_OFFSET)
+/* Prepared offset records retain unsnapped X/Y after the window vector. */
+#define TRI_WINDOW_SIZE 6
+#define TRI_RAW_XY(v) ((v) + 4)
+#else
+#define TRI_WINDOW_SIZE 4
+#define TRI_RAW_XY(v) (v)
+#endif
+#define TRI_ATTRIB(v, attr, a) ((v) + TRI_WINDOW_SIZE + 4 * (a))
+#define TRI_STRIDE (TRI_WINDOW_SIZE + 4 * swrast->_NumActiveAttribs)
 #else
 #define TRI_VERTEX SWvertex
 #define TRI_WIN(v) ((v)->win)
 #define TRI_ATTRIB(v, attr, a) ((v)->attrib[attr])
 #define TRI_STRIDE 1
+#define TRI_RAW_XY(v) ((v)->win)
 #endif
 
 #ifdef TRIANGLE_OFFSET
-#ifdef TRIANGLE_PREPARED
-#error Polygon offset requires unsnapped window coordinates
-#endif
 #define TRI_DEPTH(v) (TRI_WIN(v)[2] + depthOffset)
 #else
 #define TRI_DEPTH(v) TRI_WIN(v)[2]
@@ -567,10 +575,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
          * before forming depth differences, just as the old temporary
          * vertex mutation does; adding only to span.z is not equivalent. */
         {
-            const GLfloat ex = TRI_WIN(v0)[0] - TRI_WIN(v2)[0];
-            const GLfloat ey = TRI_WIN(v0)[1] - TRI_WIN(v2)[1];
-            const GLfloat fx = TRI_WIN(v1)[0] - TRI_WIN(v2)[0];
-            const GLfloat fy = TRI_WIN(v1)[1] - TRI_WIN(v2)[1];
+            const GLfloat ex = TRI_RAW_XY(v0)[0] - TRI_RAW_XY(v2)[0];
+            const GLfloat ey = TRI_RAW_XY(v0)[1] - TRI_RAW_XY(v2)[1];
+            const GLfloat fx = TRI_RAW_XY(v1)[0] - TRI_RAW_XY(v2)[0];
+            const GLfloat fy = TRI_RAW_XY(v1)[1] - TRI_RAW_XY(v2)[1];
             const GLfloat cc = ex * fy - ey * fx;
             depthOffset = offsetUnits;
             if (cc * cc > 1e-16) {
@@ -1459,6 +1467,8 @@ next_triangle:
 #undef TRIANGLE_OFFSET
 #undef TRI_VERTEX
 #undef TRI_WIN
+#undef TRI_RAW_XY
+#undef TRI_WINDOW_SIZE
 #undef TRI_DEPTH
 #undef TRI_ATTRIB
 #undef TRI_STRIDE

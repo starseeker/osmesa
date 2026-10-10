@@ -183,9 +183,13 @@ _swrast_CompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
 
 /* Replace compact X/Y with exactly representable snapped fixed coordinates
  * stored as floats. Only the prepared entry may consume a successful result.
- * Do not prepare coordinates while filled polygon offset is enabled: its
- * slope calculation needs original X/Y. Unsupported coordinate/evaluation
- * formats return false without mutation. */
+ * Offset records must reserve two floats after XYZW, before attributes, to
+ * retain original X/Y for the slope calculation. Select that larger format
+ * only when preparation is supported, before emission. Unsupported formats
+ * return false without mutation. */
+extern GLboolean
+_swrast_CanPrepareCompactCoordinates(void);
+
 extern GLboolean
 _swrast_PrepareCompactCoordinates(GLcontext *ctx, GLfloat *vertices, GLuint count);
 

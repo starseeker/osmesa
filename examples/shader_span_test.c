@@ -8,6 +8,7 @@
  * --compact-vertices compares packed and ordinary vertex records.
  * --prepared-vertices compares reused vertices with/without prepared X/Y.
  * --offset-triangles compares deferred compact offset with ordinary setup.
+ * --prepared-offset compares offset records with/without prepared X/Y.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -519,11 +520,12 @@ int main(int argc, char **argv)
     const int scalar = nargs == 2 && !strcmp(argv[1], "--scalar");
     const int triangleBatch = nargs == 2 && !strcmp(argv[1], "--triangle-batch");
     const int compact = nargs == 2 && !strcmp(argv[1], "--compact-vertices");
-    const int prepared = nargs == 2 && !strcmp(argv[1], "--prepared-vertices");
-    const int offset = nargs == 2 && !strcmp(argv[1], "--offset-triangles");
+    const int preparedOffset = nargs == 2 && !strcmp(argv[1], "--prepared-offset");
+    const int prepared = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--prepared-vertices"));
+    const int offset = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--offset-triangles"));
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
     if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles] [--snapshot FILE]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -536,7 +538,7 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
-            if (offset) _putenv_s("OSMESA_DISABLE_OFFSET_TRIANGLES", enabled ? "0" : "1");
+            if (offset) _putenv_s("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1");
             if (prepared) _putenv_s("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1");
             if (compact) _putenv_s("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1");
             if (triangleBatch) _putenv_s("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1");
@@ -556,7 +558,7 @@ int main(int argc, char **argv)
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
-            if (offset) setenv("OSMESA_DISABLE_OFFSET_TRIANGLES", enabled ? "0" : "1", 1);
+            if (offset) setenv("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1", 1);
             if (prepared) setenv("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1", 1);
             if (compact) setenv("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1", 1);
             if (triangleBatch) setenv("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1", 1);

@@ -108,7 +108,7 @@ do {						\
  * arrays, so a buffer that can reach any of them keeps the ordinary format.
  */
 static GLboolean
-setup_compact_vertex_format(GLcontext *ctx)
+setup_compact_vertex_format(GLcontext *ctx, GLboolean prepare)
 {
     TNLcontext *tnl = TNL_CONTEXT(ctx);
     const struct vertex_buffer *VB = &tnl->vb;
@@ -117,6 +117,7 @@ setup_compact_vertex_format(GLcontext *ctx)
     struct tnl_attr_map map[_TNL_ATTRIB_MAX];
     DECLARE_RENDERINPUTS(inputs);
     GLuint i, count;
+    const GLuint extra = prepare && ctx->Polygon.OffsetFill ? 2 : 0;
 
     if (swsetup->CompactVerticesDisabled || VB->ClipOrMask ||
         !ctx->Shader.CurrentProgram || !ctx->FragmentProgram._Current ||
@@ -148,7 +149,7 @@ setup_compact_vertex_format(GLcontext *ctx)
         RENDERINPUTS_SET(inputs, source);
         map[i].attrib = source;
         map[i].format = EMIT_4F;
-        map[i].offset = i * 4 * sizeof(GLfloat);
+        map[i].offset = (i * 4 + extra) * sizeof(GLfloat);
     }
     if (!_swrast_PrepareCompactTriangles(ctx))
         return GL_FALSE;
@@ -156,9 +157,10 @@ setup_compact_vertex_format(GLcontext *ctx)
     /* The active set can change with uniforms, even without NewState or a
      * change to the vertex program's exports. Cache the actual packed map. */
     if (!swsetup->CompactVertices ||
+        tnl->clipspace.vertex_size != (count * 4 + extra) * sizeof(GLfloat) ||
         !RENDERINPUTS_EQUAL(inputs, swsetup->last_index_bitset)) {
         _tnl_install_attrs(ctx, map, count, ctx->Viewport._WindowMap.m,
-                           count * 4 * sizeof(GLfloat));
+                           (count * 4 + extra) * sizeof(GLfloat));
         RENDERINPUTS_COPY(swsetup->last_index_bitset, inputs);
     }
     swsetup->CompactVertices = GL_TRUE;
@@ -172,7 +174,7 @@ setup_compact_vertex_format(GLcontext *ctx)
  * _tnl_install_attrs().
  */
 static void
-setup_vertex_format(GLcontext *ctx)
+setup_vertex_format(GLcontext *ctx, GLboolean prepare)
 {
     TNLcontext *tnl = TNL_CONTEXT(ctx);
     SScontext *swsetup = SWSETUP_CONTEXT(ctx);
@@ -180,7 +182,7 @@ setup_vertex_format(GLcontext *ctx)
     DECLARE_RENDERINPUTS(index_bitset);
     GLuint varying;
 
-    if (setup_compact_vertex_format(ctx))
+    if (setup_compact_vertex_format(ctx, prepare))
         return;
 
     RENDERINPUTS_COPY(index_bitset, tnl->render_inputs_bitset);
@@ -285,6 +287,7 @@ _swsetup_RenderStart(GLcontext *ctx)
     SScontext *swsetup = SWSETUP_CONTEXT(ctx);
     TNLcontext *tnl = TNL_CONTEXT(ctx);
     struct vertex_buffer *VB = &tnl->vb;
+    GLboolean prepare;
 
     if (swsetup->NewState & _SWSETUP_NEW_RENDERINDEX) {
 	_swsetup_choose_trifuncs(ctx);
@@ -300,12 +303,15 @@ _swsetup_RenderStart(GLcontext *ctx)
     /* Important */
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
 
-    setup_vertex_format(ctx);
+    /* Offset preparation needs reserved raw X/Y words. Decide before
+     * installing the layout, including the same portability guard used by
+     * the preparation pass. A disabled or unreused draw keeps four words. */
+    prepare = ctx->Shader.CurrentProgram && !swsetup->PreparedVerticesDisabled &&
+        prepare_reused_vertices(VB) && _swrast_CanPrepareCompactCoordinates();
+    setup_vertex_format(ctx, prepare);
     swsetup->PreparedVertices = GL_FALSE;
     tnl->Driver.Render.BuildVertices = _tnl_build_vertices;
-    if (swsetup->CompactVertices && !ctx->Polygon.OffsetFill &&
-        !swsetup->PreparedVerticesDisabled &&
-        prepare_reused_vertices(VB))
+    if (swsetup->CompactVertices && prepare)
         tnl->Driver.Render.BuildVertices = build_prepared_vertices;
 }
 

@@ -5496,7 +5496,7 @@ offset enabled. The batch computes the original unsnapped-XY slope, offset
 units and ordered negative-depth clamps after coverage/facing rejection.
 It adds the offset to each vertex depth before forming depth differences,
 preserving the rounding of the old temporary vertex writes. Compact records
-remain read-only; offset draws do not use prepared, snapped coordinates.
+remain read-only; this initial version leaves offset coordinates unsnapped.
 Rejected triangles avoid offset arithmetic, and batch invariants and vertex
 packing now apply to the retained Obol CAD path.
 
@@ -5569,6 +5569,87 @@ new compact offset rasterizer. The separate legacy offset setup disappears
 from the leading costs, but triangle edge walking and interpolation remain
 the main optimization target. These profiles include initialization,
 source audits and warmups, as in the saved baseline.
+
+
+Prepared coordinates for compact offset triangles
+
+Indexed compact offset draws can now prepare snapped coordinates once per
+vertex while retaining original X/Y for the offset slope. Their records
+contain snapped X/Y, original Z/W, original X/Y, then four floats per active
+attribute. The original offset arithmetic and depth rounding are unchanged.
+Preparation uses the same exact float representation and fixed-walker
+portability guards as ordinary prepared records. Layout selection checks
+support before reserving the two extra words; unsupported builds keep the
+original compact format.
+
+The existing threshold requires at least two index references per emitted
+vertex. Nonindexed and insufficiently reused draws keep the smaller format.
+The emitter recreates original coordinates before every preparation pass,
+and its layout cache now also checks record size: offset/reuse changes can
+alter the stride without changing the live attribute set. Clipped buffers,
+other primitives and unsupported attributes retain ordinary vertices.
+OSMESA_DISABLE_PREPARED_VERTICES=1 disables both forms of preparation.
+The existing vertex buffer accommodates the extra eight bytes; no allocation
+or dependency is added. A debugger confirms 56-byte versus 48-byte records
+in the authored-normal CAD path, with native fragment execution on both.
+
+The direct fixture adds prepared-offset comparisons to 315,888 fixed-walker
+geometry cases across all three color widths. It checks raw X/Y, Z/W and
+attributes separately, preserves poisoned tails, and verifies that raster
+consumption leaves both prepared buffers untouched. The public
+--prepared-offset mode alternates offset/culling state, index reuse and
+fallback draws while comparing exact color/depth/stencil and sample counts.
+All 207 JIT and 155 non-JIT tests pass. Across 84 CAD runs, both material
+states preserve all 168 saved images with all six GLSL executor settings.
+Clang compilation and the direct fixture pass; x87 production compilation
+omits the prepared offset batch and the extended-evaluation fixtures pass.
+Another 200,000 span comparisons match under all four rounding modes.
+All 1,007 exported symbols are unchanged.
+
+All 34 focused ASan/UBSan tests and eight sanitized CAD cases pass. Valgrind
+reports no errors or lost allocations for a CAD material edit. Eight
+parent/current trace pairs match 299,520 per-draw hashes and 1,248 sample
+counts, including ordinary/prepared controls and six prepared-offset
+executor configurations. All 96 scene-graph images match the saved results;
+Obol passes 474 tests with six existing skips both automatically and with
+native fragment fusion disabled.
+
+Timing toggles preparation in the same CAD context, warms each selected
+layout and includes an actual material transition in both halves of a
+material pair. As above, thread CPU time excludes audits and image checks.
+The final comparison uses CPU 2 of the i7-8700K, native kernels, 512x512,
+three warmups and 128 alternating-order pairs per configuration, with no
+overlapping builds, correctness checks or other measurements.
+
+Dense 524,288-triangle results, in milliseconds (the reduction is the
+median of the individual pair reductions, rather than a ratio of medians):
+
+Normals / updates                Disabled     Enabled   Paired reduction
+------------------------------ ----------- ----------- -----------------
+Authored / static                    36.90       35.36              4.29%
+Authored / material                  36.76       35.56              3.45%
+Derivative / static                  40.90       39.66              3.00%
+Derivative / material                40.75       39.51              3.17%
+
+Both pair orders show gains and each dense GLSL interquartile range stays
+positive. Dense classic controls range from -0.20% to +0.03%. The smaller
+8,192-triangle GLSL medians range from -0.50% to +0.56%, and small classic
+controls from -0.81% to +0.03%; no small-scene gain is established. All
+4,096 timed images from 2,048 pairs match, as do both saved-parent image
+hashes per run.
+
+An initial six-case CPU 5 comparison showed 2.27-3.54% dense GLSL gains.
+A subsequent full run on that core became much noisier: dense classic
+controls ranged from -1.04% to +2.52%, and all dense GLSL interquartile
+ranges crossed zero. It also gave a -7.22% median for small derivative
+material edits, with a wide range crossing zero; that slowdown did not
+repeat on CPU 2. The steadier repeat supports retaining preparation for
+reused offset vertices, but these results remain workload-specific.
+
+Separate 120-frame profiles on CPU 2 put the prepared offset rasterizer at
+43.11-45.56% of sampled cycles and coordinate preparation at 3.07-3.30%.
+They include initialization, source audits and warmups. Triangle setup,
+edge walking and interpolation remain the leading costs after this change.
 
 The next stages should address the costs the measurements leave exposed:
 

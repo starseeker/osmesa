@@ -22,11 +22,12 @@
 #define SWRAST_PREPARED_COMPACT_COORDS 0
 #endif
 
-/* Preserve Z, W and the attribute payload. Only the prepared triangle
- * entry can consume the resulting X/Y values. Keeping them as floats
- * requires neither type punning nor extra words in each vertex record. */
+/* Preserve Z, W and the attribute payload. Offset records reserve two
+ * words after XYZW for the unsnapped X/Y needed by the slope calculation.
+ * Only the prepared triangle entry can consume the resulting format. */
 static INLINE GLboolean
-sw_prepare_compact_coordinates(GLfloat *vertices, GLuint stride, GLuint count)
+sw_prepare_compact_coordinates(GLfloat *vertices, GLuint stride, GLuint count,
+                               GLboolean preserveWindowXY)
 {
 #if SWRAST_PREPARED_COMPACT_COORDS
     const GLint snapMask = ~((FIXED_ONE / (1 << SUB_PIXEL_BITS)) - 1);
@@ -36,6 +37,10 @@ sw_prepare_compact_coordinates(GLfloat *vertices, GLuint stride, GLuint count)
     for (i = 0; i < count; ++i, vertices += stride) {
         const GLfixed x = FloatToFixed(vertices[0] + 0.5F) & snapMask;
         const GLfixed y = FloatToFixed(vertices[1] - 0.5F) & snapMask;
+        if (preserveWindowXY) {
+            vertices[4] = vertices[0];
+            vertices[5] = vertices[1];
+        }
         vertices[0] = (GLfloat) x;
         vertices[1] = (GLfloat) y;
     }
@@ -44,6 +49,7 @@ sw_prepare_compact_coordinates(GLfloat *vertices, GLuint stride, GLuint count)
     (void) vertices;
     (void) stride;
     (void) count;
+    (void) preserveWindowXY;
     return GL_FALSE;
 #endif
 }

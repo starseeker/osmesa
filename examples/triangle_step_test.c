@@ -98,6 +98,18 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define CLEANUP_CODE ++cleanups;
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
+#define NAME fixed_prepared_offset_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_PREPARED 1
+#define TRIANGLE_OFFSET 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
 #endif
 
 #undef TRIANGLE_WALK_DOUBLE
@@ -295,8 +307,10 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
     SWvertex vertices[3], consecutive[14];
     GLfloat packed[3 * 16], consecutivePacked[14 * 16];
     GLfloat savedPacked[3 * 16], savedConsecutivePacked[14 * 16];
-    GLfloat preparedPacked[3 * 16], preparedConsecutive[14 * 16];
+    GLfloat preparedPacked[3 * 18], preparedConsecutive[14 * 18];
+    GLfloat savedPrepared[3 * 18], savedPreparedConsecutive[14 * 18];
     GLuint stride;
+    GLuint preparedStride = 0;
     GLuint i, a, c, side, referenceSetups = 0;
     memset(vertices, 0, sizeof(vertices));
     ctx->Light.ShadeModel = variant & 1 ? GL_FLAT : GL_SMOOTH;
@@ -353,16 +367,38 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
         memcpy(savedConsecutivePacked, consecutivePacked, 14 * stride * sizeof(GLfloat));
     }
     if (prepared) {
-        memcpy(preparedPacked, packed, 3 * stride * sizeof(GLfloat));
-        memcpy(preparedConsecutive, consecutivePacked, 14 * stride * sizeof(GLfloat));
-        if (!sw_prepare_compact_coordinates(preparedPacked, stride, 3) ||
-            !sw_prepare_compact_coordinates(preparedConsecutive, stride, 12)) return 1;
-        for (i = 0; i < 12; ++i)
-            if (memcmp(preparedConsecutive + i * stride + 2,
-                       consecutivePacked + i * stride + 2,
-                       (stride - 2) * sizeof(GLfloat))) return 1;
-        if (memcmp(preparedConsecutive + 12 * stride, consecutivePacked + 12 * stride,
-                   2 * stride * sizeof(GLfloat))) return 1;
+        const GLuint extra = offsetMode ? 2 : 0;
+        preparedStride = stride + extra;
+        memset(preparedPacked, 0xff, sizeof(preparedPacked));
+        memset(preparedConsecutive, 0xff, sizeof(preparedConsecutive));
+        for (i = 0; i < 12; ++i) {
+            memcpy(preparedConsecutive + i * preparedStride,
+                   consecutivePacked + i * stride, 4 * sizeof(GLfloat));
+            memcpy(preparedConsecutive + i * preparedStride + 4 + extra,
+                   consecutivePacked + i * stride + 4, (stride - 4) * sizeof(GLfloat));
+            if (i < 3) {
+                memcpy(preparedPacked + i * preparedStride,
+                       packed + i * stride, 4 * sizeof(GLfloat));
+                memcpy(preparedPacked + i * preparedStride + 4 + extra,
+                       packed + i * stride + 4, (stride - 4) * sizeof(GLfloat));
+            }
+        }
+        memcpy(savedPreparedConsecutive, preparedConsecutive, sizeof(preparedConsecutive));
+        if (!sw_prepare_compact_coordinates(preparedPacked, preparedStride, 3, offsetMode) ||
+            !sw_prepare_compact_coordinates(preparedConsecutive, preparedStride, 12, offsetMode)) return 1;
+        for (i = 0; i < 12; ++i) {
+            if (memcmp(preparedConsecutive + i * preparedStride + 2,
+                       consecutivePacked + i * stride + 2, 2 * sizeof(GLfloat)) ||
+                memcmp(preparedConsecutive + i * preparedStride + 4 + extra,
+                       consecutivePacked + i * stride + 4, (stride - 4) * sizeof(GLfloat))) return 1;
+            if (offsetMode && memcmp(preparedConsecutive + i * preparedStride + 4,
+                                     consecutivePacked + i * stride, 2 * sizeof(GLfloat))) return 1;
+        }
+        if (memcmp(preparedConsecutive + 12 * preparedStride,
+                   savedPreparedConsecutive + 12 * preparedStride,
+                   2 * preparedStride * sizeof(GLfloat))) return 1;
+        memcpy(savedPrepared, preparedPacked, sizeof(preparedPacked));
+        memcpy(savedPreparedConsecutive, preparedConsecutive, sizeof(preparedConsecutive));
     }
     failed = GL_FALSE;
     for (side = 0; side < (prepared ? 10u : batch || compact ? 6u : 2u); ++side) {
@@ -387,6 +423,10 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
         if (compact &&
             (memcmp(savedPacked, packed, 3 * stride * sizeof(GLfloat)) ||
              memcmp(savedConsecutivePacked, consecutivePacked, 14 * stride * sizeof(GLfloat))))
+            failed = GL_TRUE;
+        if (prepared &&
+            (memcmp(savedPrepared, preparedPacked, sizeof(preparedPacked)) ||
+             memcmp(savedPreparedConsecutive, preparedConsecutive, sizeof(preparedConsecutive))))
             failed = GL_TRUE;
         if (!side) {
             referenceRows = rows;
@@ -449,7 +489,8 @@ int main(void)
     static const compact_func compacts[] = {NULL, NULL, NULL, NULL, NULL, NULL};
 #endif
 #if SWRAST_PREPARED_COMPACT_COORDS
-    static const compact_func prepared[] = {NULL, NULL, fixed_prepared_batch, NULL, NULL, NULL};
+    static const compact_func prepared[] = {NULL, NULL, fixed_prepared_batch, NULL,
+                                          fixed_prepared_offset_batch, NULL};
 #else
     static const compact_func prepared[] = {NULL, NULL, NULL, NULL, NULL, NULL};
 #endif
