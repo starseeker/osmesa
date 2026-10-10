@@ -6458,6 +6458,83 @@ cost on these dense cases, but do not establish universal worker scaling.
 Capture/clone overhead, repeated boundary setup and serial vertex work
 remain the main opportunities before increasing the worker count further.
 
+Captured index and row bounds
+
+Eligible indexed worker captures now reduce their index range and referenced
+Y bounds in one pass, before copying geometry. This avoids a later traversal
+of the source vertices after the copy has displaced them from cache. Serial
+queue captures retain their existing index-range pass. Nonindexed captures
+retain ordinary scalar bounds. Unreferenced vertices never contribute to
+the bounds, even when they lie between the minimum and maximum index.
+
+On SSE2, four referenced indices and Y coordinates reduce together. Each
+packet checks that every index fits 24 bits before converting it to binary32;
+these conversions are exact under every rounding mode. Larger chunks retain
+unsigned integer comparisons through the C reduction. Short tails also keep
+integer indices. The prepared Y coordinates are already finite exact fixed
+values, and the final row ceilings use the original integer arithmetic.
+Coverage, interpolation and raster-state capture do not change. Other ISAs
+retain the combined C pass, with no new dependency or allocation.
+
+OSMESA_DISABLE_CAPTURE_BOUNDS_PACKETS=1 selects the combined C reduction
+before context creation. A separate worker fixture exercises that reference
+path. The shared queue fixture now varies between 6, 9, 12, 15 and 18 indices
+to cover every packet remainder while retaining vertex reuse.
+
+All 242 JIT-build and 181 non-JIT-build tests pass with workers enabled.
+All four worker fixtures pass ASan/UBSan, and all eight rounding/flush-to-zero
+configurations pass. A supplemental sparse-record probe covers 120 byte/float,
+offset/non-offset, short-tail and large-index combinations under ASan/UBSan.
+It reserves virtual address space around the 24-bit boundary but copies only
+the small referenced range. Exact colors, depth, stencil and queries match
+serial rendering; captures do not raise inexact/invalid FP exceptions. Clang
+passes these cases with the packet reduction and with it compiled out, and
+compiles the changed C files independently of unity builds. All 168 CAD and
+80 scene-graph images match the saved references. Obol passes 474 render tests
+with six existing feature skips. Exports remain at 1,007. Windows is untested.
+
+Separate 120-frame profiles of the initial packet prototype put capture at
+6.15%/6.07% of sampled cycles before this change and 3.21%/3.45% afterward
+for authored/derivative normals with four workers. Memory copying remains
+near 4%; snapshot cloning is below the leading costs. These profiles include
+startup, audits and warmups and are separate from timing.
+
+Initial parent/current comparisons of the two-pass, combined C and independent
+accumulator variants found timing gains with little or no instruction saving.
+The SSE2 version reduces whole-process instructions about 1.25-1.26% in dense
+cases. A broader 72-run comparison checks material edits, small scenes,
+ordinary/serial-queue paths and classic controls; all 1,152 timed images match.
+Static dense medians improve 5-6%, but material/small timing is inconsistent,
+including a severe scheduling outlier. These run-level results do not justify
+a universal frame-time claim.
+
+A second benchmark switches only the private bounds-packet flag in one
+context, checking its identity and selection in every rendered frame.
+Seven configurations use 64 alternating-order pairs, three warmups per half,
+native kernels, 512x512 output and CPUs 1-4 of the i7-8700K. Material halves
+perform the same actual palette transition. Wall and total process CPU time
+include all workers; the instruction counter measures only the caller thread
+and is not a total-worker count. Builds, tests and profiling finish before
+timing. All 448 pairs, 896 timed images and saved reference hashes match.
+
+Dense 524,288-triangle reductions versus the combined C pass (paired medians):
+
+Normals / updates                  Wall time    Process CPU    Caller instructions
+--------------------------------- ----------- ------------- --------------------
+Authored / static                       3.21%         1.74%                 2.89%
+Authored / material                     1.82%         0.59%                 2.88%
+Derivative / static                     4.00%         1.94%                 3.09%
+Derivative / material                   1.64%         1.40%                 3.09%
+
+Both pair orders have positive dense wall/CPU medians. Only authored/static
+has positive wall/CPU interquartile ranges; the other ranges cross zero.
+Small 8,192-triangle caller instructions fall 0.38-0.43%, but wall/CPU ranges
+cross zero, so a small-scene timing benefit is not established. The unchanged
+classic control has essentially identical instructions and a 0.20% timing
+median. These results support less capture work and a modest dense gain,
+with uncertainty in its magnitude. Geometry copying and serial vertex work
+remain larger architectural opportunities.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

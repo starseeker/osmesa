@@ -19,6 +19,10 @@
 #include <xmmintrin.h>
 #define RASTER_SSE_ENVIRONMENT 1
 #endif
+#if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
+#include <emmintrin.h>
+#define RASTER_BOUNDS_PACKETS 1
+#endif
 
 struct sw_raster_batch {
     struct sw_raster_batch *next;
@@ -58,6 +62,54 @@ struct sw_raster_worker {
     struct gl_query_object query;
 };
 
+#ifdef RASTER_BOUNDS_PACKETS
+/* Reduce referenced index/Y bounds together. Compact emitter indices fit
+ * exactly in binary32; reject a larger direct caller's chunk before any
+ * conversion, then use the scalar reduction below without changing the
+ * caller's FP exception state. The comparison never affects raster math. */
+static GLboolean
+capture_index_bounds(const GLfloat *vertices, size_t stride,
+    const GLuint *elements, GLuint count, GLuint *first, GLuint *last,
+    GLfloat *low, GLfloat *high)
+{
+    const __m128i zero = _mm_setzero_si128();
+    __m128 indexLow, indexHigh, bottom, top;
+    GLuint i;
+    if (elements[0] > 0xffffffu) return GL_FALSE;
+    indexLow = indexHigh = _mm_set1_ps((GLfloat) elements[0]);
+    bottom = top = _mm_set1_ps(vertices[(size_t) elements[0] * stride + 1]);
+    for (i = 0; count - i >= 4; i += 4) {
+        const __m128i indices = _mm_loadu_si128((const __m128i *) (elements + i));
+        __m128 packed, y;
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(_mm_srli_epi32(indices, 24), zero)) != 0xffff)
+            return GL_FALSE;
+        packed = _mm_cvtepi32_ps(indices);
+        y = _mm_set_ps(vertices[(size_t) elements[i+3] * stride + 1],
+                       vertices[(size_t) elements[i+2] * stride + 1],
+                       vertices[(size_t) elements[i+1] * stride + 1],
+                       vertices[(size_t) elements[i] * stride + 1]);
+        indexLow = _mm_min_ps(indexLow, packed); indexHigh = _mm_max_ps(indexHigh, packed);
+        bottom = _mm_min_ps(bottom, y); top = _mm_max_ps(top, y);
+    }
+#define REDUCE_BOUNDS(value, op) do { \
+    (value) = op((value), _mm_movehl_ps((value), (value))); \
+    (value) = op((value), _mm_shuffle_ps((value), (value), _MM_SHUFFLE(1,1,1,1))); \
+} while (0)
+    REDUCE_BOUNDS(indexLow, _mm_min_ps); REDUCE_BOUNDS(indexHigh, _mm_max_ps);
+    REDUCE_BOUNDS(bottom, _mm_min_ps); REDUCE_BOUNDS(top, _mm_max_ps);
+#undef REDUCE_BOUNDS
+    *first = (GLuint) _mm_cvtss_f32(indexLow); *last = (GLuint) _mm_cvtss_f32(indexHigh);
+    *low = _mm_cvtss_f32(bottom); *high = _mm_cvtss_f32(top);
+    for (; i < count; ++i) {
+        const GLuint index = elements[i];
+        const GLfloat y = vertices[(size_t) index * stride + 1];
+        *first = MIN2(*first, index); *last = MAX2(*last, index);
+        *low = MIN2(*low, y); *high = MAX2(*high, y);
+    }
+    return GL_TRUE;
+}
+#endif
+
 void
 _swrast_destroy_raster_batch(struct sw_raster_batch *batch)
 {
@@ -82,6 +134,7 @@ _swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
     struct sw_raster_batch *batch;
     GLuint i, first = 0, last;
     size_t records, stride;
+    GLfloat low = 0, high = 0;
     count -= count % 3;
     if (!count || !_swrast_CanPrepareCompactCoordinates() ||
         !swrast->Driver.IndependentSpanCallbacks ||
@@ -98,21 +151,50 @@ _swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
 #endif
     batch->shader = _mesa_capture_fragment_snapshot(packet.program, swrast->_FragmentInputsRead);
     if (!batch->shader) goto fail;
+    stride = 4 * (swrast->_NumActiveAttribs + 1) + (ctx->Polygon.OffsetFill ? 2 : 0);
+    batch->parallelRows = swrast->RasterWorkers > 1 && swrast->Driver.ParallelRows &&
+        swrast->Driver.ParallelRows(ctx);
     last = count - 1;
     if (elements) {
         first = last = elements[0];
-        for (i = 1; i < count; ++i) {
-            first = MIN2(first, elements[i]);
-            last = MAX2(last, elements[i]);
+        if (batch->parallelRows) {
+#ifdef RASTER_BOUNDS_PACKETS
+            if (!swrast->CaptureBoundsPacketsDisabled &&
+                capture_index_bounds(vertices, stride, elements, count,
+                                      &first, &last, &low, &high)) goto bounds_done;
+#endif
+            /* Only referenced vertices contribute to bounds. Fold this
+             * gather into the index-range pass instead of walking again. */
+            first = last = elements[0];
+            low = high = vertices[(size_t) first * stride + 1];
+            for (i = 1; i < count; ++i) {
+                const GLuint index = elements[i];
+                const GLfloat y = vertices[(size_t) index * stride + 1];
+                first = MIN2(first, index); last = MAX2(last, index);
+                low = MIN2(low, y); high = MAX2(high, y);
+            }
+        } else {
+            for (i = 1; i < count; ++i) {
+                first = MIN2(first, elements[i]);
+                last = MAX2(last, elements[i]);
+            }
         }
+#ifdef RASTER_BOUNDS_PACKETS
+bounds_done:
+#endif
         if ((size_t) count > (size_t) -1 / sizeof(*elements)) goto fail;
         batch->elements = (GLuint *) malloc(count * sizeof(*elements));
         if (!batch->elements) goto fail;
         for (i = 0; i < count; ++i) batch->elements[i] = elements[i] - first;
+    } else if (batch->parallelRows) {
+        low = high = vertices[1];
+        for (i = 1; i < count; ++i) {
+            const GLfloat y = vertices[(size_t) i * stride + 1];
+            low = MIN2(low, y); high = MAX2(high, y);
+        }
     }
     if (last - first == UINT_MAX) goto fail;
     records = (size_t) (last - first) + 1;
-    stride = 4 * (swrast->_NumActiveAttribs + 1) + (ctx->Polygon.OffsetFill ? 2 : 0);
     if (records > (size_t) -1 / (stride * sizeof(*vertices))) goto fail;
     batch->vertices = (GLfloat *) malloc(records * stride * sizeof(*vertices));
     if (!batch->vertices) goto fail;
@@ -151,14 +233,7 @@ _swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
     _mesa_reference_renderbuffer(&batch->colorBuffer, fb->_ColorDrawBuffers[0][0]);
     _mesa_reference_renderbuffer(&batch->depthBuffer, fb->_DepthBuffer);
     _mesa_reference_renderbuffer(&batch->stencilBuffer, fb->_StencilBuffer);
-    if (swrast->RasterWorkers > 1 && swrast->Driver.ParallelRows &&
-        swrast->Driver.ParallelRows(ctx)) {
-        GLfloat low = vertices[(size_t) (elements ? elements[0] : 0) * stride + 1];
-        GLfloat high = low;
-        for (i = 1; i < count; ++i) {
-            const GLfloat y = vertices[(size_t) (elements ? elements[i] : i) * stride + 1];
-            low = MIN2(low, y); high = MAX2(high, y);
-        }
+    if (batch->parallelRows) {
         /* Prepared coordinates are exact signed fixed-point values. Integer
          * division computes ceil without overflowing at either endpoint. */
         {
@@ -166,7 +241,6 @@ _swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
             batch->firstRow = MAX2(batch->ymin, a / FIXED_ONE + (a % FIXED_ONE > 0));
             batch->lastRow = MIN2(batch->ymax, b / FIXED_ONE + (b % FIXED_ONE > 0));
         }
-        batch->parallelRows = GL_TRUE;
     }
     return batch;
 fail:

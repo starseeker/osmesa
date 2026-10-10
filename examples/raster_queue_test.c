@@ -69,7 +69,7 @@ static void queue_triangle(GLuint p, unsigned draw)
 {
     GLfloat xy[3][4] = {{-.9f, -.8f, 0, 1}, {.85f, -.7f, 0, 1}, {-.6f, .9f, 0, 1}};
     GLfloat input[3][4] = {{.2f,.4f,.6f,.3f}, {.8f,.3f,.5f,.5f}, {.7f,.9f,.1f,.7f}};
-    const GLuint elements[] = {0,1,2,0,1,2,0,1,2};
+    const GLuint elements[] = {0,1,2,0,1,2,0,1,2,0,1,2,0,1,2,0,1,2};
     unsigned i;
     glUseProgram(p);
     glUniform1f(glGetUniformLocation(p, "gain"), .5f + .03f * (draw % 9));
@@ -81,7 +81,8 @@ static void queue_triangle(GLuint p, unsigned draw)
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_TEXTURE_COORD_ARRAY);
     /* Reuse is required by coordinate preparation's cost proof. */
-    glDrawElements(GL_TRIANGLES, 9, GL_UNSIGNED_INT, elements);
+    /* Keep vertex reuse while exercising every remainder of four indices. */
+    glDrawElements(GL_TRIANGLES, 6 + 3 * (draw % 5), GL_UNSIGNED_INT, elements);
     glDisableClientState(GL_VERTEX_ARRAY);
     glDisableClientState(GL_TEXTURE_COORD_ARRAY);
     /* A queued draw must own both arrays before this stack frame disappears. */

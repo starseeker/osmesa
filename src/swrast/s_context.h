@@ -299,6 +299,7 @@ typedef struct {
     GLuint RasterWorkers;
     struct sw_raster_pool *RasterPool;
     unsigned long long RasterParallelDrains, RasterParallelJobs;
+    GLboolean CaptureBoundsPacketsDisabled;
 
 } SWcontext;
 
