@@ -43,6 +43,26 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
+add_executable(shader_float_blend_test shader_float_blend_test.c)
+target_link_libraries(shader_float_blend_test osmesa ${M_LIBRARY})
+target_compile_definitions(shader_float_blend_test PRIVATE GL_DLL_IMPORTS)
+foreach (variant reference portable sse2 native)
+  if (variant STREQUAL "native" AND NOT OSMESA_ENABLE_SHADER_JIT)
+    continue ()
+  endif ()
+  add_test(NAME osmesa_shader_float_blend_${variant} COMMAND shader_float_blend_test)
+endforeach ()
+set_tests_properties(osmesa_shader_float_blend_reference PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1;OSMESA_SHADER_KERNEL=0")
+set_tests_properties(osmesa_shader_float_blend_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+set_tests_properties(osmesa_shader_float_blend_sse2 PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+if (OSMESA_ENABLE_SHADER_JIT)
+  set_tests_properties(osmesa_shader_float_blend_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 add_executable(shader_matrix_test shader_matrix_test.c)
 target_link_libraries(shader_matrix_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_matrix_test PRIVATE GL_DLL_IMPORTS)

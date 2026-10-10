@@ -456,7 +456,7 @@ blend_modulate(GLcontext *ctx, GLuint n, const GLubyte mask[],
  */
 static void
 blend_general_float(GLcontext *ctx, GLuint n, const GLubyte mask[],
-		    GLfloat rgba[][4], GLfloat dest[][4],
+		    GLfloat rgba[][4], const GLfloat dest[][4],
 		    GLenum chanType)
 {
     GLuint i;
@@ -853,7 +853,11 @@ blend_general(GLcontext *ctx, GLuint n, const GLubyte mask[],
 	    }
 	}
     } else {
-	blend_general_float(ctx, n, mask, rgbaF, destF, chanType);
+	/* Float inputs already have the required format; blend in place rather
+	 * than using the integer conversion scratch arrays. */
+	ASSERT(chanType == GL_FLOAT);
+	blend_general_float(ctx, n, mask, (GLfloat (*)[4]) src,
+			    (const GLfloat (*)[4]) dst, chanType);
     }
 }
 
@@ -947,6 +951,7 @@ _swrast_blend_span(GLcontext *ctx, struct gl_renderbuffer *rb, SWspan *span)
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     void *rbPixels;
+    void *rgba;
 
     ASSERT(span->end <= MAX_WIDTH);
     ASSERT(span->arrayMask & SPAN_RGBA);
@@ -955,8 +960,14 @@ _swrast_blend_span(GLcontext *ctx, struct gl_renderbuffer *rb, SWspan *span)
 
     rbPixels = _swrast_get_dest_rgba(ctx, rb, span);
 
+    /* Float colors live in the fragment attribute array. The rgba pointer
+     * may still alias the packed channel array, including after conversion
+     * from integer colors to a float renderbuffer. */
+    rgba = span->array->ChanType == GL_FLOAT
+	 ? (void *) span->array->attribs[FRAG_ATTRIB_COL0]
+	 : span->array->rgba;
     swrast->BlendFunc(ctx, span->end, span->array->mask,
-		      span->array->rgba, rbPixels, span->array->ChanType);
+		      rgba, rbPixels, span->array->ChanType);
 }
 
 /*
