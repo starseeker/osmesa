@@ -172,7 +172,8 @@ _swrast_TriangleBatch(GLcontext *ctx, const SWvertex *vertices,
 /* Internal packed batch contract: window XYZW followed by the active
  * generic/texture attributes, each four floats, in swrast list order.
  * Prepare after render_start and before vertex emission; a false result
- * requires ordinary SWvertices and submission. */
+ * requires ordinary SWvertices and submission. Filled polygon offset is
+ * applied by the compact consumer; records retain original window X/Y/Z. */
 extern GLboolean
 _swrast_PrepareCompactTriangles(GLcontext *ctx);
 
@@ -182,7 +183,9 @@ _swrast_CompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
 
 /* Replace compact X/Y with exactly representable snapped fixed coordinates
  * stored as floats. Only the prepared entry may consume a successful result.
- * Unsupported coordinate/evaluation formats return false without mutation. */
+ * Do not prepare coordinates while filled polygon offset is enabled: its
+ * slope calculation needs original X/Y. Unsupported coordinate/evaluation
+ * formats return false without mutation. */
 extern GLboolean
 _swrast_PrepareCompactCoordinates(GLcontext *ctx, GLfloat *vertices, GLuint count);
 

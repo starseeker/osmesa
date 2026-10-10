@@ -303,7 +303,8 @@ _swsetup_RenderStart(GLcontext *ctx)
     setup_vertex_format(ctx);
     swsetup->PreparedVertices = GL_FALSE;
     tnl->Driver.Render.BuildVertices = _tnl_build_vertices;
-    if (swsetup->CompactVertices && !swsetup->PreparedVerticesDisabled &&
+    if (swsetup->CompactVertices && !ctx->Polygon.OffsetFill &&
+        !swsetup->PreparedVerticesDisabled &&
         prepare_reused_vertices(VB))
         tnl->Driver.Render.BuildVertices = build_prepared_vertices;
 }

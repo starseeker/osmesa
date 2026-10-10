@@ -5445,7 +5445,7 @@ shader correctly fails the source audit.
 
 A debugger confirms native fragment execution and ordinary offset setup,
 with compact/prepared vertices both disabled. All audited CAD draws use
-polygon offset, a state excluded from the current batch/compact contract.
+polygon offset, a state excluded from that baseline's batch/compact contract.
 Separate dense-scene counters record 555,678 gathered spans for 575,235
 fragments, about 1.04 fragments per span, including the audit and warmup
 frames. Short-span packet utilization remains another opportunity.
@@ -5487,6 +5487,88 @@ that coverage/facing tests reject. This needs exact depth/stencil and
 image comparisons; simply disabling polygon offset would change the
 consumer's rendering contract. Imported models, moving views and other
 CAD tiers remain additional consumer coverage to add.
+
+
+Batched compact filled polygon offset
+
+Eligible filled GLSL triangle lists now use compact batches with polygon
+offset enabled. The batch computes the original unsnapped-XY slope, offset
+units and ordered negative-depth clamps after coverage/facing rejection.
+It adds the offset to each vertex depth before forming depth differences,
+preserving the rounding of the old temporary vertex writes. Compact records
+remain read-only; offset draws do not use prepared, snapped coordinates.
+Rejected triangles avoid offset arithmetic, and batch invariants and vertex
+packing now apply to the retained Obol CAD path.
+
+The existing clipping, attribute and rasterizer restrictions still apply.
+When a selected offset batch cannot use compact vertices, it submits through
+the original primitive table, including offset setup and vertex restoration.
+Other primitive modes, two-sided replacement and unfilled draws keep their
+existing paths. The batch retains the FLT_EVAL_METHOD == 0 guard; extended
+evaluation builds use ordinary setup. OSMESA_DISABLE_OFFSET_TRIANGLES=1
+selects the old offset path for comparisons. No JIT extension, allocation,
+external dependency or public entry point is added.
+
+The direct raster fixture instantiates the actual legacy offset template as
+its reference. An additional 631,776 geometry cases compare exact depth and
+attribute spans across fixed/double walkers and 8/16/32-bit color channels,
+including signed offsets, depth clamps, degenerates, winding permutations,
+indexed/consecutive batches, untouched vertex records and poisoned tails.
+The public --offset-triangles mode checks state transitions, front/back
+culling, reused indices, color/depth/stencil, sample counts and fallbacks.
+All 203 JIT and 152 non-JIT tests pass, as do 30 focused ASan/UBSan tests and
+all eight sanitized CAD consumer tests. The 168 CAD images from 84 runs
+match the saved parent across both material states and six GLSL executors.
+Valgrind reports no errors or lost allocations for a CAD material edit.
+
+Clang compiles the changed translation units and passes the direct fixture.
+Production x87 builds omit the offset batch, and all three color-width
+fixtures pass with extended evaluation. Another 200,000 span comparisons
+match under all four rounding modes. All 1,007 exported symbols are retained.
+A debugger confirms native CAD fragment execution, compact offset batches
+with prepared coordinates disabled, and original setup when the diagnostic
+is enabled.
+
+Eight saved-parent/current trace pairs preserve all 299,520 per-draw hashes
+and 1,248 sample counts, including the six offset executor configurations
+and ordinary/prepared controls. All 96 scene-graph consumer images remain
+unchanged. Obol passes 474 tests with six existing skips both automatically
+and with native fragment fusion disabled.
+
+An in-process comparison toggles the diagnostic's context flag before each
+CAD traversal and reselects the primitive tables. Each half of a pair warms
+the selected layout before timing. Material runs first restore the opposite
+palette, so both halves include the same real material update. CPU time
+uses CLOCK_THREAD_CPUTIME_ID; image comparisons and audits are outside the
+timer. The same binary, CPU 5 of the i7-8700K, 512x512, native kernels and
+64 alternating-order pairs are used for each configuration. All builds,
+tests and debuggers finish before timing; profiling runs separately.
+
+Dense 524,288-triangle GLSL results, in milliseconds (each time column is a
+median; the reduction is the median of the individual pair reductions):
+
+Normals / updates                Disabled     Enabled   Paired reduction
+------------------------------ ----------- ----------- -----------------
+Authored / static                    44.82       36.71             18.33%
+Authored / material                  44.42       36.46             18.04%
+Derivative / static                  48.00       40.87             14.87%
+Derivative / material                48.28       41.24             14.32%
+
+Both pair orders agree on the dense gains. Dense classic controls, where
+the diagnostic is ineligible, range from -0.78% to +0.33%. Smaller
+8,192-triangle GLSL cases have paired medians of 1.97-4.04%, but their
+interquartile ranges all cross zero and small classic controls range from
+-1.89% to +1.60%; those small effects remain less certain. All 1,024 pairs
+and 2,048 timed image comparisons pass. These CPU-time measurements are
+specific to this procedural CAD workload, not universal GLSL/classic
+speed ratios. Classic still performs different lighting work.
+
+Separate 120-frame cycle profiles attribute 49.72% of authored-static,
+47.89% of derivative-static and 50.47% of authored-material samples to the
+new compact offset rasterizer. The separate legacy offset setup disappears
+from the leading costs, but triangle edge walking and interpolation remain
+the main optimization target. These profiles include initialization,
+source audits and warmups, as in the saved baseline.
 
 The next stages should address the costs the measurements leave exposed:
 

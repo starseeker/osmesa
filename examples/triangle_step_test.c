@@ -15,10 +15,12 @@
 #include "main/macros.h"
 #include "swrast/s_context.h"
 #include "swrast/s_compact.h"
+#include "swrast_setup/ss_context.h"
+#include "main/colormac.h"
 
 static GLuint reference[64][80];
 static GLuint rows, referenceRows, setups, cleanups;
-static GLboolean checking, failed, shaderOnly;
+static GLboolean checking, failed, shaderOnly, offsetMode;
 
 static void
 record_span(GLcontext *ctx, const SWspan *span)
@@ -157,6 +159,20 @@ record_span(GLcontext *ctx, const SWspan *span)
 #include "swrast/s_tritemp.h"
 #endif
 
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME fixed_offset_compact_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_OFFSET 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+#endif
+
 #if SWRAST_PREPARED_COMPACT_COORDS
 #define NAME fixed_prepared_batch
 #define TRIANGLE_BATCH 1
@@ -195,6 +211,73 @@ record_span(GLcontext *ctx, const SWspan *span)
 #include "swrast/s_tritemp.h"
 #endif
 
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME double_offset_compact_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_OFFSET 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+#endif
+
+/* Instantiate the real legacy setup template as the offset reference.
+ * Its temporary vertex mutation/restoration precedes the ordinary walker.
+ * Unexpected non-filled dispatch is an error in this focused fixture. */
+static tnl_triangle_func tri_tab[16];
+static tnl_quad_func quad_tab[16];
+static swrast_tri_func offsetReferenceDraw;
+#define SS_RGBA_BIT 1
+#define SS_OFFSET_BIT 2
+#define SS_TWOSIDE_BIT 4
+#define SS_UNFILLED_BIT 8
+#define SS_COLOR(a,b) UNCLAMPED_FLOAT_TO_RGBA_CHAN(a,b)
+#define SS_SPEC(a,b) UNCLAMPED_FLOAT_TO_RGB_CHAN(a,b)
+#define SS_IND(a,b) (a = b)
+#define _swrast_Triangle offsetReferenceDraw
+#define _swsetup_render_point_tri(...) abort()
+#define _swsetup_render_line_tri(...) abort()
+#define IND (SS_RGBA_BIT | SS_OFFSET_BIT)
+#define TAG(x) offset_reference_##x
+#include "swrast_setup/ss_tritmp.h"
+#undef _swrast_Triangle
+#undef _swsetup_render_point_tri
+#undef _swsetup_render_line_tri
+
+static void
+legacy_offset(GLcontext *ctx, const SWvertex *a, const SWvertex *b,
+              const SWvertex *c, swrast_tri_func triangle)
+{
+    SWvertex vertices[3], saved[3];
+    vertices[0] = *a; vertices[1] = *b; vertices[2] = *c;
+    memcpy(saved, vertices, sizeof(saved));
+    SWSETUP_CONTEXT(ctx)->verts = vertices;
+    offsetReferenceDraw = triangle;
+    offset_reference_triangle(ctx, 0, 1, 2);
+    if (memcmp(saved, vertices, sizeof(saved))) {
+        fprintf(stderr, "legacy polygon offset did not restore its vertices\n");
+        exit(1);
+    }
+}
+
+static void
+fixed_offset_triangle(GLcontext *ctx, const SWvertex *a,
+                      const SWvertex *b, const SWvertex *c)
+{
+    legacy_offset(ctx, a, b, c, fixed_shader_triangle);
+}
+
+static void
+double_offset_triangle(GLcontext *ctx, const SWvertex *a,
+                       const SWvertex *b, const SWvertex *c)
+{
+    legacy_offset(ctx, a, b, c, double_shader_triangle);
+}
+
 typedef void (*compact_func)(GLcontext *, const GLfloat *, const GLuint *, GLuint);
 typedef void (*batch_func)(GLcontext *, const SWvertex *, const GLuint *, GLuint);
 
@@ -211,6 +294,7 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
     static const GLuint elements[14] = {0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 99, 99};
     SWvertex vertices[3], consecutive[14];
     GLfloat packed[3 * 16], consecutivePacked[14 * 16];
+    GLfloat savedPacked[3 * 16], savedConsecutivePacked[14 * 16];
     GLfloat preparedPacked[3 * 16], preparedConsecutive[14 * 16];
     GLuint stride;
     GLuint i, a, c, side, referenceSetups = 0;
@@ -219,6 +303,13 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
     ctx->DrawBuffer->Visual.depthBits = variant & 2 ? 16 : 24;
     ctx->DrawBuffer->_DepthMaxF = variant & 2 ? 65535.0f : 16777215.0f;
     swrast->_NumActiveAttribs = (variant >> 3) & 3;
+    if (offsetMode) {
+        static const GLfloat factors[] = {0, 1, -1, .3f, -.75f, 16, -1024, .00001f};
+        static const GLfloat units[] = {0, 1, -1, .7f, -.7f, 32, -32, .125f};
+        ctx->Polygon.OffsetFactor = factors[variant % 8];
+        ctx->Polygon.OffsetUnits = units[(variant / 4) % 8];
+        ctx->DrawBuffer->_MRD = variant & 4 ? .5f : 1.0f;
+    }
     stride = 4 * (1 + swrast->_NumActiveAttribs);
     for (i = 0; i < 3; ++i) {
         const GLuint v = order[permutation][i];
@@ -258,6 +349,8 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
             memcpy(consecutivePacked + i * stride, packed + elements[i] * stride,
                    stride * sizeof(GLfloat));
         memset(consecutivePacked + 12 * stride, 0xff, 2 * stride * sizeof(GLfloat));
+        memcpy(savedPacked, packed, 3 * stride * sizeof(GLfloat));
+        memcpy(savedConsecutivePacked, consecutivePacked, 14 * stride * sizeof(GLfloat));
     }
     if (prepared) {
         memcpy(preparedPacked, packed, 3 * stride * sizeof(GLfloat));
@@ -291,6 +384,10 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
             batch(ctx, consecutive, NULL, 12 + variant % 3);
         }
         if (setups != cleanups) failed = GL_TRUE;
+        if (compact &&
+            (memcmp(savedPacked, packed, 3 * stride * sizeof(GLfloat)) ||
+             memcmp(savedConsecutivePacked, consecutivePacked, 14 * stride * sizeof(GLfloat))))
+            failed = GL_TRUE;
         if (!side) {
             referenceRows = rows;
             referenceSetups = setups;
@@ -327,6 +424,7 @@ int main(void)
 {
     static GLcontext ctx;
     static SWcontext swrast;
+    static SScontext swsetup;
     static struct gl_framebuffer fb;
     static const GLfloat shapes[][6] = {
         {.9f, .3f, 1.2f, .3f, .9f, .8f},
@@ -340,31 +438,37 @@ int main(void)
         {0, 0, 1, 1, 2, 2}
     };
     static const swrast_tri_func triangles[] = {fixed_triangle, double_triangle,
-                                               fixed_shader_triangle, double_shader_triangle};
+                                               fixed_shader_triangle, double_shader_triangle,
+                                               fixed_offset_triangle, double_offset_triangle};
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
-    static const batch_func batches[] = {fixed_triangle_batch, double_triangle_batch, NULL, NULL};
-    static const compact_func compacts[] = {NULL, NULL, fixed_compact_batch, double_compact_batch};
+    static const batch_func batches[] = {fixed_triangle_batch, double_triangle_batch, NULL, NULL, NULL, NULL};
+    static const compact_func compacts[] = {NULL, NULL, fixed_compact_batch, double_compact_batch,
+                                             fixed_offset_compact_batch, double_offset_compact_batch};
 #else
-    static const batch_func batches[] = {NULL, NULL, NULL, NULL};
-    static const compact_func compacts[] = {NULL, NULL, NULL, NULL};
+    static const batch_func batches[] = {NULL, NULL, NULL, NULL, NULL, NULL};
+    static const compact_func compacts[] = {NULL, NULL, NULL, NULL, NULL, NULL};
 #endif
 #if SWRAST_PREPARED_COMPACT_COORDS
-    static const compact_func prepared[] = {NULL, NULL, fixed_prepared_batch, NULL};
+    static const compact_func prepared[] = {NULL, NULL, fixed_prepared_batch, NULL, NULL, NULL};
 #else
-    static const compact_func prepared[] = {NULL, NULL, NULL, NULL};
+    static const compact_func prepared[] = {NULL, NULL, NULL, NULL, NULL, NULL};
 #endif
     uint32_t state = UINT32_C(0x14ac9563);
     GLuint mode, shape, x, y, permutation, i;
     if (check_prepared_coordinate_range()) return 1;
     ctx.swrast_context = &swrast;
+    ctx.swsetup_context = &swsetup;
+    offset_reference_init();
     ctx.DrawBuffer = &fb;
     swrast._BackfaceSign = 1.0f;
     swrast._ActiveAttribs[0] = FRAG_ATTRIB_TEX0;
     swrast._ActiveAttribs[1] = FRAG_ATTRIB_VAR0;
     swrast._ActiveAttribs[2] = FRAG_ATTRIB_VAR0 + 3;
-    for (mode = 0; mode < 4; ++mode) {
+    for (mode = 0; mode < 6; ++mode) {
         GLuint cases = 0;
         shaderOnly = mode >= 2;
+        offsetMode = mode >= 4;
+        ctx.Polygon.OffsetFill = offsetMode;
         for (i = 0; i < 3; ++i) {
             rows = setups = cleanups = 0;
             if (batches[mode]) batches[mode](&ctx, NULL, NULL, i);
@@ -398,8 +502,8 @@ int main(void)
             ++cases;
         }
         swrast._BackfaceCullSign = 0.0f;
-        printf("%s%s: %u exact interpolated span streams matched\n",
-               shaderOnly ? "shader " : "", mode & 1 ? "double" : "fixed", cases);
+        printf("%s%s%s: %u exact interpolated span streams matched\n",
+               offsetMode ? "offset " : "", shaderOnly ? "shader " : "", mode & 1 ? "double" : "fixed", cases);
     }
     return 0;
 }

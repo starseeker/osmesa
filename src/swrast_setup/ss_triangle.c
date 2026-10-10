@@ -30,6 +30,7 @@
 #include "colormac.h"
 #include "macros.h"
 #include "mtypes.h"
+#include <float.h>
 
 #include "tnl/t_context.h"
 #include "tnl/t_pipeline.h"
@@ -243,7 +244,15 @@ render_triangle_batch(GLcontext *ctx, GLuint start, GLuint end, GLuint flags)
     const SScontext *swsetup = SWSETUP_CONTEXT(ctx);
     const GLuint *elements = tnl->vb.Elts;
     const SWvertex *vertices = swsetup->verts;
-    (void) flags;
+    /* Clipping, legacy attributes or a different rasterizer can prevent
+     * compaction after the primitive table was selected. Offset still
+     * belongs to ordinary setup in that case, including vertex restoration. */
+    if (ctx->Polygon.OffsetFill && !swsetup->CompactVertices) {
+        const tnl_render_func fallback = elements ?
+            _tnl_render_tab_elts[GL_TRIANGLES] : _tnl_render_tab_verts[GL_TRIANGLES];
+        fallback(ctx, start, end, flags);
+        return;
+    }
     tnl->Driver.Render.PrimitiveNotify(ctx, GL_TRIANGLES);
     if (elements)
         elements += start;
@@ -273,6 +282,8 @@ void _swsetup_trifuncs_init(GLcontext *ctx)
     swsetup->CompactVerticesDisabled = disabled && disabled[0] && disabled[0] != '0';
     disabled = getenv("OSMESA_DISABLE_PREPARED_VERTICES");
     swsetup->PreparedVerticesDisabled = disabled && disabled[0] && disabled[0] != '0';
+    disabled = getenv("OSMESA_DISABLE_OFFSET_TRIANGLES");
+    swsetup->OffsetTrianglesDisabled = disabled && disabled[0] && disabled[0] != '0';
     /* Context-local tables leave all other primitive assembly unchanged.
      * The TNL clipper also submits ordered runs of unclipped triangles. */
     for (i = 0; i <= GL_POLYGON; ++i) {
@@ -330,7 +341,9 @@ static void swsetup_line(GLcontext *ctx, GLuint v0, GLuint v1)
 void _swsetup_choose_trifuncs(GLcontext *ctx)
 {
     TNLcontext *tnl = TNL_CONTEXT(ctx);
+    const SScontext *swsetup = SWSETUP_CONTEXT(ctx);
     GLuint ind = 0;
+    GLboolean offsetBatch = GL_FALSE;
 
     if (ctx->Polygon.OffsetPoint ||
 	ctx->Polygon.OffsetLine ||
@@ -357,10 +370,15 @@ void _swsetup_choose_trifuncs(GLcontext *ctx)
     tnl->Driver.Render.Line = swsetup_line;
     tnl->Driver.Render.Points = swsetup_points;
 
-    /* Offset, two-sided color replacement and unfilled primitives modify
-     * vertices or edge flags in the ordinary setup callbacks. Batch only
-     * the case where those callbacks simply forward the three vertices. */
-    if (ind == SS_RGBA_BIT && !SWSETUP_CONTEXT(ctx)->TriangleBatchDisabled) {
+    /* The compact shader consumer performs filled offset itself. Other
+     * offset consumers, two-sided colors and unfilled primitives still
+     * require the ordinary callbacks' vertex/edge-flag changes. */
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    offsetBatch = ind == (SS_RGBA_BIT | SS_OFFSET_BIT) &&
+        ctx->Polygon.OffsetFill && ctx->Shader.CurrentProgram &&
+        !swsetup->CompactVerticesDisabled && !swsetup->OffsetTrianglesDisabled;
+#endif
+    if ((ind == SS_RGBA_BIT || offsetBatch) && !swsetup->TriangleBatchDisabled) {
         tnl->Driver.Render.PrimTabVerts = SWSETUP_CONTEXT(ctx)->prim_tab_verts;
         tnl->Driver.Render.PrimTabElts = SWSETUP_CONTEXT(ctx)->prim_tab_elts;
     } else {

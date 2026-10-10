@@ -46,6 +46,7 @@ typedef struct {
     GLboolean CompactVertices;
     GLboolean PreparedVerticesDisabled;
     GLboolean PreparedVertices;
+    GLboolean OffsetTrianglesDisabled;
 } SScontext;
 
 #define SWSETUP_CONTEXT(ctx) ((SScontext *)ctx->swsetup_context)

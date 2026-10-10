@@ -7,6 +7,7 @@
  * --triangle-batch compares ordered batches with individual raster calls.
  * --compact-vertices compares packed and ordinary vertex records.
  * --prepared-vertices compares reused vertices with/without prepared X/Y.
+ * --offset-triangles compares deferred compact offset with ordinary setup.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -322,7 +323,8 @@ record_draw(FILE *trace, struct snapshot *result)
 
 static int
 render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
-       FILE *trace, int triangle_batch, int compact_vertices, int prepared_vertices)
+       FILE *trace, int triangle_batch, int compact_vertices, int prepared_vertices,
+       int offset_triangles)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
@@ -361,6 +363,10 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_POLYGON_STIPPLE);
     if (compact_vertices) glDisable(GL_POLYGON_OFFSET_FILL);
+    if (offset_triangles) {
+        glDisable(GL_CULL_FACE);
+        glFrontFace(GL_CCW);
+    }
     glDisable(GL_DEPTH_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
@@ -409,9 +415,23 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
             if (shape % 8 == 1) mode = GL_TRIANGLE_STRIP;
             if (shape % 8 == 2) mode = GL_TRIANGLE_FAN;
             if (shape % 8 == 3) mode = GL_QUADS;
-            glPolygonOffset(.3f, .7f);
-            if (shape % 7 == 2) glEnable(GL_POLYGON_OFFSET_FILL);
-            else glDisable(GL_POLYGON_OFFSET_FILL);
+            if (offset_triangles) {
+                static const GLfloat factors[] = {0, 1, -1, .3f, -16, 4, 0, .00001f};
+                static const GLfloat units[] = {0, 1, -1, .7f, 0, 32, -.75f, 1};
+                const unsigned bias = (shape / 3) % 8;
+                glPolygonOffset(factors[bias], units[bias]);
+                if (shape % 5) glEnable(GL_POLYGON_OFFSET_FILL);
+                else glDisable(GL_POLYGON_OFFSET_FILL);
+                if (shape % 4 == 1 || shape % 4 == 2) {
+                    glEnable(GL_CULL_FACE);
+                    glCullFace(shape % 4 == 1 ? GL_BACK : GL_FRONT);
+                } else glDisable(GL_CULL_FACE);
+                glFrontFace(shape & 4 ? GL_CW : GL_CCW);
+            } else {
+                glPolygonOffset(.3f, .7f);
+                if (shape % 7 == 2) glEnable(GL_POLYGON_OFFSET_FILL);
+                else glDisable(GL_POLYGON_OFFSET_FILL);
+            }
         }
         if (arrays) memset(data, 0xff, sizeof(data));
         if (shape < shape_count)
@@ -500,9 +520,10 @@ int main(int argc, char **argv)
     const int triangleBatch = nargs == 2 && !strcmp(argv[1], "--triangle-batch");
     const int compact = nargs == 2 && !strcmp(argv[1], "--compact-vertices");
     const int prepared = nargs == 2 && !strcmp(argv[1], "--prepared-vertices");
+    const int offset = nargs == 2 && !strcmp(argv[1], "--offset-triangles");
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices] [--snapshot FILE]\n", argv[0]);
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -515,6 +536,7 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
+            if (offset) _putenv_s("OSMESA_DISABLE_OFFSET_TRIANGLES", enabled ? "0" : "1");
             if (prepared) _putenv_s("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1");
             if (compact) _putenv_s("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1");
             if (triangleBatch) _putenv_s("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1");
@@ -526,7 +548,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) _putenv_s("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1");
             if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
@@ -534,6 +556,7 @@ int main(int argc, char **argv)
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
+            if (offset) setenv("OSMESA_DISABLE_OFFSET_TRIANGLES", enabled ? "0" : "1", 1);
             if (prepared) setenv("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1", 1);
             if (compact) setenv("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1", 1);
             if (triangleBatch) setenv("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1", 1);
@@ -545,7 +568,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) setenv("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1", 1);
             if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
@@ -567,7 +590,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared, trace, triangleBatch || compact || prepared, compact || prepared, prepared);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset, trace, triangleBatch || compact || prepared || offset, compact || prepared || offset, prepared || offset, offset);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -579,7 +602,7 @@ int main(int argc, char **argv)
                          * gather, emit, pruning, input plans, scalar decoding and native
                          * packet fusion keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch || compact || prepared ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch || compact || prepared || offset ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

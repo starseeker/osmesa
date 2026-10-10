@@ -906,6 +906,19 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #include "s_tritemp.h"
 #endif
 
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME offset_compact_shader_triangle_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_OFFSET 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE span.interpMask |= SPAN_RGBA;
+#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#include "s_tritemp.h"
+#endif
+
 #if SWRAST_PREPARED_COMPACT_COORDS
 #define NAME prepared_compact_shader_triangle_batch
 #define TRIANGLE_BATCH 1
@@ -923,6 +936,8 @@ GLboolean
 _swrast_PrepareCompactCoordinates(GLcontext *ctx, GLfloat *vertices, GLuint count)
 {
     const GLuint stride = 4 * (SWRAST_CONTEXT(ctx)->_NumActiveAttribs + 1);
+    if (ctx->Polygon.OffsetFill)
+        return GL_FALSE;
     return sw_prepare_compact_coordinates(vertices, stride, count);
 }
 
@@ -932,6 +947,7 @@ _swrast_PreparedCompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
 {
 #if SWRAST_PREPARED_COMPACT_COORDS
     ASSERT(SWRAST_CONTEXT(ctx)->Triangle == shader_triangle);
+    ASSERT(!ctx->Polygon.OffsetFill);
     prepared_compact_shader_triangle_batch(ctx, vertices, elements, count);
 #else
     (void) ctx;
@@ -969,7 +985,10 @@ _swrast_CompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
 {
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
     ASSERT(SWRAST_CONTEXT(ctx)->Triangle == shader_triangle);
-    compact_shader_triangle_batch(ctx, vertices, elements, count);
+    if (ctx->Polygon.OffsetFill)
+        offset_compact_shader_triangle_batch(ctx, vertices, elements, count);
+    else
+        compact_shader_triangle_batch(ctx, vertices, elements, count);
 #else
     (void) ctx;
     (void) vertices;

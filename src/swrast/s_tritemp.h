@@ -64,6 +64,8 @@
  *                       by four floats per active attribute in list order
  *    TRIANGLE_PREPARED - compact X/Y contain snapped fixed coordinates,
  *                        represented exactly as floats (fixed walker only)
+ *    TRIANGLE_OFFSET - apply filled polygon offset to depth, after coverage
+ *                      rejection; requires original, unsnapped window X/Y
  *
  * The following macro MUST be defined:
  *    RENDER_SPAN(span) - code to write a span of pixels.
@@ -167,6 +169,15 @@ do {								\
 #define TRI_STRIDE 1
 #endif
 
+#ifdef TRIANGLE_OFFSET
+#ifdef TRIANGLE_PREPARED
+#error Polygon offset requires unsnapped window coordinates
+#endif
+#define TRI_DEPTH(v) (TRI_WIN(v)[2] + depthOffset)
+#else
+#define TRI_DEPTH(v) TRI_WIN(v)[2]
+#endif
+
 #ifdef TRIANGLE_BATCH
 /* The caller supplies ordered, independently filled triangles.
  * Keep draw invariants and the rasterizer's stack frame outside the loop.
@@ -212,6 +223,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
     const GLfloat maxDepth = ctx->DrawBuffer->_DepthMaxF;
 #define FixedToDepth(F)  ((F) >> fixedToDepthShift)
 #endif
+#ifdef TRIANGLE_OFFSET
+    const GLfloat offsetUnits = ctx->Polygon.OffsetUnits * ctx->DrawBuffer->_MRD;
+    const GLfloat offsetFactor = ctx->Polygon.OffsetFactor;
+#endif
 #ifdef TRIANGLE_BATCH
     const GLfloat backfaceSign = swrast->_BackfaceSign;
     const GLuint vertexStride = TRI_STRIDE;
@@ -236,6 +251,9 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
     GLinterp vMin_fx = 0, vMin_fy = 0, vMid_fx = 0, vMid_fy = 0, vMax_fx = 0, vMax_fy = 0;
 
     SWspan span;
+#ifdef TRIANGLE_OFFSET
+    GLfloat depthOffset;
+#endif
 
     (void) swrast;
 
@@ -541,6 +559,34 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 	SETUP_CODE
 #endif
 
+#ifdef TRIANGLE_OFFSET
+        /* Match filled polygon setup in ss_tritmp.h, including its raw
+         * (not snapped) XY slope and ordered negative-depth clamps. The
+         * rasterizer's coverage/facing rejections do not depend on Z, so
+         * rejected triangles need none of this work. Add to each vertex Z
+         * before forming depth differences, just as the old temporary
+         * vertex mutation does; adding only to span.z is not equivalent. */
+        {
+            const GLfloat ex = TRI_WIN(v0)[0] - TRI_WIN(v2)[0];
+            const GLfloat ey = TRI_WIN(v0)[1] - TRI_WIN(v2)[1];
+            const GLfloat fx = TRI_WIN(v1)[0] - TRI_WIN(v2)[0];
+            const GLfloat fy = TRI_WIN(v1)[1] - TRI_WIN(v2)[1];
+            const GLfloat cc = ex * fy - ey * fx;
+            depthOffset = offsetUnits;
+            if (cc * cc > 1e-16) {
+                const GLfloat ez = TRI_WIN(v0)[2] - TRI_WIN(v2)[2];
+                const GLfloat fz = TRI_WIN(v1)[2] - TRI_WIN(v2)[2];
+                const GLfloat invArea = 1.0F / cc;
+                const GLfloat dzdx = FABSF((ey * fz - ez * fy) * invArea);
+                const GLfloat dzdy = FABSF((ez * fx - ex * fz) * invArea);
+                depthOffset += MAX2(dzdx, dzdy) * offsetFactor;
+                depthOffset = MAX2(depthOffset, -TRI_WIN(v0)[2]);
+                depthOffset = MAX2(depthOffset, -TRI_WIN(v1)[2]);
+                depthOffset = MAX2(depthOffset, -TRI_WIN(v2)[2]);
+            }
+        }
+#endif
+
 	scan_from_left_to_right = (oneOverArea < 0.0F);
 
 
@@ -548,8 +594,8 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #ifdef INTERP_Z
 	span.interpMask |= SPAN_Z;
 	{
-	    GLfloat eMaj_dz = TRI_WIN(vMax)[2] - TRI_WIN(vMin)[2];
-	    GLfloat eBot_dz = TRI_WIN(vMid)[2] - TRI_WIN(vMin)[2];
+	    GLfloat eMaj_dz = TRI_DEPTH(vMax) - TRI_DEPTH(vMin);
+	    GLfloat eBot_dz = TRI_DEPTH(vMid) - TRI_DEPTH(vMin);
 	    span.attrStepX[FRAG_ATTRIB_WPOS][2] = oneOverArea * (eMaj_dz * eBot.dy - eMaj.dy * eBot_dz);
 	    if (span.attrStepX[FRAG_ATTRIB_WPOS][2] > maxDepth || span.attrStepX[FRAG_ATTRIB_WPOS][2] < -maxDepth) {
 		/* probably a sliver triangle */
@@ -965,7 +1011,7 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 
 #ifdef INTERP_Z
 		    {
-			GLfloat z0 = TRI_WIN(vLower)[2];
+			GLfloat z0 = TRI_DEPTH(vLower);
 			if (depthBits <= 16) {
 			    /* interpolate fixed-pt values */
 			    GLfloat tmp = (z0 * FIXED_SCALE
@@ -1410,8 +1456,10 @@ next_triangle:
 #undef TRIANGLE_BATCH
 #undef TRIANGLE_COMPACT
 #undef TRIANGLE_PREPARED
+#undef TRIANGLE_OFFSET
 #undef TRI_VERTEX
 #undef TRI_WIN
+#undef TRI_DEPTH
 #undef TRI_ATTRIB
 #undef TRI_STRIDE
 #undef REJECT_TRIANGLE
