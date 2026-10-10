@@ -1442,6 +1442,7 @@ OSMesaCreateContextExt(GLenum format, GLint depthBits, GLint stencilBits,
 	functions.UpdateState = osmesa_update_state;
 	functions.GetBufferSize = NULL;
 	functions.Finish = osmesa_finish;
+        functions.Flush = _swrast_flush;
 
 	if (!_mesa_initialize_context(&osmesa->mesa,
 				      osmesa->gl_visual,
@@ -1555,6 +1556,7 @@ GLAPI void GLAPIENTRY
 OSMesaDestroyContext(OSMesaContext osmesa)
 {
     if (osmesa) {
+        _swrast_flush(&osmesa->mesa);
 	if (osmesa->rb)
 	    _mesa_reference_renderbuffer(&osmesa->rb, NULL);
 	if (osmesa->read_rb)
@@ -1673,6 +1675,13 @@ osmesa_make_current_buffers(OSMesaContext osmesa,
 	!osmesa_valid_binding(osmesa, read_buffer, type,
 			      read_width, read_height))
 	return GL_FALSE;
+    /* The old current context and the context being rebound may both own
+     * pending draws into storage or row maps replaced below. */
+    {
+        GLcontext *previous = _mesa_get_current_context();
+        if (previous && previous != &osmesa->mesa) _swrast_flush(previous);
+        _swrast_flush(&osmesa->mesa);
+    }
     if (separate && !osmesa_ensure_read_buffer(osmesa))
 	return GL_FALSE;
 
@@ -1735,6 +1744,8 @@ OSMesaMakeCurrent(OSMesaContext osmesa, void *buffer, GLenum type,
      * This is the only portable way callers can release the current OSMesa
      * context without making another one current. */
     if (!osmesa && !buffer) {
+        GLcontext *previous = _mesa_get_current_context();
+        if (previous) _swrast_flush(previous);
 	_mesa_make_current(NULL, NULL, NULL);
 	return GL_TRUE;
     }
@@ -1752,6 +1763,8 @@ OSMesaMakeCurrentSeparate(OSMesaContext osmesa,
 			  GLsizei read_height, GLenum type)
 {
     if (!osmesa && !draw_buffer && !read_buffer) {
+        GLcontext *previous = _mesa_get_current_context();
+        if (previous) _swrast_flush(previous);
 	_mesa_make_current(NULL, NULL, NULL);
 	return GL_TRUE;
     }
@@ -1783,6 +1796,8 @@ GLAPI void GLAPIENTRY
 OSMesaPixelStore(GLint pname, GLint value)
 {
     OSMesaContext osmesa = OSMesaGetCurrentContext();
+
+    _swrast_flush(&osmesa->mesa);
 
     switch (pname) {
 	case OSMESA_ROW_LENGTH:
@@ -1869,6 +1884,7 @@ OSMesaGetDepthBuffer(OSMesaContext c, GLint *width, GLint *height,
 {
     struct gl_renderbuffer *rb = NULL;
 
+    _swrast_flush(&c->mesa);
     if (c->gl_buffer)
 	rb = c->gl_buffer->Attachment[BUFFER_DEPTH].Renderbuffer;
 
@@ -1903,6 +1919,7 @@ GLAPI GLboolean GLAPIENTRY
 OSMesaGetColorBuffer(OSMesaContext osmesa, GLint *width,
 		     GLint *height, GLint *format, void **buffer)
 {
+    _swrast_flush(&osmesa->mesa);
     if (osmesa->rb && osmesa->rb->Data) {
 	*width = osmesa->rb->Width;
 	*height = osmesa->rb->Height;

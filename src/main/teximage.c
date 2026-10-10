@@ -2138,6 +2138,7 @@ _mesa_GetTexImage(GLenum target, GLint level, GLenum format,
     GLint maxLevels = 0;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     texUnit = &(ctx->Texture.Unit[ctx->Texture.CurrentUnit]);
     texObj = _mesa_select_tex_object(ctx, texUnit, target);
@@ -2288,6 +2289,7 @@ _mesa_TexImage1D(GLenum target, GLint level, GLint internalFormat,
     GLsizei postConvWidth = width;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (is_color_format(internalFormat)) {
 	_mesa_adjust_image_for_convolution(ctx, 1, &postConvWidth, NULL);
@@ -2380,6 +2382,7 @@ _mesa_TexImage2D(GLenum target, GLint level, GLint internalFormat,
     GLsizei postConvWidth = width, postConvHeight = height;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (is_color_format(internalFormat)) {
 	_mesa_adjust_image_for_convolution(ctx, 2, &postConvWidth,
@@ -2485,6 +2488,7 @@ _mesa_TexImage3D(GLenum target, GLint level, GLint internalFormat,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (target == GL_TEXTURE_3D) {
 	/* non-proxy target */
@@ -2585,6 +2589,7 @@ _mesa_TexSubImage1D(GLenum target, GLint level,
     struct gl_texture_image *texImage = NULL;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -2643,6 +2648,7 @@ _mesa_TexSubImage2D(GLenum target, GLint level,
     struct gl_texture_image *texImage;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -2701,6 +2707,7 @@ _mesa_TexSubImage3D(GLenum target, GLint level,
     struct gl_texture_image *texImage;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -2757,6 +2764,7 @@ _mesa_CopyTexImage1D(GLenum target, GLint level,
     const GLuint face = texture_face(target);
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -2820,6 +2828,7 @@ _mesa_CopyTexImage2D(GLenum target, GLint level, GLenum internalFormat,
     const GLuint face = texture_face(target);
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -2883,6 +2892,7 @@ _mesa_CopyTexSubImage1D(GLenum target, GLint level,
     GLsizei postConvWidth = width;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -2931,6 +2941,7 @@ _mesa_CopyTexSubImage2D(GLenum target, GLint level,
     GLsizei postConvWidth = width, postConvHeight = height;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -2979,6 +2990,7 @@ _mesa_CopyTexSubImage3D(GLenum target, GLint level,
     GLsizei postConvWidth = width, postConvHeight = height;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState & _IMAGE_NEW_TRANSFER_STATE)
 	_mesa_update_state(ctx);
@@ -3199,6 +3211,7 @@ _mesa_CompressedTexImage1DARB(GLenum target, GLint level,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (target == GL_TEXTURE_1D) {
 	/* non-proxy target */
@@ -3290,6 +3303,7 @@ _mesa_CompressedTexImage2DARB(GLenum target, GLint level,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (target == GL_TEXTURE_2D ||
 	(ctx->Extensions.ARB_texture_cube_map &&
@@ -3386,6 +3400,7 @@ _mesa_CompressedTexImage3DARB(GLenum target, GLint level,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (target == GL_TEXTURE_3D) {
 	/* non-proxy target */
@@ -3479,6 +3494,7 @@ _mesa_CompressedTexSubImage1DARB(GLenum target, GLint level, GLint xoffset,
     GLenum error;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     error = compressed_subtexture_error_check(ctx, 1, target, level,
 	    xoffset, 0, 0, /* pos */
@@ -3535,6 +3551,7 @@ _mesa_CompressedTexSubImage2DARB(GLenum target, GLint level, GLint xoffset,
     GLenum error;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     error = compressed_subtexture_error_check(ctx, 2, target, level,
 	    xoffset, yoffset, 0, /* pos */
@@ -3593,6 +3610,7 @@ _mesa_CompressedTexSubImage3DARB(GLenum target, GLint level, GLint xoffset,
     GLenum error;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     error = compressed_subtexture_error_check(ctx, 3, target, level,
 	    xoffset, yoffset, zoffset,/*pos*/
@@ -3649,6 +3667,7 @@ _mesa_GetCompressedTexImageARB(GLenum target, GLint level, GLvoid *img)
     GLint maxLevels;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
 
     texUnit = &ctx->Texture.Unit[ctx->Texture.CurrentUnit];

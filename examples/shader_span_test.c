@@ -29,6 +29,9 @@
 #define PIXELS (WIDTH * HEIGHT)
 #define CASES 39
 #define MAX_VERTICES 36
+#ifndef PACKET_DRAW_FINGERPRINTS
+#define PACKET_DRAW_FINGERPRINTS 1
+#endif
 #ifndef PACKET_WIDE_EDGE
 #define PACKET_WIDE_EDGE 4.25f
 #endif
@@ -505,7 +508,7 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
         /* A per-draw trace catches changes that later overdraw would hide.
          * Run this executable against a saved library and the current one
          * to compare the shared triangle code, not just two current paths. */
-        if (trace || fragment_packets || geometry_packets) {
+        if (trace || ((fragment_packets || geometry_packets) && PACKET_DRAW_FINGERPRINTS)) {
             const uint64_t hash = fingerprint_draw(result);
             result->draws = (result->draws ^ hash) * UINT64_C(1099511628211);
             if (trace && fwrite(&hash, sizeof(hash), 1, trace) != 1) return 1;

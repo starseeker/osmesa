@@ -6308,6 +6308,79 @@ the saved parent by less than 0.0003% in instructions. This stage establishes
 ownership at a measured cost; it does not claim a rendering speedup.
 A separate debugger check confirms 2,304 captured batches in the CAD run.
 
+Bounded cross-draw raster queue
+
+OSMESA_RASTER_QUEUE=1 retains eligible captured draws across application
+submissions. It remains experimental and off by default. This stage drains
+in submission order on the calling thread; it creates no worker threads
+and claims no parallel speedup. Unsupported primitives, rejected captures
+and allocation failures drain earlier work before ordinary rasterization.
+The synchronous OSMESA_RASTER_SNAPSHOTS diagnostic remains available.
+
+The queue retains at most 256 batches or 16 MiB of owned draw storage,
+including copied geometry, shader scratch and active bindings. This excludes
+shared compiled kernels, framebuffer storage and the persistent worker.
+Capture temporarily allocates one additional batch; an oversized batch
+drains earlier work and executes immediately. All allocations required by
+accepted rendering occur at submission. Source arrays, uniforms and shader
+programs may subsequently change or be destroyed without altering a draw.
+
+Vertex submission and rendering completion are now separate operations.
+Explicit barriers precede pixel reads/writes, clears, texture image access
+and replacement, attachment/storage changes, query boundaries and imaging
+copies. OSMesa flush/finish, buffer pointer access, row-layout changes,
+context rebinding/unbinding and destruction also complete queued draws.
+Normal draw completion flushes buffered points without draining the raster
+queue. Uniform, transform and captured raster-state changes can therefore
+accumulate work. Applications must still synchronize shared resources
+between contexts and finish rendering before directly accessing a previously
+obtained client buffer pointer.
+
+The queue fixture reuses all 39 span comparisons without per-draw readbacks,
+so multiple draws actually remain pending. Separate byte/float comparisons
+cover 35 barriers, including legacy primitives, discard, query reduction,
+source program deletion, poisoned client arrays, queue capacity, separate
+OSMesa read/draw buffers, FBO storage replacement and last-context teardown.
+Private counters require actual deferral and bounded occupancy. This tests
+serial queue ordering and ownership, not parallel thread safety.
+
+A debugger probe of the dense authored CAD case confirms 114 batches per
+full drain, occupying 16,777,152 bytes, followed by a 28-batch remainder.
+The application supplies 256 draws per frame: the queue produces three
+coarse drains instead of synchronization after each draw. All 168 CAD
+images across automatic, reference, decoded, portable, SSE2 and native
+execution match the saved images. All 238 JIT-build and 178 non-JIT-build
+tests pass with queuing enabled; the expanded barrier fixture also passes
+all three executors and both non-JIT executors separately.
+
+The queue fixture passes ASan/UBSan with all three executors. A supplemental
+probe injects allocation failures before worker creation and at every draw
+capture allocation, with earlier work pending. All 480 byte/float, indexed/
+consecutive cases preserve colors, depth, stencil and query counts and pass
+ASan/UBSan. The 48 blending cases also pass Valgrind leak checking. Clang
+compiles all changed C implementations and the fixture independently of
+unity builds; its native fixture passes all eight rounding/flush-to-zero
+configurations. Windows execution has not been tested here. Exported
+symbols remain the same 1,007.
+
+Four alternating three-way comparisons use the saved a9b95b6 library,
+ordinary execution and serial queuing, native kernels, 512x512 output,
+16 frames, three warmups and CPU 2 of the i7-8700K. Builds, tests and
+debuggers finish before measurement. All 576 timed images match. Relative
+to ordinary execution in the same library, queuing adds 4.78%/4.66%
+instructions for authored/derivative GLSL. Median CPU overhead is
+12.29%/17.91%, with ranges of 9.45-19.30%/13.16-26.85%. The unchanged
+classic queue-on/off control ranges from -9.00% to +4.45%, illustrating
+substantial timing noise. These costs must be recovered by coarse worker
+execution; this serial stage provides no performance benefit by itself.
+
+An initial queue barrier made classic primitive dispatch save/restore all
+vertex arguments even with an empty queue, adding 2.17% instructions.
+Separate non-inlined drain helpers keep that work in the fallback branch.
+The final default-off instruction increase relative to a9b95b6 is 0.21%
+for classic and below 0.002% for these GLSL cases. This remaining default
+cost and queue storage costs should stay visible in subsequent comparisons.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

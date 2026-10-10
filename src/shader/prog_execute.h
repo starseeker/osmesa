@@ -199,6 +199,8 @@ _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
                                 GLbitfield available);
 extern struct gl_fragment_snapshot *
 _mesa_clone_fragment_snapshot(const struct gl_fragment_snapshot *source);
+extern size_t
+_mesa_fragment_snapshot_size(const struct gl_fragment_snapshot *snapshot);
 extern void
 _mesa_destroy_fragment_snapshot(struct gl_fragment_snapshot *snapshot);
 extern void

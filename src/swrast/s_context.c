@@ -650,6 +650,31 @@ _swrast_validate_derived(GLcontext *ctx)
 
 #define SWRAST_DEBUG 0
 
+/* Keep argument preservation for a queue drain out of ordinary primitive
+ * dispatch. Otherwise GCC saves/restores every vertex argument even when the
+ * queue is empty, making the disabled feature expensive on small triangles. */
+static NOINLINE void
+swrast_queued_triangle(GLcontext *ctx, const SWvertex *v0,
+                       const SWvertex *v1, const SWvertex *v2)
+{
+    _swrast_flush_raster_queue(ctx);
+    SWRAST_CONTEXT(ctx)->Triangle(ctx, v0, v1, v2);
+}
+
+static NOINLINE void
+swrast_queued_line(GLcontext *ctx, const SWvertex *v0, const SWvertex *v1)
+{
+    _swrast_flush_raster_queue(ctx);
+    SWRAST_CONTEXT(ctx)->Line(ctx, v0, v1);
+}
+
+static NOINLINE void
+swrast_queued_point(GLcontext *ctx, const SWvertex *v0)
+{
+    _swrast_flush_raster_queue(ctx);
+    SWRAST_CONTEXT(ctx)->Point(ctx, v0);
+}
+
 /* Public entrypoints:  See also s_accum.c, s_bitmap.c, etc.
  */
 void
@@ -664,6 +689,7 @@ _swrast_Quad(GLcontext *ctx,
 	_swrast_print_vertex(ctx, v2);
 	_swrast_print_vertex(ctx, v3);
     }
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) _swrast_flush_raster_queue(ctx);
     SWRAST_CONTEXT(ctx)->Triangle(ctx, v0, v1, v3);
     SWRAST_CONTEXT(ctx)->Triangle(ctx, v1, v2, v3);
 }
@@ -678,6 +704,10 @@ _swrast_Triangle(GLcontext *ctx, const SWvertex *v0,
 	_swrast_print_vertex(ctx, v1);
 	_swrast_print_vertex(ctx, v2);
     }
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) {
+        swrast_queued_triangle(ctx, v0, v1, v2);
+        return;
+    }
     SWRAST_CONTEXT(ctx)->Triangle(ctx, v0, v1, v2);
 }
 
@@ -689,6 +719,10 @@ _swrast_Line(GLcontext *ctx, const SWvertex *v0, const SWvertex *v1)
 	_swrast_print_vertex(ctx, v0);
 	_swrast_print_vertex(ctx, v1);
     }
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) {
+        swrast_queued_line(ctx, v0, v1);
+        return;
+    }
     SWRAST_CONTEXT(ctx)->Line(ctx, v0, v1);
 }
 
@@ -698,6 +732,10 @@ _swrast_Point(GLcontext *ctx, const SWvertex *v0)
     if (SWRAST_DEBUG) {
 	_mesa_debug(ctx, "_swrast_Point\n");
 	_swrast_print_vertex(ctx, v0);
+    }
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) {
+        swrast_queued_point(ctx, v0);
+        return;
     }
     SWRAST_CONTEXT(ctx)->Point(ctx, v0);
 }
@@ -782,7 +820,9 @@ _swrast_CreateContext(GLcontext *ctx)
     swrast->AllowPixelFog = GL_TRUE;
     {
 	const char *stats = getenv("OSMESA_FRAGMENT_STATS");
+        const char *queue = getenv("OSMESA_RASTER_QUEUE");
         const char *snapshots = getenv("OSMESA_RASTER_SNAPSHOTS");
+        swrast->RasterQueueEnabled = queue && queue[0] && queue[0] != '0';
         swrast->RasterSnapshotReplay = snapshots && snapshots[0] && snapshots[0] != '0';
 	const char *tiles = getenv("OSMESA_DISABLE_SHADER_TILES");
         const char *varyingPlan = getenv("OSMESA_DISABLE_VARYING_PLANS");
@@ -925,6 +965,7 @@ _swrast_DestroyContext(GLcontext *ctx)
                 swrast->FragProgPackets, swrast->FragProgPacketFragments);
     }
 
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) _swrast_flush_raster_queue(ctx);
     free(swrast->SpanArrays);
     if (swrast->ZoomedArrays)
 	free(swrast->ZoomedArrays);
@@ -944,8 +985,8 @@ _swrast_GetDeviceDriverReference(GLcontext *ctx)
     return &swrast->Driver;
 }
 
-void
-_swrast_flush(GLcontext *ctx)
+static void
+swrast_flush_points(GLcontext *ctx)
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     /* flush any pending fragments from rendering points */
@@ -957,6 +998,13 @@ _swrast_flush(GLcontext *ctx)
 	}
 	swrast->PointSpan.end = 0;
     }
+}
+
+void
+_swrast_flush(GLcontext *ctx)
+{
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) _swrast_flush_raster_queue(ctx);
+    swrast_flush_points(ctx);
 }
 
 void
@@ -1015,7 +1063,9 @@ _swrast_render_finish(GLcontext *ctx)
     if (swrast->Driver.SpanRenderFinish)
 	swrast->Driver.SpanRenderFinish(ctx);
 
-    _swrast_flush(ctx);
+    /* Draw completion submits captured batches without draining across draws.
+     * Points still finish here, after their ordinary raster entry barrier. */
+    swrast_flush_points(ctx);
     if (swrast->_FragmentInputsPruned) {
         /* Pixel paths outside the TNL batch retain the complete contract. */
         _swrast_update_fragment_attribs(ctx);

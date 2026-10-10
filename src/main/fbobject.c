@@ -599,6 +599,7 @@ _mesa_DeleteRenderbuffersEXT(GLsizei n, const GLuint *renderbuffers)
 
     ASSERT_OUTSIDE_BEGIN_END(ctx);
     FLUSH_VERTICES(ctx, _NEW_BUFFERS);
+    FLUSH_RENDERING(ctx);
 
     for (i = 0; i < n; i++) {
 	if (renderbuffers[i] > 0) {
@@ -783,6 +784,7 @@ _mesa_RenderbufferStorageEXT(GLenum target, GLenum internalFormat,
     }
 
     FLUSH_VERTICES(ctx, _NEW_BUFFERS);
+    FLUSH_RENDERING(ctx);
 
     if (rb->InternalFormat == internalFormat &&
 	rb->Width == (GLuint) width &&
@@ -857,6 +859,7 @@ _mesa_GetRenderbufferParameterivEXT(GLenum target, GLenum pname, GLint *params)
     }
 
     FLUSH_VERTICES(ctx, _NEW_BUFFERS);
+    FLUSH_RENDERING(ctx);
 
     switch (pname) {
 	case GL_RENDERBUFFER_WIDTH_EXT:
@@ -1171,6 +1174,7 @@ _mesa_CheckFramebufferStatusEXT(GLenum target)
     }
 
     FLUSH_VERTICES(ctx, _NEW_BUFFERS);
+    FLUSH_RENDERING(ctx);
 
     _mesa_test_framebuffer_completeness(ctx, buffer);
     return buffer->_Status;
@@ -1736,6 +1740,7 @@ _mesa_GenerateMipmapEXT(GLenum target)
 
     ASSERT_OUTSIDE_BEGIN_END(ctx);
     FLUSH_VERTICES(ctx, _NEW_BUFFERS);
+    FLUSH_RENDERING(ctx);
 
     switch (target) {
 	case GL_TEXTURE_1D:
@@ -1852,6 +1857,7 @@ _mesa_BlitFramebufferEXT(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1,
 
     ASSERT_OUTSIDE_BEGIN_END(ctx);
     FLUSH_VERTICES(ctx, _NEW_BUFFERS);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState) {
 	_mesa_update_state(ctx);

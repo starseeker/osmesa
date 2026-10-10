@@ -499,6 +499,7 @@ _mesa_CopyConvolutionFilter1D(GLenum target, GLenum internalFormat, GLint x, GLi
     GLint baseFormat;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (target != GL_CONVOLUTION_1D) {
 	_mesa_error(ctx, GL_INVALID_ENUM, "glCopyConvolutionFilter1D(target)");
@@ -527,6 +528,7 @@ _mesa_CopyConvolutionFilter2D(GLenum target, GLenum internalFormat, GLint x, GLi
     GLint baseFormat;
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (target != GL_CONVOLUTION_2D) {
 	_mesa_error(ctx, GL_INVALID_ENUM, "glCopyConvolutionFilter2D(target)");

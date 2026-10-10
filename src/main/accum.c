@@ -56,6 +56,7 @@ _mesa_Accum(GLenum op, GLfloat value)
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     switch (op) {
 	case GL_ADD:

@@ -741,6 +741,7 @@ _mesa_DeleteTextures(GLsizei n, const GLuint *textures)
     GET_CURRENT_CONTEXT(ctx);
     GLint i;
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx); /* too complex */
+    FLUSH_RENDERING(ctx);
 
     if (!textures)
 	return;

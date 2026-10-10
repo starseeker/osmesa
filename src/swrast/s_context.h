@@ -289,6 +289,14 @@ typedef struct {
     struct sw_raster_worker *RasterWorker;
     unsigned long long RasterSnapshotBatches;
 
+    /* Bounded cross-draw queue; ordinary primitives and resource access drain
+     * it before touching framebuffer storage. Execution is initially serial. */
+    GLboolean RasterQueueEnabled;
+    struct sw_raster_batch *RasterQueueHead, *RasterQueueTail;
+    size_t RasterQueueBytes;
+    GLuint RasterQueueCount, RasterQueuePeak;
+    unsigned long long RasterQueuedBatches, RasterQueueDrains;
+
 } SWcontext;
 
 

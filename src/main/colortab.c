@@ -600,6 +600,7 @@ _mesa_CopyColorTable(GLenum target, GLenum internalformat,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     /* Select buffer to read from */
     ctx->Driver.CopyColorTable(ctx, target, internalformat, x, y, width);
@@ -613,6 +614,7 @@ _mesa_CopyColorSubTable(GLenum target, GLsizei start,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     ctx->Driver.CopyColorSubTable(ctx, target, start, x, y, width);
 }

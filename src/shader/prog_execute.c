@@ -1941,6 +1941,18 @@ struct gl_fragment_snapshot {
     struct gl_program_fast program; /* First, for the ordinary destructor. */
 };
 
+size_t
+_mesa_fragment_snapshot_size(const struct gl_fragment_snapshot *snapshot)
+{
+    const struct gl_program_fast *program = &snapshot->program;
+    const struct fast_kernel_inputs *inputs = program->kernelActiveInputs;
+    /* Include owned scratch and bindings, not the shared immutable kernel. */
+    return sizeof(*snapshot) + program->kernel->count * sizeof(*program->kernelValues) +
+        sizeof(*program->kernelSpanPlan) + (inputs ? sizeof(*inputs) +
+        inputs->groupCount * sizeof(*inputs->groups) +
+        inputs->count * sizeof(*inputs->values) : 0);
+}
+
 struct gl_fragment_snapshot *
 _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
                                 GLbitfield available)

@@ -188,6 +188,15 @@ do {								\
    ctx->NewState |= newstate;					\
 } while (0)
 
+/* Complete driver rendering before reading or replacing its backing storage.
+ * FLUSH_VERTICES only submits pending geometry; a software driver may retain
+ * independently captured draws after submission. Call after vertex flushing
+ * and before changing resources or query ownership, never for ordinary
+ * uniform/transform changes that captured draws already own. */
+#define FLUSH_RENDERING(ctx) do { \
+   if ((ctx)->Driver.Flush) (ctx)->Driver.Flush(ctx); \
+} while (0)
+
 /**
  * Flush current state.
  *

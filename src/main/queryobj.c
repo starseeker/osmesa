@@ -163,6 +163,7 @@ _mesa_BeginQueryARB(GLenum target, GLuint id)
     ASSERT_OUTSIDE_BEGIN_END(ctx);
 
     FLUSH_VERTICES(ctx, _NEW_DEPTH);
+    FLUSH_RENDERING(ctx);
 
     switch (target) {
 	case GL_SAMPLES_PASSED_ARB:
@@ -242,6 +243,7 @@ _mesa_EndQueryARB(GLenum target)
     ASSERT_OUTSIDE_BEGIN_END(ctx);
 
     FLUSH_VERTICES(ctx, _NEW_DEPTH);
+    FLUSH_RENDERING(ctx);
 
     switch (target) {
 	case GL_SAMPLES_PASSED_ARB:

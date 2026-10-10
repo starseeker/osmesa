@@ -148,6 +148,7 @@ _mesa_DrawPixels(GLsizei width, GLsizei height,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (width < 0 || height < 0) {
 	_mesa_error(ctx, GL_INVALID_VALUE, "glDrawPixels(width or height < 0");
@@ -207,6 +208,7 @@ _mesa_CopyPixels(GLint srcx, GLint srcy, GLsizei width, GLsizei height,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (ctx->NewState) {
 	_mesa_update_state(ctx);
@@ -271,6 +273,7 @@ _mesa_ReadPixels(GLint x, GLint y, GLsizei width, GLsizei height,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (width < 0 || height < 0) {
 	_mesa_error(ctx, GL_INVALID_VALUE,
@@ -310,6 +313,7 @@ _mesa_Bitmap(GLsizei width, GLsizei height,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (width < 0 || height < 0) {
 	_mesa_error(ctx, GL_INVALID_VALUE, "glBitmap(width or height < 0)");
@@ -381,6 +385,7 @@ _mesa_DrawDepthPixelsMESA(GLsizei width, GLsizei height,
 {
     GET_CURRENT_CONTEXT(ctx);
     ASSERT_OUTSIDE_BEGIN_END_AND_FLUSH(ctx);
+    FLUSH_RENDERING(ctx);
 
     if (width < 0 || height < 0) {
 	_mesa_error(ctx, GL_INVALID_VALUE,

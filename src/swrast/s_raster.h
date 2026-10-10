@@ -34,6 +34,13 @@ extern GLboolean
 _swrast_replay_raster_batch(GLcontext *ctx, const GLfloat *vertices,
                            const GLuint *elements, GLuint count);
 
+/* Submission owns all transient draw inputs. The submitting context retains
+ * query ownership until a rendering barrier drains the queue. */
+extern GLboolean
+_swrast_queue_raster_batch(GLcontext *ctx, const GLfloat *vertices,
+                          const GLuint *elements, GLuint count);
+extern void _swrast_flush_raster_queue(GLcontext *ctx);
+
 /* Dedicated template adapter: captured draws never consult a live shader. */
 struct sw_snapshot_packet {
     struct gl_fragment_snapshot *shader;

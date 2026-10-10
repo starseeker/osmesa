@@ -1023,6 +1023,11 @@ _swrast_PreparedCompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
 {
 #if SWRAST_PREPARED_COMPACT_COORDS
     ASSERT(SWRAST_CONTEXT(ctx)->Triangle == shader_triangle);
+    if (SWRAST_CONTEXT(ctx)->RasterQueueEnabled &&
+        _swrast_queue_raster_batch(ctx, vertices, elements, count))
+        return;
+    /* Capture rejection/allocation failure must preserve earlier draw order. */
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) _swrast_flush_raster_queue(ctx);
     if (SWRAST_CONTEXT(ctx)->RasterSnapshotReplay &&
         _swrast_replay_raster_batch(ctx, vertices, elements, count))
         return;
@@ -1064,6 +1069,7 @@ void
 _swrast_CompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
                             const GLuint *elements, GLuint count)
 {
+    if (SWRAST_CONTEXT(ctx)->RasterQueueHead) _swrast_flush_raster_queue(ctx);
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
     ASSERT(SWRAST_CONTEXT(ctx)->Triangle == shader_triangle);
     if (ctx->Polygon.OffsetFill)

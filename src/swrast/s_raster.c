@@ -4,6 +4,7 @@
  * machinery; no complete context is copied or kept as the source of a draw.
  */
 #include "glheader.h"
+#include "context.h"
 #include "macros.h"
 #include "s_raster.h"
 #include "s_context.h"
@@ -20,6 +21,8 @@
 #endif
 
 struct sw_raster_batch {
+    struct sw_raster_batch *next;
+    size_t bytes;
     struct gl_colorbuffer_attrib color;
     struct gl_depthbuffer_attrib depth;
     struct gl_stencil_attrib stencil;
@@ -113,6 +116,9 @@ _swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
     if (!batch->vertices) goto fail;
     memcpy(batch->vertices, vertices + (size_t) first * stride,
            records * stride * sizeof(*vertices));
+    batch->bytes = sizeof(*batch) + records * stride * sizeof(*vertices) +
+        (elements ? (size_t) count * sizeof(*elements) : 0) +
+        _mesa_fragment_snapshot_size(batch->shader);
     batch->count = count;
     batch->color = ctx->Color;
     batch->depth = ctx->Depth;
@@ -269,6 +275,68 @@ _swrast_replay_raster_batch(GLcontext *ctx, const GLfloat *vertices,
     }
     _swrast_destroy_raster_batch(batch);
     return executed;
+}
+
+/* Bounds apply to retained batches, including their shader scratch. One
+ * oversized draw executes immediately after earlier work has completed.
+ * Limiting both bytes and records also bounds many tiny/empty submissions. */
+#define RASTER_QUEUE_BYTES (16u * 1024u * 1024u)
+#define RASTER_QUEUE_BATCHES 256u
+
+void
+_swrast_flush_raster_queue(GLcontext *ctx)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct sw_raster_batch *batch = swrast->RasterQueueHead;
+    if (!batch) return;
+    ++swrast->RasterQueueDrains;
+    swrast->RasterQueueHead = swrast->RasterQueueTail = NULL;
+    swrast->RasterQueueCount = 0;
+    swrast->RasterQueueBytes = 0;
+    while (batch) {
+        struct sw_raster_batch *next = batch->next;
+        GLuint64EXT samples;
+        if (_swrast_execute_raster_batch(swrast->RasterWorker, batch, &samples)) {
+            if (batch->query) {
+                /* Begin/EndQuery drain before replacing the current object. */
+                ASSERT(ctx->Query.CurrentOcclusionObject);
+                ctx->Query.CurrentOcclusionObject->Result += samples;
+            }
+            ++swrast->RasterSnapshotBatches;
+        } else {
+            /* All allocation occurs before accepting a draw. The only
+             * remaining failure is an unusable saved FP environment. */
+            _mesa_error(ctx, GL_INVALID_OPERATION, "raster queue FP environment");
+            swrast->RasterQueueEnabled = GL_FALSE;
+        }
+        _swrast_destroy_raster_batch(batch);
+        batch = next;
+    }
+}
+
+GLboolean
+_swrast_queue_raster_batch(GLcontext *ctx, const GLfloat *vertices,
+                          const GLuint *elements, GLuint count)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct sw_raster_batch *batch;
+    if (!swrast->RasterWorker) swrast->RasterWorker = _swrast_create_raster_worker();
+    if (!swrast->RasterWorker) return GL_FALSE;
+    batch = _swrast_capture_raster_batch(ctx, vertices, elements, count);
+    if (!batch) return GL_FALSE;
+    if (batch->bytes > RASTER_QUEUE_BYTES ||
+        swrast->RasterQueueBytes > RASTER_QUEUE_BYTES - batch->bytes ||
+        swrast->RasterQueueCount == RASTER_QUEUE_BATCHES)
+        _swrast_flush_raster_queue(ctx);
+    if (swrast->RasterQueueTail) swrast->RasterQueueTail->next = batch;
+    else swrast->RasterQueueHead = batch;
+    swrast->RasterQueueTail = batch;
+    swrast->RasterQueueBytes += batch->bytes;
+    ++swrast->RasterQueuedBatches;
+    ++swrast->RasterQueueCount;
+    swrast->RasterQueuePeak = MAX2(swrast->RasterQueuePeak, swrast->RasterQueueCount);
+    if (batch->bytes > RASTER_QUEUE_BYTES) _swrast_flush_raster_queue(ctx);
+    return GL_TRUE;
 }
 
 void
