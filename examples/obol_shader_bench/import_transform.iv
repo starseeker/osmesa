@@ -1,0 +1,33 @@
+#Inventor V2.1 ascii
+# SPDX-License-Identifier: MIT
+# Independent normal/winding oracle: triangles have normal (1,1,1) before
+# nonuniform transforms. Repetition, clockwise input and reflection must
+# preserve the expected normals, winding and vertex sharing.
+DEF positive Separator {
+    Translation { translation 3 -2 7 }
+    Scale { scaleFactor 4 2 1 }
+    ShapeHints { vertexOrdering COUNTERCLOCKWISE }
+    Normal { vector [ 1 1 1 ] }
+    NormalBinding { value OVERALL }
+    Coordinate3 { point [ 0 0 0, 1 -1 0, 0 1 -1 ] }
+    IndexedFaceSet { coordIndex [ 0, 1, 2, -1 ] }
+}
+USE positive
+Separator {
+    Translation { translation 3 -2 7 }
+    Scale { scaleFactor 4 2 1 }
+    ShapeHints { vertexOrdering CLOCKWISE }
+    Normal { vector [ 1 1 1 ] }
+    NormalBinding { value OVERALL }
+    Coordinate3 { point [ 0 0 0, 1 -1 0, 0 1 -1 ] }
+    IndexedFaceSet { coordIndex [ 0, 2, 1, -1 ] }
+}
+Separator {
+    Translation { translation -3 -2 7 }
+    Scale { scaleFactor -4 2 1 }
+    ShapeHints { vertexOrdering COUNTERCLOCKWISE }
+    Normal { vector [ 1 1 1 ] }
+    NormalBinding { value OVERALL }
+    Coordinate3 { point [ 0 0 0, 1 -1 0, 0 1 -1 ] }
+    IndexedFaceSet { coordIndex [ 0, 1, 2, -1 ] }
+}

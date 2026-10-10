@@ -6822,13 +6822,57 @@ configurations, 112 runs retain 784 exact timed images and matching PPM bytes.
 Eight comparisons with the saved prior consumer retain both static images.
 These are correctness checks, not evidence of a new rendering speedup.
 
+Imported-scene CAD consumer
+
+The optional consumer's --scene path now reads geometry through Obol's scene
+reader and triangle callbacks, then renders one shared indexed mesh through
+SoCADAssembly. Shape transforms, inverse-transpose normals and mirrored or
+explicit clockwise winding are baked in. Exact position/normal records share
+vertices. The mesh is centered/uniformly scaled and rendered two-sided with
+the benchmark's own occurrence palettes; original materials, hierarchy,
+textures and non-triangle primitives are outside this workload. import_ms
+reports conversion separately from warm frames and first-render setup.
+
+The independent fixture checks known transformed bounds, normals, winding
+and index reuse without a GL context. All 33 optional tests pass, including
+16 procedural and 16 imported rendering cases. Park-bench and temple scenes
+from Obol's checkout pass 224 runs and 1,568 exact timed images across seven
+requested executor/queue configurations; PPM bytes match within each case.
+The final consumer also retains the previous 112 procedural comparisons
+and 784 timed images. Missing, malformed, empty and singular inputs fail
+clearly. Imported silhouettes use a documented 1% coverage cutoff while
+procedural geometry retains 10%; all other image/submission checks remain.
+No scene asset, importer dependency or C++ requirement enters core osmesa.
+All 33 cases also pass an ASan/UBSan consumer and library build with leak
+checking. The sandbox prevents LeakSanitizer's thread scan; a permitted
+run outside that sandbox passes without disabling leak detection.
+
+Four separate whole-process cycle profiles exercise imported moving views,
+material changes, 16x16 occurrences, 512x512 output, 360 timed frames and
+four queue workers, with native kernels requested. Builds, tests and other
+profiles finish before each capture. The profiles include reading, setup,
+all reference audits and warmup, so they are not isolated frame timings.
+
+Scene / normals             Raster batch     Interpolated fragment spans
+-------------------------- ---------------- ---------------------------
+Park bench / authored                45.60%                        1.71%
+Park bench / derivatives             50.02%                        2.76%
+Temple / authored                    29.94%                       14.28%
+Temple / derivatives                 28.90%                       19.90%
+
+These are exclusive sampled-cycle shares in the prepared offset triangle
+batch and fragment-span executor. They confirm substantial raster work on
+imported views, but also expose a different balance for larger projected
+triangles. Raster setup remains the largest single target; reducing span
+invocation/interpolation overhead is needed for broader workload gains.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
   and sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
   Larger dynamic loops and varying array addresses still retain the VM.
-* Extend the CAD consumer to imported models, moving views and other render
-  tiers; keep active execution checks and image comparisons.
+* Extend the CAD consumer to other render tiers, streamed edits and continuous
+  camera motion; keep active execution checks and image comparisons.
 * Reduce vertex preparation and triangle setup further. Linked pairs now omit
   unused generic exports, and proven constant outputs retain zero stride.
   Indexed splitting now retains more nearby vertices and mixes index bits

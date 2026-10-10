@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Exercise Obol's actual retained CAD renderer, including its vertex shaders,
- * instance uniforms, polygon offset and material edits. Geometry is procedural;
- * this is not a claim about the cost of importing or displaying arbitrary CAD.
+ * instance uniforms, polygon offset and material/camera edits. Geometry may be
+ * procedural or imported through Obol, with import excluded from frame timing.
  */
 #include <Inventor/SoDB.h>
 #include <Inventor/SoOffscreenRenderer.h>
@@ -16,6 +16,7 @@
 #include <Obol/cad/SoCADViewState.h>
 #include "cad/CadShaderSources.h"
 #include "glue/glp.h"
+#include "cad_scene.h"
 
 #include <algorithm>
 #include <array>
@@ -33,7 +34,7 @@
 
 struct Options {
     std::string route = "glsl", normals = "authored", updates = "static";
-    std::string views = "static", output;
+    std::string views = "static", scene, output;
     int segments = 64, instances = 8, size = 512, frames = 12, warmup = 3;
 };
 
@@ -47,6 +48,7 @@ static Options options(int argc, char **argv)
         else if (key == "--normals") o.normals = argv[i];
         else if (key == "--updates") o.updates = argv[i];
         else if (key == "--views") o.views = argv[i];
+        else if (key == "--scene") o.scene = argv[i];
         else if (key == "--output") o.output = argv[i];
         else {
             char *end;
@@ -308,11 +310,23 @@ static int run(const Options &o, SoDB::ContextManager &manager)
     root->addChild(afterAssembly);
     std::array<Obol::PartId, 3> parts;
     std::vector<Obol::PartUpdate> geometries;
-    for (int i = 0; i < 3; ++i) {
-        parts[i] = Obol::CadIdBuilder::partId("bushing-" + std::to_string(i));
+    Obol::TriMesh imported;
+    double importMs = 0;
+    if (!o.scene.empty()) {
+        const auto start = Clock::now();
+        imported = read_scene_mesh(o.scene, o.normals == "authored");
+        importMs = Milliseconds(Clock::now()-start).count();
+    }
+    const size_t importedVertices = imported.positions.size();
+    const uint64_t partTriangles = o.scene.empty() ? 16ULL*o.segments : imported.triangleCount();
+    const int partCount = o.scene.empty() ? 3 : 1;
+    for (int i = 0; i < partCount; ++i) {
+        parts[i] = Obol::CadIdBuilder::partId(
+            std::string(o.scene.empty() ? "bushing-" : "imported-") + std::to_string(i));
         Obol::PartGeometryBuilder geometry;
-        geometry.shaded = turned_part(o.segments, i, o.normals == "authored");
-        geometry.shadedCullBackfaces = true;
+        geometry.shaded = o.scene.empty() ? turned_part(o.segments, i, o.normals == "authored") :
+                                           std::move(imported);
+        geometry.shadedCullBackfaces = o.scene.empty();
         auto admitted = Obol::cadAdmitPartGeometry(std::move(geometry));
         if (!admitted) throw std::runtime_error("part admission failed");
         geometries.push_back({parts[i], admitted.geometry});
@@ -325,7 +339,7 @@ static int run(const Options &o, SoDB::ContextManager &manager)
             const auto id = Obol::CadIdBuilder::childInstance(
                 Obol::CadIdBuilder::rootInstance(), "bushing", n, 0);
             Obol::InstanceRecord record;
-            record.part = parts[n%3];
+            record.part = parts[n%partCount];
             const SbRotation tilt(SbVec3f(1, 0, 0), .35f+.12f*(n%3));
             const SbRotation turn(SbVec3f(0, 0, 1), .31f*(n%5));
             record.localToRoot.setTransform(SbVec3f(2.0f*x, 2.0f*y, .12f*(n%3)),
@@ -371,7 +385,7 @@ static int run(const Options &o, SoDB::ContextManager &manager)
     renderer.setComponents(SoOffscreenRenderer::RGB);
     renderer.setBackgroundColor(SbColor(.01f, .02f, .03f));
     const size_t bytes = static_cast<size_t>(o.size)*o.size*3;
-    const uint64_t triangles = 16ULL*o.segments*o.instances*o.instances;
+    const uint64_t triangles = partTriangles*o.instances*o.instances;
     Audit audit;
     audit.shader = o.route == "glsl";
     audit.fragment = o.normals == "authored" ?
@@ -431,8 +445,14 @@ static int run(const Options &o, SoDB::ContextManager &manager)
                           reference[2*v][i+2] > 20;
             material += std::abs(int(reference[2*v][i])-int(reference[2*v+1][i])) > 10;
         }
-        if (foreground < static_cast<size_t>(o.size)*o.size/10 || material < foreground/2)
-            throw std::runtime_error("blank assembly or ineffective material change");
+        // Imported geometry can have a much smaller projected fill ratio
+        // than the closed bushings. Still reject blank/negligible images.
+        const size_t minimumCoverage = static_cast<size_t>(o.size)*o.size /
+                                       (o.scene.empty() ? 10 : 100);
+        if (foreground < minimumCoverage || material < foreground/2)
+            throw std::runtime_error("blank assembly or ineffective material change: view=" +
+                std::to_string(v) + " foreground=" + std::to_string(foreground) +
+                " changed=" + std::to_string(material));
         covered = std::min(covered, foreground);
         changed = std::min(changed, material);
     }
@@ -507,6 +527,8 @@ static int run(const Options &o, SoDB::ContextManager &manager)
     for (size_t i = 2; i < reference.size(); ++i)
         std::printf(" image%zu_hash=%016llx", i,
             static_cast<unsigned long long>(hash_bytes(reference[i].data(), bytes)));
+    std::printf(" geometry=%s imported_vertices=%zu import_ms=%.3f",
+                o.scene.empty() ? "procedural" : "imported", importedVertices, importMs);
     std::putchar('\n');
     return 0;
 }
@@ -517,8 +539,9 @@ int main(int argc, char **argv)
         std::puts("Usage: obol_cad_bench [--route glsl|classic] [--normals authored|face]\n"
                   "       [--updates static|material] [--segments 8..512] [--instances 1..32]\n"
                   "       [--views static|orbit]\n"
+                  "       [--scene FILE] (Obol-readable triangle geometry; replaces bushings)\n"
                   "       [--size 64..4096] [--frames 1..4096] [--warmup 1..4096]\n"
-                  "       [--output PREFIX] (writes PREFIX-0.ppm and PREFIX-1.ppm)\n"
+                  "       [--output PREFIX] (writes PREFIX-N.ppm: 2 static or 6 orbit states)\n"
                   "Defaults: glsl, authored normals, static, 64 segments, 8 instances per axis,\n"
                   "          512 pixels, 12 frames, 3 warmups. Three shared bevelled bushing parts.");
         return 0;

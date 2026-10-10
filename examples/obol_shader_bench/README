@@ -131,8 +131,11 @@ The same optional build also produces obol_cad_bench. It renders through
 SoCADAssembly itself, including Obol's vertex and fragment shaders,
 per-instance model/normal/color uniforms, retained VBOs and polygon offset.
 It uses three shared, closed bevelled bushing meshes, repeated with different
-rotations, nonuniform scales and colors. This is procedural CAD geometry;
-it does not measure file import, arbitrary customer assemblies or streaming.
+rotations, nonuniform scales and colors by default. --scene FILE instead reads
+triangle geometry with Obol's scene reader/tessellator and repeats one shared
+imported mesh. Parsing is excluded from frame timing and reported separately.
+Neither mode establishes performance for arbitrary customer assemblies or
+streaming.
 
   LD_LIBRARY_PATH=/path/to/osmesa-build/src \
     OSMESA_SHADER_KERNEL=1 OSMESA_KERNEL_JIT=1 \
@@ -162,6 +165,24 @@ field updates belong to the timed interval. Each timed frame changes the view;
 with material updates, the six-frame period visits all view/palette combinations.
 This is a repeatable three-position workload, not continuous interactive input.
 
+--scene accepts files supported by SoDB::readAll, including Inventor scenes.
+Triangle callbacks bake shape transforms into positions and inverse-transpose
+normals, correct explicit clockwise/mirrored winding and preserve exact shared
+position/normal records as indexed vertices. Reader/tessellator-provided normals
+are retained in authored mode and omitted in face mode. The flattened mesh is
+centered and uniformly scaled to the procedural part's diameter, preserving its
+aspect ratio. Imported meshes render two-sided; procedural parts retain culling.
+--segments only controls procedural tessellation and is ignored with --scene.
+
+This import workload measures the retained CAD renderer after conversion.
+Original materials, textures, hierarchy and non-triangle primitives are not
+retained; the benchmark palettes and instance transforms replace scene styling.
+Files with no triangles, singular transforms or nonfinite geometry fail clearly.
+import_ms covers reading, tessellation, indexing and normalization, before part
+admission and first_ms. It is a diagnostic, not a full CAD-import benchmark.
+For example, add --scene /path/to/obol/examples/Mentor/data/parkbench.iv to the
+command above. Assets are read in place, without copying them into osmesa.
+
 --updates static measures unchanged warm frames. --updates material
 alternates all occurrence colors between two prebuilt palettes every frame,
 including the first timed frame. Applying the style update and rendering
@@ -179,9 +200,13 @@ Validation is part of every invocation:
   Classic requires no active program. This rejects silent fallback as well
   as Obol's alternate diagnostic shaders.
 * Both palettes must produce substantial foreground coverage and different
-  images in every view. Each alternate view must change at least a tenth of
-  its foreground pixels with the palette held fixed. Returning to the initial
-  palette/view must restore the exact image.
+  images in every view. Each adjacent camera change must alter at least a tenth
+  of the minimum foreground count with the palette held fixed. Returning to
+  the initial palette/view must restore the exact image.
+  Procedural geometry must cover at least 10% of the viewport; imported meshes
+  require 1% to accommodate narrow silhouettes. Pixels with any channel above
+  20 count as foreground; the red material change must exceed 10 in at least
+  half that count. These checks can reject very dark or thin input models.
 * Every timed frame must match its view/palette reference image, followed by
   audited renders of all states. --output PREFIX writes PREFIX-N.ppm, where
   N = 2 * view + palette. Static views retain the original -0/-1 filenames and
@@ -210,3 +235,8 @@ and its first repeat. Run it with ctest --test-dir /tmp/obol-shader-bench
 use larger scenes and cross-executor image comparisons before drawing
 performance conclusions. A debug/sanitizer osmesa build also exercises the
 matrix-storage assertions reached by Obol's actual vertex programs.
+The import fixture independently checks known transformed bounds, normals,
+winding and index sharing without a GL context. If Obol's Mentor parkbench.iv
+asset is present, CTest repeats every render combination with imported geometry:
+33 cases in total, or 17 without that optional asset. Imported/moving coverage
+has also been checked with the Obol 3f3df2e7 source checkout on Linux/GCC 13.3.
