@@ -1,0 +1,455 @@
+/* SPDX-License-Identifier: MIT
+ * Packet snapshots must survive uniform changes, program replacement and
+ * deletion of every source allocation. Exercise real adapters and kernels,
+ * including allocation failures and independently executing worker clones.
+ */
+#define _POSIX_C_SOURCE 200809L
+#include "glheader.h"
+#include "context.h"
+#include "glthread.h"
+#include "prog_execute.h"
+#include "prog_instruction.h"
+#include "prog_parameter.h"
+
+static int allocation_budget = -1;
+static void *snapshot_malloc(size_t size)
+{
+    if (allocation_budget == 0) return NULL;
+    if (allocation_budget > 0) --allocation_budget;
+    return malloc(size);
+}
+static void *snapshot_calloc(size_t count, size_t size)
+{
+    if (allocation_budget == 0) return NULL;
+    if (allocation_budget > 0) --allocation_budget;
+    return calloc(count, size);
+}
+
+/* Inject failures only into the production adapter, without replacing the
+ * allocator used by kernel compilation, the cache or the test itself. */
+#define malloc snapshot_malloc
+#define calloc snapshot_calloc
+#include "../src/shader/prog_execute.c"
+#undef malloc
+#undef calloc
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "line %d: %s\n", __LINE__, #x); return 1; \
+} } while (0)
+
+/* No GL entry points or diagnostic dumps are used by this direct fixture. */
+void _mesa_record_error(GLcontext *ctx, GLenum error)
+{
+    (void) ctx; (void) error;
+    abort();
+}
+void _mesa_print_program(const struct gl_program *program)
+{
+    (void) program;
+    abort();
+}
+
+static void
+option(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+static void
+instruction(struct prog_instruction *inst, gl_inst_opcode opcode,
+            GLuint file, GLuint index, GLuint mask)
+{
+    GLuint i;
+    memset(inst, 0, sizeof(*inst));
+    inst->Opcode = opcode;
+    inst->DstReg.File = file;
+    inst->DstReg.Index = index;
+    inst->DstReg.WriteMask = mask;
+    inst->DstReg.CondMask = COND_TR;
+    for (i = 0; i < 3; ++i) {
+        inst->SrcReg[i].File = PROGRAM_INPUT;
+        inst->SrcReg[i].Index = FRAG_ATTRIB_VAR0;
+        inst->SrcReg[i].Swizzle = SWIZZLE_NOOP;
+    }
+}
+
+struct source_program {
+    GLcontext *ctx;
+    struct gl_program *program;
+    struct gl_program_machine *machine;
+    struct gl_program_fast *fast;
+};
+
+static void
+source_destroy(struct source_program *source)
+{
+    _mesa_destroy_fast_program(source->fast);
+    if (source->program) {
+        _mesa_kernel_cache_destroy(source->program);
+        if (source->program->Parameters) {
+            free(source->program->Parameters->ParameterValues);
+            free(source->program->Parameters);
+        }
+        free(source->program->Instructions);
+        free(source->program);
+    }
+    free(source->machine);
+    free(source->ctx);
+    memset(source, 0, sizeof(*source));
+}
+
+static int
+source_create(struct source_program *source)
+{
+    struct gl_program *p;
+    struct prog_instruction *inst;
+    memset(source, 0, sizeof(*source));
+    source->ctx = (GLcontext *) calloc(1, sizeof(*source->ctx));
+    source->machine = (struct gl_program_machine *) calloc(1, sizeof(*source->machine));
+    p = source->program = (struct gl_program *) calloc(1, sizeof(*p));
+    CHECK(source->ctx && source->machine && p);
+    p->Target = GL_FRAGMENT_PROGRAM_ARB;
+    p->OutputsWritten = 1u << FRAG_RESULT_COLR;
+    p->InputsRead = (1u << FRAG_ATTRIB_VAR0) | (1u << (FRAG_ATTRIB_VAR0 + 1)) |
+                    (1u << FRAG_ATTRIB_FOGC);
+    p->NumInstructions = 11;
+    inst = p->Instructions = (struct prog_instruction *) calloc(p->NumInstructions, sizeof(*inst));
+    p->Parameters = (struct gl_program_parameter_list *) calloc(1, sizeof(*p->Parameters));
+    CHECK(inst && p->Parameters);
+    p->Parameters->NumParameters = 1;
+    p->Parameters->ParameterValues = (GLfloat (*)[4]) calloc(1, 4 * sizeof(GLfloat));
+    CHECK(p->Parameters->ParameterValues);
+    instruction(inst, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_X);
+    inst[0].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    inst[0].SrcReg[0].Index = 0;
+    inst[0].CondUpdate = 1;
+    instruction(inst + 1, OPCODE_IF, PROGRAM_UNDEFINED, 0, 0);
+    inst[1].SrcReg[0].File = PROGRAM_UNDEFINED;
+    inst[1].DstReg.CondMask = COND_NE;
+    inst[1].DstReg.CondSwizzle = SWIZZLE_XXXX;
+    inst[1].BranchTarget = 5;
+    instruction(inst + 2, OPCODE_DDX, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    instruction(inst + 3, OPCODE_MAD, PROGRAM_TEMPORARY, 2, WRITEMASK_XYZW);
+    inst[3].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+    inst[3].SrcReg[1].Index = 1;
+    inst[3].SrcReg[2].File = PROGRAM_TEMPORARY;
+    inst[3].SrcReg[2].Index = 1;
+    instruction(inst + 4, OPCODE_ELSE, PROGRAM_UNDEFINED, 0, 0);
+    inst[4].BranchTarget = 8;
+    instruction(inst + 5, OPCODE_DDY, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    inst[5].SrcReg[0].Index = FRAG_ATTRIB_VAR0 + 1;
+    instruction(inst + 6, OPCODE_ADD, PROGRAM_TEMPORARY, 2, WRITEMASK_XYZW);
+    inst[6].SrcReg[0].Index = FRAG_ATTRIB_VAR0 + 1;
+    inst[6].SrcReg[1].File = PROGRAM_TEMPORARY;
+    inst[6].SrcReg[1].Index = 1;
+    instruction(inst + 7, OPCODE_ENDIF, PROGRAM_UNDEFINED, 0, 0);
+    instruction(inst + 8, OPCODE_MAD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[8].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[8].SrcReg[0].Index = 2;
+    inst[8].SrcReg[1].File = PROGRAM_ENV_PARAM;
+    inst[8].SrcReg[1].Index = 2;
+    inst[8].SrcReg[2].File = PROGRAM_UNIFORM;
+    inst[8].SrcReg[2].Index = 0;
+    instruction(inst + 9, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_W);
+    inst[9].SrcReg[0].Index = FRAG_ATTRIB_FOGC;
+    inst[9].SrcReg[0].Swizzle = SWIZZLE_YYYY;
+    instruction(inst + 10, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    _mesa_kernel_cache_init(p);
+    source->fast = _mesa_create_fast_program(source->ctx, p, source->machine);
+    CHECK(source->fast);
+    return 0;
+}
+
+static void
+source_uniforms(struct source_program *source, GLuint epoch)
+{
+    GLuint c;
+    source->program->LocalParams[0][0] = epoch & 1 ? -0.0f : 1;
+    for (c = 0; c < 4; ++c) {
+        source->program->LocalParams[1][c] = .5f + .25f * (c + epoch);
+        source->ctx->FragmentProgram.Parameters[2][c] = 1 + .125f * (c + epoch);
+        source->program->Parameters->ParameterValues[0][c] = .25f * epoch - .125f * c;
+    }
+    if (epoch == 1) {
+        const GLuint bits[4] = {0x80000000u, 0x7fc12345u, 1, 0x7f800000u};
+        memcpy(source->program->Parameters->ParameterValues[0], bits, sizeof(bits));
+        memcpy(source->ctx->FragmentProgram.Parameters[2], bits, sizeof(bits[0]));
+    }
+    _mesa_prepare_fast_program(source->fast);
+}
+
+static void
+gather(struct gl_program_fast *program, struct gl_fragment_snapshot *snapshot,
+       GLuint count, GLuint seed)
+{
+    GLfloat start[FRAG_ATTRIB_MAX][4], dx[FRAG_ATTRIB_MAX][4], dy[FRAG_ATTRIB_MAX][4];
+    struct gl_fragment_span_inputs planes;
+    GLuint lane, c, a;
+    memset(&planes, 0, sizeof(planes));
+    planes.start = (const GLfloat (*)[4]) start;
+    planes.stepX = (const GLfloat (*)[4]) dx;
+    planes.stepY = (const GLfloat (*)[4]) dy;
+    planes.available = ~0u;
+    for (lane = 0; lane < count; ++lane) {
+        memset(start, 0, sizeof(start)); memset(dx, 0, sizeof(dx)); memset(dy, 0, sizeof(dy));
+        start[FRAG_ATTRIB_WPOS][3] = 1 + .25f * lane;
+        dx[FRAG_ATTRIB_WPOS][3] = .03125f;
+        dy[FRAG_ATTRIB_WPOS][3] = -.015625f;
+        planes.facing = (GLfloat) ((lane + seed) & 1);
+        for (a = FRAG_ATTRIB_VAR0; a < FRAG_ATTRIB_VAR0 + 2; ++a)
+            for (c = 0; c < 4; ++c) {
+                start[a][c] = .125f * (seed + 2 * lane + c + a);
+                dx[a][c] = .0625f * (lane + c + 1);
+                dy[a][c] = -.03125f * (seed + c + 1);
+            }
+        if (snapshot) _mesa_snapshot_fragment_lane(snapshot, &planes, lane);
+        else _mesa_gather_fragment_packet_lane(program, &planes, lane);
+    }
+}
+
+#define SEEDS 7
+struct snapshot_worker {
+    struct gl_fragment_snapshot *snapshot;
+    const GLfloat (*expected)[4][4][4];
+    int failed, in_place;
+};
+
+static void
+worker_run(struct snapshot_worker *worker)
+{
+    GLuint repeat, seed, count;
+    for (repeat = 0; repeat < 30 && !worker->failed; ++repeat) {
+        struct gl_fragment_snapshot *copy = worker->in_place ? worker->snapshot :
+            _mesa_clone_fragment_snapshot(worker->snapshot);
+        if (!copy) { worker->failed = 1; return; }
+        for (seed = 0; seed < SEEDS; ++seed)
+            for (count = 1; count <= 4; ++count) {
+                GLfloat colors[4][4];
+                gather(NULL, copy, count, seed);
+                _mesa_execute_fragment_snapshot(copy, count, colors);
+                if (memcmp(colors, worker->expected[seed][count - 1], sizeof(colors)))
+                    worker->failed = 1;
+            }
+        if (!worker->in_place) _mesa_destroy_fragment_snapshot(copy);
+    }
+}
+
+#if defined(PTHREADS)
+static void *worker_main(void *data) { worker_run((struct snapshot_worker *) data); return NULL; }
+#elif defined(WIN32_THREADS)
+static DWORD WINAPI worker_main(void *data) { worker_run((struct snapshot_worker *) data); return 0; }
+#endif
+
+static int
+check_workers(struct gl_fragment_snapshot *snapshot,
+              const GLfloat expected[SEEDS][4][4][4], GLboolean shared)
+{
+    struct snapshot_worker workers[4];
+    GLuint i, started = 0;
+    int failed = 0;
+#if defined(PTHREADS)
+    pthread_t threads[4];
+#elif defined(WIN32_THREADS)
+    HANDLE threads[4];
+#endif
+    for (i = 0; i < 4; ++i) {
+        workers[i].snapshot = shared ? snapshot : _mesa_clone_fragment_snapshot(snapshot);
+        workers[i].expected = expected;
+        workers[i].failed = !workers[i].snapshot;
+        workers[i].in_place = shared && i == 0;
+        if (workers[i].failed) break;
+    }
+    if (i != 4) {
+        if (!shared)
+            while (i) _mesa_destroy_fragment_snapshot(workers[--i].snapshot);
+        _mesa_destroy_fragment_snapshot(snapshot);
+        return 1;
+    }
+    for (i = 0; i < 4; ++i) {
+#if defined(PTHREADS)
+        if (pthread_create(threads + i, NULL, worker_main, workers + i)) break;
+#elif defined(WIN32_THREADS)
+        threads[i] = CreateThread(NULL, 0, worker_main, workers + i, 0, NULL);
+        if (!threads[i]) break;
+#else
+        worker_run(workers + i);
+#endif
+        ++started;
+    }
+    /* Either delete the parent while independently owned children execute,
+     * or execute it while other threads clone its frozen uniform state. */
+    if (!shared) _mesa_destroy_fragment_snapshot(snapshot);
+    for (i = 0; i < started; ++i) {
+#if defined(PTHREADS)
+        pthread_join(threads[i], NULL);
+#elif defined(WIN32_THREADS)
+        WaitForSingleObject(threads[i], INFINITE);
+        CloseHandle(threads[i]);
+#endif
+        failed |= workers[i].failed;
+    }
+    if (shared) _mesa_destroy_fragment_snapshot(snapshot);
+    else for (i = 0; i < 4; ++i) _mesa_destroy_fragment_snapshot(workers[i].snapshot);
+    CHECK(started == 4 && !failed);
+    return 0;
+}
+
+static int
+lifecycle(GLboolean dynamic)
+{
+    struct source_program source;
+    struct gl_fragment_snapshot *snapshots[3];
+    GLfloat expected[3][SEEDS][4][4][4];
+    GLuint epoch, seed, count;
+    option("OSMESA_DISABLE_INPUT_PLANS", dynamic ? "0" : "1");
+    CHECK(!source_create(&source));
+    for (epoch = 0; epoch < 3; ++epoch) {
+        GLbitfield available = (1u << FRAG_ATTRIB_VAR0) | (1u << (FRAG_ATTRIB_VAR0 + 1));
+        if (epoch == 2) {
+            _mesa_destroy_fast_program(source.fast);
+            _mesa_kernel_cache_invalidate(source.program);
+            source.program->Instructions[8].Opcode = OPCODE_MUL;
+            source.fast = _mesa_create_fast_program(source.ctx, source.program, source.machine);
+            CHECK(source.fast);
+        }
+        source_uniforms(&source, epoch);
+        if (dynamic) available = 1u << (FRAG_ATTRIB_VAR0 + (epoch & 1));
+        CHECK(_mesa_fragment_packet_supported(source.fast, available));
+        CHECK(!_mesa_capture_fragment_snapshot(source.fast, 0));
+        snapshots[epoch] = _mesa_capture_fragment_snapshot(source.fast, available);
+        CHECK(snapshots[epoch]);
+        for (seed = 0; seed < SEEDS; ++seed)
+            for (count = 1; count <= 4; ++count) {
+                gather(source.fast, NULL, count, seed);
+                _mesa_execute_fragment_packet(source.fast, count, expected[epoch][seed][count - 1]);
+            }
+        /* Every failing allocation must release its acquired cache reference.
+         * Stop at the first complete capture, then repeat for cloning. */
+        {
+            int clone, budget;
+            for (clone = 0; clone < 2; ++clone) {
+                for (budget = 0; budget < 12; ++budget) {
+                    struct gl_fragment_snapshot *copy;
+                    allocation_budget = budget;
+                    copy = clone ? _mesa_clone_fragment_snapshot(snapshots[epoch]) :
+                        _mesa_capture_fragment_snapshot(source.fast, available);
+                    allocation_budget = -1;
+                    if (copy) { _mesa_destroy_fragment_snapshot(copy); break; }
+                }
+                CHECK(budget >= 3 && budget < 12);
+            }
+        }
+    }
+    CHECK(memcmp(expected[0], expected[1], sizeof(expected[0])));
+    CHECK(memcmp(expected[0], expected[2], sizeof(expected[0])));
+    source_destroy(&source);
+    for (epoch = 0; epoch < 3; ++epoch)
+        CHECK(!check_workers(snapshots[epoch], (const GLfloat (*)[4][4][4]) expected[epoch], epoch == 2));
+    return 0;
+}
+
+static int
+rejections(void)
+{
+    GLuint test;
+    option("OSMESA_DISABLE_INPUT_PLANS", "0");
+    for (test = 0; test < 5; ++test) {
+        struct source_program source;
+        struct gl_program *p;
+        struct prog_instruction *inst;
+        CHECK(!source_create(&source));
+        p = source.program;
+        inst = p->Instructions;
+        _mesa_destroy_fast_program(source.fast);
+        _mesa_kernel_cache_invalidate(p);
+        p->NumInstructions = 2;
+        instruction(inst, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+        inst[0].SrcReg[1].Index = FRAG_ATTRIB_VAR0 + 1;
+        if (test == 0) {
+            /* Texture callbacks cannot be captured without texture state. */
+            inst[0].Opcode = OPCODE_TEX;
+            inst[0].TexSrcTarget = TEXTURE_2D_INDEX;
+        } else if (test == 1) {
+            p->OutputsWritten = 1u << FRAG_RESULT_DEPR;
+            inst[0].DstReg.Index = FRAG_RESULT_DEPR;
+            inst[0].DstReg.WriteMask = WRITEMASK_Z;
+        } else if (test == 2) {
+            inst[0].SrcReg[0].Index = FRAG_ATTRIB_COL0;
+        } else if (test == 3) {
+            /* Computed derivatives require spatial helper invocations. */
+            inst[0].DstReg.File = PROGRAM_TEMPORARY;
+            inst[0].DstReg.Index = 0;
+            instruction(inst + 1, OPCODE_DDX, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+            inst[1].SrcReg[0].File = PROGRAM_TEMPORARY;
+            inst[1].SrcReg[0].Index = 0;
+            p->NumInstructions = 3;
+        } else {
+            inst[1] = inst[0];
+            instruction(inst, OPCODE_KIL, PROGRAM_UNDEFINED, 0, 0);
+            p->NumInstructions = 3;
+        }
+        instruction(inst + p->NumInstructions - 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        source.fast = _mesa_create_fast_program(source.ctx, p, source.machine);
+        if (test < 4) CHECK(source.fast && source.fast->kernel);
+        source_uniforms(&source, 0);
+        CHECK(!_mesa_capture_fragment_snapshot(source.fast, ~0u));
+        source_destroy(&source);
+    }
+    return 0;
+}
+
+static int
+uniform_branch(void)
+{
+    struct source_program source;
+    struct gl_fragment_snapshot *snapshot;
+    GLfloat expected[SEEDS][4][4][4];
+    GLuint seed, count;
+    option("OSMESA_DISABLE_INPUT_PLANS", "0");
+    CHECK(!source_create(&source));
+    _mesa_destroy_fast_program(source.fast);
+    _mesa_kernel_cache_invalidate(source.program);
+    instruction(source.program->Instructions + 6, OPCODE_MOV,
+                PROGRAM_TEMPORARY, 2, WRITEMASK_XYZW);
+    source.program->Instructions[6].SrcReg[0].File = PROGRAM_UNIFORM;
+    source.program->Instructions[6].SrcReg[0].Index = 0;
+    source.program->Instructions[9].SrcReg[0].File = PROGRAM_LOCAL_PARAM;
+    source.program->Instructions[9].SrcReg[0].Index = 1;
+    source.fast = _mesa_create_fast_program(source.ctx, source.program, source.machine);
+    CHECK(source.fast);
+    source_uniforms(&source, 1);
+    /* A varying program can select a uniform-only branch for this draw.
+     * Its empty active bindings must remain valid after copying/cloning. */
+    snapshot = _mesa_capture_fragment_snapshot(source.fast, 0);
+    CHECK(snapshot);
+    for (seed = 0; seed < SEEDS; ++seed)
+        for (count = 1; count <= 4; ++count) {
+            gather(source.fast, NULL, count, seed);
+            _mesa_execute_fragment_packet(source.fast, count, expected[seed][count - 1]);
+        }
+    source_uniforms(&source, 0);
+    CHECK(!_mesa_capture_fragment_snapshot(source.fast, 0));
+    source_destroy(&source);
+    CHECK(!check_workers(snapshot, (const GLfloat (*)[4][4][4]) expected, GL_TRUE));
+    return 0;
+}
+
+int main(void)
+{
+    option("OSMESA_SHADER_KERNEL", "1");
+    option("OSMESA_KERNEL_DUMP", NULL);
+    CHECK(!_mesa_capture_fragment_snapshot(NULL, ~0u));
+    CHECK(!_mesa_clone_fragment_snapshot(NULL));
+    _mesa_destroy_fragment_snapshot(NULL);
+    CHECK(!lifecycle(GL_FALSE));
+    CHECK(!lifecycle(GL_TRUE));
+    CHECK(!rejections());
+    CHECK(!uniform_branch());
+    printf("Fragment snapshots: uniform edits, replacement, deletion, allocation failures and worker clones passed\n");
+    return 0;
+}

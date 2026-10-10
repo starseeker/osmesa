@@ -6201,6 +6201,50 @@ the new fixture is clean under Valgrind, including leak checking. All
 with the enlarged buffers. The option remains opt-in because the original
 small-draw workload does not benefit and larger buffers cost memory.
 
+Independent fragment snapshots
+
+An internal snapshot interface now retains prepared pure-color packet
+shaders independently of their source program, adapter and GL context.
+It pins the immutable compiled kernel and copies scheduled uniform values,
+active input bindings and the interpolation plan. Each capture or clone
+owns its invocation scratch. Source uniform changes, program replacement
+and source destruction cannot change a captured draw's shader state.
+
+Capturing requires a prepared source and the existing packet admission
+proof. Only generic inputs, facing and supported analytic derivatives are
+eligible; textures, discard, depth outputs and spatial helper derivatives
+retain their existing paths. Allocation failure returns NULL and releases
+any acquired references. Capture must not overlap source mutation, and
+the source must remain alive until capture finishes.
+
+Independent clones may execute simultaneously. Cloning reads only frozen
+state, so it may also overlap execution of the source snapshot while that
+snapshot remains alive. Each execution needs its own snapshot, captured
+input planes and the submitting draw's floating-point environment. The
+interface does not capture framebuffer state or manage worker threads.
+
+The direct fixture changes local, environment and linked uniform values,
+replaces kernels, and frees every source allocation before checking packet
+results. It covers conditional and empty input plans, analytic derivatives,
+facing, exceptional floats, packet tails and allocation failures. Four
+threads execute independently owned clones, including cloning a snapshot
+while another thread executes it. Portable C, SSE2 and native kernels pass.
+The fixture passes ASan/UBSan, Valgrind leak checks, Helgrind and all eight
+rounding/flush-to-zero configurations. Clang compiles the new fixture and
+cache code, and its fixture passes all three executors. The thread checks
+ran on POSIX; the fixture's Windows branch has not been run here.
+All 232 JIT-build and 174 non-JIT-build tests pass.
+
+This is an ownership prerequisite for queuing work across draws; production
+rendering does not call it yet. A saved-parent/current comparison uses four
+alternating run pairs, native kernels, 512x512 output and CPU 2, with no
+concurrent builds, tests or debuggers. All 384 timed images match. Executed
+instruction counts are unchanged; median CPU reductions are -0.59% for
+authored GLSL, -0.66% for derivative GLSL and -0.09% for the classic control.
+No rendering speedup is claimed for this stage. Exported symbols remain
+the same 1,007. Draw-state capture, vertex ownership, resource lifetimes,
+queue ordering and synchronization remain before asynchronous rendering.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

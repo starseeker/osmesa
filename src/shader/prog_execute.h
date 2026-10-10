@@ -179,6 +179,35 @@ extern void
 _mesa_execute_fragment_packet(const struct gl_program_fast *program,
                               GLuint count, GLfloat colors[4][4]);
 
+/* Capture an already prepared pure-color packet program. Uniform values,
+ * active input bindings and executable code survive changes to, or deletion
+ * of, the source program, adapter and GL context. No live context, source
+ * program or adapter pointers remain. Keep the source alive during capture.
+ * Capture must not overlap preparation or mutation of the source.
+ * Rejection or allocation failure returns NULL without changing the source.
+ *
+ * Each snapshot also owns reusable invocation scratch. Use distinct captures
+ * or clones for simultaneous execution; their frozen draw state is identical.
+ * Gather lanes 0..count-1 before execution, with count in [1,4]. Each span
+ * must supply the captured input planes and reciprocal W. Supply the
+ * floating-point environment used by the submitting draw. A live snapshot
+ * can be cloned while executing: cloning reads only its frozen draw state.
+ * Keep that snapshot alive until cloning and its own execution complete. */
+struct gl_fragment_snapshot;
+extern struct gl_fragment_snapshot *
+_mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
+                                GLbitfield available);
+extern struct gl_fragment_snapshot *
+_mesa_clone_fragment_snapshot(const struct gl_fragment_snapshot *source);
+extern void
+_mesa_destroy_fragment_snapshot(struct gl_fragment_snapshot *snapshot);
+extern void
+_mesa_snapshot_fragment_lane(struct gl_fragment_snapshot *snapshot,
+    const struct gl_fragment_span_inputs *span, GLuint lane);
+extern void
+_mesa_execute_fragment_snapshot(struct gl_fragment_snapshot *snapshot,
+                                GLuint count, GLfloat colors[4][4]);
+
 /* Execute color-only kernels directly from planes, including texture stages.
  * The caller initializes the associated machine's sampler callbacks and
  * derivative planes for this span. Rejection leaves colors untouched. */

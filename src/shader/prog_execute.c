@@ -1934,6 +1934,96 @@ _mesa_execute_fragment_packet(const struct gl_program_fast *program,
                              (GLubyte *) colors, sizeof(colors[0]));
 }
 
+/* Containment lets the existing packet adapter supply identical arithmetic
+ * and scratch cleanup. Its VM instructions, machine and context stay NULL:
+ * only the independently owned pure-color packet interface is exposed. */
+struct gl_fragment_snapshot {
+    struct gl_program_fast program; /* First, for the ordinary destructor. */
+};
+
+struct gl_fragment_snapshot *
+_mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
+                                GLbitfield available)
+{
+    struct gl_fragment_snapshot *snapshot;
+    struct gl_program_fast *program;
+    const struct mesa_kernel *kernel;
+    GLuint i;
+    if (!_mesa_fragment_packet_supported(source, available) || !source->kernelCache)
+        return NULL;
+    snapshot = (struct gl_fragment_snapshot *) calloc(1, sizeof(*snapshot));
+    if (!snapshot) return NULL;
+    program = &snapshot->program;
+    kernel = program->kernel = source->kernel;
+    program->kernelCache = source->kernelCache;
+    _mesa_kernel_cache_retain(program->kernelCache);
+    program->kernelInputs = source->kernelInputs; /* Immutable kernel storage. */
+    program->kernelGatherSpan = GL_TRUE;
+    program->kernelValues = (GLfloat (*)[4]) calloc(kernel->count, sizeof(*program->kernelValues));
+    program->kernelSpanPlan = (struct fast_span_plan *) malloc(sizeof(*program->kernelSpanPlan));
+    if (!program->kernelValues || !program->kernelSpanPlan) goto fail;
+    /* Do not copy invocation scratch: only scheduled uniform values are
+     * immutable across executions, including when cloning a live snapshot. */
+    for (i = 0; i < kernel->uniform_count; ++i) {
+        const GLuint value = kernel->schedule[i];
+        memcpy(program->kernelValues[value], source->kernelValues[value],
+               sizeof(program->kernelValues[value]));
+    }
+    program->kernelSpanPlan->count = source->kernelSpanPlan->count;
+    program->kernelSpanPlan->facing = source->kernelSpanPlan->facing;
+    memcpy(program->kernelSpanPlan->inputs, source->kernelSpanPlan->inputs,
+           source->kernelSpanPlan->count * sizeof(source->kernelSpanPlan->inputs[0]));
+    if (source->kernelActiveInputs) {
+        const struct fast_kernel_inputs *inputs = source->kernelActiveInputs;
+        struct fast_kernel_inputs *copy;
+        struct mesa_kernel_input *groups;
+        GLuint *values;
+        copy = (struct fast_kernel_inputs *) malloc(sizeof(*copy) +
+            inputs->groupCount * sizeof(*groups) + inputs->count * sizeof(*values));
+        if (!copy) goto fail;
+        groups = (struct mesa_kernel_input *) (copy + 1);
+        values = (GLuint *) (groups + inputs->groupCount);
+        *copy = *inputs;
+        copy->groups = groups;
+        copy->values = values;
+        memcpy(groups, inputs->groups, inputs->groupCount * sizeof(*groups));
+        memcpy(values, inputs->values, inputs->count * sizeof(*values));
+        program->kernelActiveInputs = copy;
+    }
+    return snapshot;
+fail:
+    _mesa_destroy_fast_program(program);
+    return NULL;
+}
+
+struct gl_fragment_snapshot *
+_mesa_clone_fragment_snapshot(const struct gl_fragment_snapshot *source)
+{
+    /* Admission and input availability were already checked by capture.
+     * Frozen bindings cannot start reading another attribute afterward. */
+    return source ? _mesa_capture_fragment_snapshot(&source->program, ~0u) : NULL;
+}
+
+void
+_mesa_destroy_fragment_snapshot(struct gl_fragment_snapshot *snapshot)
+{
+    if (snapshot) _mesa_destroy_fast_program(&snapshot->program);
+}
+
+void
+_mesa_snapshot_fragment_lane(struct gl_fragment_snapshot *snapshot,
+    const struct gl_fragment_span_inputs *span, GLuint lane)
+{
+    _mesa_gather_fragment_packet_lane(&snapshot->program, span, lane);
+}
+
+void
+_mesa_execute_fragment_snapshot(struct gl_fragment_snapshot *snapshot,
+                                GLuint count, GLfloat colors[4][4])
+{
+    _mesa_execute_fragment_packet(&snapshot->program, count, colors);
+}
+
 GLboolean
 _mesa_kernel_fragment_span_supported(const struct gl_program_fast *program)
 {

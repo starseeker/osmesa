@@ -86,6 +86,30 @@ target_link_libraries(kernel_test ${M_LIBRARY} Threads::Threads)
 add_test(NAME osmesa_kernel COMMAND kernel_test)
 set_tests_properties(osmesa_kernel PROPERTIES ENVIRONMENT "OSMESA_KERNEL_JIT=0")
 
+# Include the production packet adapter in the fixture to inject allocation
+# failures without exposing private library entry points or allocator hooks.
+add_executable(fragment_snapshot_test fragment_snapshot_test.c
+  ../src/shader/prog_kernel.c ../src/shader/prog_kernel_cache.c
+  ../src/shader/prog_kernel_jit.c ../src/shader/prog_vertex_transform.c
+  ../src/shader/prog_instruction.c ../src/shader/slang/slang_library_noise.c
+  ../src/main/imports.c ../src/glapi/glthread.c)
+target_include_directories(fragment_snapshot_test PRIVATE
+  ../src/main ../src/glapi ../src/shader ../src/shader/slang)
+target_link_libraries(fragment_snapshot_test ${M_LIBRARY} Threads::Threads)
+add_test(NAME osmesa_fragment_snapshots_portable COMMAND fragment_snapshot_test)
+set_tests_properties(osmesa_fragment_snapshots_portable PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_KERNEL_SIMD=1;OSMESA_KERNEL_JIT=0")
+add_test(NAME osmesa_fragment_snapshots_sse2 COMMAND fragment_snapshot_test)
+set_tests_properties(osmesa_fragment_snapshots_sse2 PROPERTIES
+  ENVIRONMENT "OSMESA_KERNEL_JIT=0")
+if (OSMESA_ENABLE_SHADER_JIT)
+  target_compile_definitions(fragment_snapshot_test PRIVATE OSMESA_ENABLE_SHADER_JIT)
+  osmesa_use_shader_codegen(fragment_snapshot_test)
+  add_test(NAME osmesa_fragment_snapshots_native COMMAND fragment_snapshot_test)
+  set_tests_properties(osmesa_fragment_snapshots_native PROPERTIES
+    ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+endif ()
+
 # Exercise private parameter storage with tight allocations, without
 # exporting internal functions or requiring a rendering context.
 add_executable(parameter_test parameter_test.c

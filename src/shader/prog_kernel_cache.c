@@ -129,6 +129,16 @@ _mesa_kernel_cache_acquire(const struct gl_program *program,
 }
 
 void
+_mesa_kernel_cache_retain(struct mesa_kernel_cache_entry *entry)
+{
+    if (!entry) return;
+    _glthread_LOCK_MUTEX(kernel_cache_mutex);
+    ASSERT(entry->references);
+    ++entry->references;
+    _glthread_UNLOCK_MUTEX(kernel_cache_mutex);
+}
+
+void
 _mesa_kernel_cache_release(struct mesa_kernel_cache_entry *entry)
 {
     if (!entry) return;

@@ -177,6 +177,9 @@ extern void _mesa_kernel_cache_destroy(struct gl_program *program);
 extern struct mesa_kernel_cache_entry *
 _mesa_kernel_cache_acquire(const struct gl_program *program,
                             const struct mesa_kernel **kernel);
+/* The caller must already own a live reference. This does not revisit the
+ * source program, which may have been replaced or destroyed. */
+extern void _mesa_kernel_cache_retain(struct mesa_kernel_cache_entry *entry);
 extern void _mesa_kernel_cache_release(struct mesa_kernel_cache_entry *entry);
 
 #endif
