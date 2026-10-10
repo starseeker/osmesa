@@ -48,6 +48,8 @@ typedef struct {
     GLboolean PreparedVertices;
     GLboolean OffsetTrianglesDisabled;
     GLubyte *SavedVertexBuffer;
+    GLboolean FusedPreparedEmitDisabled;
+    unsigned long long FusedPreparedEmitBatches;
 } SScontext;
 
 #define SWSETUP_CONTEXT(ctx) ((SScontext *)ctx->swsetup_context)

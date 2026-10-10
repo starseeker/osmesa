@@ -81,7 +81,7 @@ static GLboolean search_fastpath_emit(struct tnl_clipspace *vtx)
 /***********************************************************************
  * Build codegen functions or return generic ones:
  */
-static void choose_emit_func(GLcontext *ctx, GLuint count, GLubyte *dest)
+static void prepare_emit_func(GLcontext *ctx)
 {
     struct vertex_buffer *VB = &TNL_CONTEXT(ctx)->vb;
     struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
@@ -119,7 +119,12 @@ static void choose_emit_func(GLcontext *ctx, GLuint count, GLubyte *dest)
     if (!vtx->emit)
 	vtx->emit = _tnl_generic_emit;
 
-    vtx->emit(ctx, count, dest);
+}
+
+static void choose_emit_func(GLcontext *ctx, GLuint count, GLubyte *dest)
+{
+    prepare_emit_func(ctx);
+    (GET_VERTEX_STATE(ctx))->emit(ctx, count, dest);
 }
 
 
@@ -392,6 +397,24 @@ void _tnl_build_vertices(GLcontext *ctx,
     vtx->emit(ctx, end - start,
 	      (GLubyte *)(vtx->vertex_buf +
 			  start * vtx->vertex_size));
+}
+
+/* The driver has proved that only its prepared triangle entry can consume
+ * these records. Keep ordinary emitter selection/cache state intact so a
+ * later fallback draw still emits unsnapped coordinates. Rejection emits
+ * ordinary records here, leaving only coordinate preparation to the caller. */
+GLboolean
+_tnl_build_prepared_vertices(GLcontext *ctx, GLuint start, GLuint end,
+                             GLboolean preserveWindowXY)
+{
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
+    GLubyte *dest = vtx->vertex_buf + (size_t) start * vtx->vertex_size;
+    update_input_ptrs(ctx, start);
+    if (vtx->emit == choose_emit_func) prepare_emit_func(ctx);
+    if (_tnl_emit_prepared_vertices(ctx, end - start, dest, preserveWindowXY))
+        return GL_TRUE;
+    vtx->emit(ctx, end - start, dest);
+    return GL_FALSE;
 }
 
 /* Emit VB vertices start..end to dest.  Note that VB vertex at

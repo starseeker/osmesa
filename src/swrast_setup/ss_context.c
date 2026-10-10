@@ -51,6 +51,7 @@ GLboolean
 _swsetup_CreateContext(GLcontext *ctx)
 {
     SScontext *swsetup = (SScontext *)calloc(1,sizeof(SScontext));
+    const char *disabled = getenv("OSMESA_DISABLE_FUSED_PREPARED_EMIT");
 
     if (!swsetup)
 	return GL_FALSE;
@@ -58,6 +59,7 @@ _swsetup_CreateContext(GLcontext *ctx)
     ctx->swsetup_context = swsetup;
 
     swsetup->NewState = ~0u;
+    swsetup->FusedPreparedEmitDisabled = disabled && disabled[0] && disabled[0] != '0';
     _swsetup_trifuncs_init(ctx);
 
     _tnl_init_vertices(ctx, ctx->Const.MaxArrayLockSize + 12,
@@ -253,8 +255,17 @@ static void
 build_prepared_vertices(GLcontext *ctx, GLuint start, GLuint end, GLuint newinputs)
 {
     TNLcontext *tnl = TNL_CONTEXT(ctx);
+    SScontext *swsetup = SWSETUP_CONTEXT(ctx);
     GLfloat *vertices;
-    _tnl_build_vertices(ctx, start, end, newinputs);
+    if (!swsetup->FusedPreparedEmitDisabled) {
+        if (_tnl_build_prepared_vertices(ctx, start, end, ctx->Polygon.OffsetFill)) {
+            swsetup->PreparedVertices = GL_TRUE;
+            ++swsetup->FusedPreparedEmitBatches;
+            return;
+        }
+    } else {
+        _tnl_build_vertices(ctx, start, end, newinputs);
+    }
     vertices = (GLfloat *)(tnl->clipspace.vertex_buf +
                            start * tnl->clipspace.vertex_size);
     SWSETUP_CONTEXT(ctx)->PreparedVertices =

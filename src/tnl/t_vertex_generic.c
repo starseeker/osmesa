@@ -33,6 +33,7 @@
 #include "t_vertex.h"
 #include "simple_list.h"
 #include <float.h>
+#include <limits.h>
 
 /* x87 float expressions may retain extended intermediates. Keep their
  * scalar arithmetic rather than introducing SSE rounding at each step. */
@@ -44,6 +45,22 @@
 #define MESA_VERTEX_EMIT_SIMD 1
 #else
 #define MESA_VERTEX_EMIT_SIMD 0
+#endif
+
+/* Prepared fixed coordinates must fit exactly in their float records.
+ * Retain the two-pass builder when contraction/reassociation could change
+ * the viewport result before snapping, or when C uses wider intermediates. */
+#if MESA_VERTEX_EMIT_SIMD && defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && \
+    !TRIANGLE_WALK_DOUBLE && FLT_RADIX == 2 && \
+    INT_MAX == 2147483647 && INT_MIN == (-2147483647 - 1) && \
+    FIXED_SHIFT >= SUB_PIXEL_BITS && \
+    FLT_MANT_DIG >= 31 - FIXED_SHIFT + SUB_PIXEL_BITS && \
+    !defined(__FMA__) && !defined(__FMA4__) && !defined(__FAST_MATH__) && \
+    !defined(__ASSOCIATIVE_MATH__) && !defined(__RECIPROCAL_MATH__) && \
+    !(defined(_MSC_VER) && (defined(__AVX2__) || defined(_M_FP_FAST)))
+#define MESA_VERTEX_PREPARED_EMIT 1
+#else
+#define MESA_VERTEX_PREPARED_EMIT 0
 #endif
 
 
@@ -1275,6 +1292,100 @@ emit_viewport_batch_attributes(GLcontext *ctx, GLuint count, GLubyte *v)
         a[j].inputptr = (GLubyte *) plan[j].input;
 }
 #endif
+
+#if MESA_VERTEX_PREPARED_EMIT
+/* Match FloatToFixed's sign-dependent half then truncation, rather than
+ * using the current SIMD rounding mode for integer conversion. Clear Z/W
+ * before all arithmetic and before conversion: unused 0.5 lanes would
+ * otherwise raise inexact even when both X/Y conversions are exact. */
+static INLINE __m128
+emit_prepared_position(__m128 position, __m128 xy, __m128 half,
+                       __m128 scale, __m128i snapMask)
+{
+    const __m128 shifted = _mm_add_ps(_mm_and_ps(position, xy), half);
+    const __m128 fixed = _mm_mul_ps(shifted, scale);
+    const __m128 positive = _mm_cmpge_ps(fixed, _mm_setzero_ps());
+    const __m128 bias = _mm_or_ps(_mm_and_ps(positive, _mm_set1_ps(0.5f)),
+                                _mm_andnot_ps(positive, _mm_set1_ps(-0.5f)));
+    const __m128 rounded = _mm_and_ps(_mm_add_ps(fixed, bias), xy);
+    const __m128i snapped = _mm_and_si128(_mm_cvttps_epi32(rounded), snapMask);
+    return _mm_or_ps(_mm_and_ps(_mm_cvtepi32_ps(snapped), xy),
+                     _mm_andnot_ps(xy, position));
+}
+
+/* The caller validates the exact packed map and disjoint inputs before any
+ * store. OFFSET and NR specialize the common layouts without adding a
+ * per-attribute callback or a separate read/rewrite of emitted positions. */
+#define EMIT_PREPARED_BATCH(NR, OFFSET, NAME) \
+static void NAME(GLcontext *ctx, GLuint count, GLubyte *v) \
+{ \
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx); \
+    struct tnl_clipspace_attr *a = vtx->attr; \
+    const GLubyte *input[NR]; \
+    GLuint strides[NR], i, j; \
+    const __m128 xyz = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1)); \
+    const __m128 xy = _mm_castsi128_ps(_mm_set_epi32(0, 0, -1, -1)); \
+    const __m128 half = _mm_set_ps(0, 0, -0.5f, 0.5f); \
+    const __m128 scale = _mm_set1_ps(FIXED_SCALE); \
+    const __m128i snapMask = _mm_set1_epi32(~((FIXED_ONE / (1 << SUB_PIXEL_BITS)) - 1)); \
+    const __m128 vpScale = _mm_set_ps(0, a[0].vp[10], a[0].vp[5], a[0].vp[0]); \
+    const __m128 vpBias = _mm_set_ps(0, a[0].vp[14], a[0].vp[13], a[0].vp[12]); \
+    for (j = 0; j < NR; ++j) { \
+        input[j] = a[j].inputptr; \
+        strides[j] = a[j].inputstride; \
+    } \
+    for (i = 0; i < count; ++i, v += vtx->vertex_size) { \
+        const __m128 position = emit_viewport_position((const GLfloat *) input[0], \
+                                                       4, vpScale, vpBias, xyz); \
+        if (OFFSET) _mm_storel_pi((__m64 *) (v + 16), position); \
+        _mm_storeu_ps((GLfloat *) v, emit_prepared_position(position, xy, half, scale, snapMask)); \
+        for (j = 1; j < NR; ++j) \
+            memcpy(v + (4 * j + OFFSET) * sizeof(GLfloat), input[j], 16); \
+        for (j = 0; j < NR; ++j) input[j] += strides[j]; \
+    } \
+    for (j = 0; j < NR; ++j) a[j].inputptr = (GLubyte *) input[j]; \
+}
+EMIT_PREPARED_BATCH(2, 0, emit_prepared_float1)
+EMIT_PREPARED_BATCH(3, 0, emit_prepared_float2)
+EMIT_PREPARED_BATCH(4, 0, emit_prepared_float3)
+EMIT_PREPARED_BATCH(5, 0, emit_prepared_float4)
+EMIT_PREPARED_BATCH(2, 2, emit_prepared_offset_float1)
+EMIT_PREPARED_BATCH(3, 2, emit_prepared_offset_float2)
+EMIT_PREPARED_BATCH(4, 2, emit_prepared_offset_float3)
+EMIT_PREPARED_BATCH(5, 2, emit_prepared_offset_float4)
+#undef EMIT_PREPARED_BATCH
+#endif
+
+GLboolean
+_tnl_emit_prepared_vertices(GLcontext *ctx, GLuint count, GLubyte *dest,
+                            GLboolean preserveWindowXY)
+{
+#if MESA_VERTEX_PREPARED_EMIT
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
+    static const tnl_emit_func ordinary[] = {emit_viewport_batch_float1,
+        emit_viewport_batch_float2, emit_viewport_batch_float3, emit_viewport_batch_float4};
+    static const tnl_emit_func prepared[2][4] = {
+        {emit_prepared_float1, emit_prepared_float2, emit_prepared_float3, emit_prepared_float4},
+        {emit_prepared_offset_float1, emit_prepared_offset_float2,
+         emit_prepared_offset_float3, emit_prepared_offset_float4}
+    };
+    const GLuint attributes = vtx->attr_count, extra = preserveWindowXY ? 2 : 0;
+    GLuint j;
+    if (sizeof(GLfixed) != 4 || count < 2 || attributes < 2 || attributes > 5 ||
+        vtx->emit != ordinary[attributes - 2] ||
+        vtx->vertex_size != (4 * attributes + extra) * sizeof(GLfloat))
+        return GL_FALSE;
+    for (j = 0; j < attributes; ++j)
+        if (vtx->attr[j].vertoffset != (4 * j + (j ? extra : 0)) * sizeof(GLfloat))
+            return GL_FALSE;
+    if (!emit_inputs_unaliased(vtx, count, dest)) return GL_FALSE;
+    prepared[preserveWindowXY != 0][attributes - 2](ctx, count, dest);
+    return GL_TRUE;
+#else
+    (void) ctx; (void) count; (void) dest; (void) preserveWindowXY;
+    return GL_FALSE;
+#endif
+}
 
 /* Use the codegen paths to select one of a number of hardwired
  * fastpaths.

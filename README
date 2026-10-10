@@ -6648,6 +6648,93 @@ These timing and profile binaries precede the separate float-blending fixes;
 the Obol consumer uses byte color buffers. The corrected build passes the
 same saved-image comparisons.
 
+Fused viewport emission and coordinate preparation
+
+Common compact GLSL triangle layouts now apply the viewport transform and
+prepare fixed X/Y in one emission loop. The driver retains its existing
+proof that only prepared triangle entries can consume these records.
+One to four full-float payload vectors use specialized SSE2 C emitters;
+polygon-offset layouts also retain the original window X/Y for slope
+calculation. Z, W and payload bits retain ordinary emission semantics.
+The selected ordinary emitter and its cache remain unchanged, so later
+fallback draws recreate unsnapped records normally.
+
+The fused emitter requires disjoint inputs and the exact packed layout.
+Short, aliased, converted, mixed or larger layouts use ordinary emission
+and the existing separate preparation pass. Wider intermediate precision,
+incompatible fixed formats, relaxed arithmetic and unsupported instruction
+sets retain that path too. OSMESA_DISABLE_FUSED_PREPARED_EMIT=1 selects it
+explicitly. This optimization applies to eligible ordinary draws as well
+as the experimental queue; the queue remains off by default. No new
+dependency, generated machine code or public API is required.
+
+The direct fixture uses ordinary emission plus the existing coordinate
+preparer as its oracle. Each of four channel/scalar variants passes 10,052
+exact comparisons, including full records, canaries, input cursors and FP
+exception flags. Prepared cases cover fixed-range and snapping boundaries,
+signed zeros and NaN payload copies, tight/padded/constant strides, all
+four rounding modes and both FTZ/DAZ settings. Repeated calls change the
+viewport, constant values and rounding without reselecting the emitter.
+Rejected layouts must leave output and cursors untouched. A fresh public
+worker fixture proves actual fused dispatch and exact reference images in
+all eight rounding/FTZ configurations, resetting its counters each time.
+
+All 248 JIT-build and 186 non-JIT-build tests pass. Four emitter, four
+float-blending and six worker tests pass ASan/UBSan and a fresh Clang build.
+Clang's emitter test targets use supported strict FP mode because the
+fixture observes exceptions and dynamic rounding. Its default mode gives
+64 exception-flag mismatches even with the saved parent implementation;
+records match, and production compiler flags remain unchanged.
+Supplemental allocation/thread/capture/quota failure probes also pass,
+including ASan/UBSan. Memcheck reports no errors or leaks for the 128
+submission-failure cases and the direct emitter fixture. The 168 CAD and
+80 scene-graph images match saved references, and Obol passes 474 render
+tests with six existing skips. Public exports remain at 1,007.
+
+Two final timing series switch only fusion in one context, checking
+context identity, selection, actual dispatch and exact saved images.
+Each uses nine configurations, 64 alternating-order pairs and three
+warmups per half, with native kernels and 512x512 output. Each passes all
+576 pairs and 1,152 timed images. Wall and process CPU include all workers;
+retired instructions count the caller only. Builds, tests and profiling
+finish before measurement. An initial prototype series is archived
+separately from the final implementation.
+
+With caller/workers pinned to separate physical cores, dense four-worker
+paired reductions versus separate preparation are:
+
+Normals / updates                  Wall time    Process CPU
+--------------------------------- ----------- -------------
+Authored / static                       6.49%         4.55%
+Authored / material                     7.11%         3.99%
+Derivative / static                     3.28%         0.62%
+Derivative / material                   4.13%         1.59%
+
+Both pair orders improve all dense medians. Only authored/material has a
+positive wall interquartile range; all dense CPU ranges cross zero. With
+threads free to move among the same four cores, dense wall medians improve
+4.54-8.80% and CPU medians 1.69-6.05%. All flexible-placement wall ranges
+cross zero; only authored/material has a positive CPU range. Caller
+instructions consistently fall 2.39-2.40% for authored normals and 1.14%
+for derivatives in both series. These results support less emission work
+and a modest dense benefit, with substantial timing variability.
+
+Serial-queue authored/derivative medians improve 2.83%/4.18% with fixed
+placement and 4.03%/3.06% with flexible placement. Both pair orders improve,
+but only the fixed-placement derivative ranges are positive. Small-scene
+wall/CPU ranges all cross zero; no consistent small-scene benefit is
+established. The unchanged classic control has essentially identical
+caller instructions and timing ranges crossing zero in both series.
+
+Four alternating parent/current pairs also check ordinary queue-disabled
+authored GLSL, derivative GLSL and classic rendering on CPU 2. All 24 runs
+and 384 timed images match saved hashes. Whole-process instructions,
+including startup and audits, fall 1.12%/0.49% for GLSL and change less than
+0.001% for classic. GLSL CPU medians improve about 0.88%; classic regresses
+1.09% in CPU and 1.51% in wall time. All timing interquartile ranges cross
+zero, so these controls establish reduced ordinary GLSL instruction work
+but not a reliable default-path frame-time gain.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -6662,12 +6749,11 @@ The next stages should address the costs the measurements leave exposed:
   Constant attributes and common viewport transforms are prepared once
   per emitter call. Eligible shader triangle lists now use packed vertex
   records, and eligible queued records are emitted into independently owned
-  storage. Evaluate combining viewport emission and coordinate preparation
-  before adding more passes. Component-level liveness and extending that
-  contract to other
-  raster/setup paths remain opportunities. Preserve
-  built-in outputs and potentially read inputs when relative addressing is
-  present.
+  storage. Common float layouts now combine viewport emission and coordinate
+  preparation. Extend that contract where measurements justify it;
+  component-level liveness and other raster/setup paths remain opportunities.
+  Preserve built-in outputs and potentially read inputs when relative
+  addressing is present.
 * Reduce legacy-VM branch and fetch overhead. Its generated code remains
   sensitive to unrelated rebuilds; use fixed workloads and counter
   comparisons to distinguish source improvements from build effects.

@@ -124,6 +124,12 @@ extern void _tnl_build_vertices(GLcontext *ctx,
 				GLuint end,
 				GLuint newinputs);
 
+/* For validated compact triangles only: emit snapped fixed X/Y as exact
+ * floats, preserving window X/Y in the two reserved words when requested.
+ * A false return emits ordinary records, requiring separate preparation. */
+extern GLboolean _tnl_build_prepared_vertices(GLcontext *ctx,
+    GLuint start, GLuint end, GLboolean preserveWindowXY);
+
 extern void _tnl_invalidate_vertices(GLcontext *ctx, GLuint newinputs);
 
 extern void _tnl_invalidate_vertex_state(GLcontext *ctx, GLuint new_state);
@@ -153,6 +159,10 @@ void _tnl_generic_interp(GLcontext *ctx,
 void _tnl_generic_emit(GLcontext *ctx,
 		       GLuint count,
 		       GLubyte *v);
+
+/* Try just the fused emitter. Rejection leaves output/cursors untouched. */
+GLboolean _tnl_emit_prepared_vertices(GLcontext *ctx, GLuint count,
+    GLubyte *dest, GLboolean preserveWindowXY);
 
 void _tnl_generate_hardwired_emit(GLcontext *ctx);
 

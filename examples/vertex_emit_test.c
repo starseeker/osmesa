@@ -12,8 +12,10 @@
 #include <string.h>
 #include "main/glheader.h"
 #include "main/context.h"
+#include "main/macros.h"
 #include "tnl/t_context.h"
 #include "tnl/t_vertex.h"
+#include "swrast/s_compact.h"
 #if defined(__SSE__) || defined(_M_X64) || \
     (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 1)
 #include <xmmintrin.h>
@@ -270,6 +272,153 @@ cleanup:
     return ok;
 }
 
+/* Use the existing two-pass emitter/preparer as the numerical oracle.
+ * Finite X/Y include half-integer conversion boundaries and signed-range
+ * extremes; W and payload copies include signaling NaNs and signed zero.
+ * Rejection must leave both output canaries and input cursors untouched. */
+static int
+compare_prepared(GLcontext *ctx[2], GLuint attributes, GLuint count,
+                 GLuint extra, GLuint strideMode, GLuint reject)
+{
+    static const GLfloat xy[][2] = {
+        {-.499755859375f, .500244140625f},
+        {-.499755859375f, .500244140625f},
+        {0, -0.0f}, {.5f, -.5f}, {-.5f, .5f},
+        {.000244140625f, -.000244140625f},
+        {32767.999f, -32767.999f}, {1048574.5f, -1048574.5f},
+        {-1048574.5f, 1048574.5f}, {.0625f, -.0625f}
+    };
+    static const uint32_t payload[] = {0x80000000, 0x7fc12345, 0x7f812345, 1, 0x3f800000};
+    GLfloat viewport[16] = {0};
+    GLfloat saved[5][4];
+    GLubyte *source[5] = {0}, *buffers[2] = {0}, *initial[2][5];
+    const GLuint record = (attributes * 4 + extra) * sizeof(GLfloat) + (reject == 1 ? 4 : 0);
+    const size_t bytes = (count + 1) * record + 64;
+    const GLuint prefix = 4;
+    const int savedRound = fegetround();
+    const GLfloat limit = (GLfloat) (INT_MAX / FIXED_ONE) - 1.0f;
+    GLuint side, j, n, c, pass;
+    int ok = 0, exceptions[2] = {0};
+    GLboolean want = count >= 2 && !reject;
+#if !SWRAST_PREPARED_GEOMETRY_PACKETS || defined(MESA_VERTEX_EMIT_SCALAR)
+    want = GL_FALSE;
+#endif
+    viewport[0] = viewport[5] = 1; viewport[10] = .125f;
+    disable_option("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", 0);
+    disable_option("OSMESA_DISABLE_CONSTANT_VERTEX_EMIT", 1);
+    disable_option("OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT", reject == 5);
+    for (side = 0; side < 2; ++side) {
+        struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx[side]);
+        memset(vtx, 0, sizeof(*vtx));
+        vtx->attr_count = attributes;
+        vtx->vertex_size = record;
+        buffers[side] = malloc(bytes);
+        if (!buffers[side]) goto cleanup;
+        memset(buffers[side], 0xcd, bytes);
+    }
+    for (j = 0; j < attributes; ++j) {
+        const GLuint stride = strideMode == 1 || (strideMode == 2 && j) ? 0 :
+                              strideMode == 3 ? 7 * sizeof(GLfloat) : 4 * sizeof(GLfloat);
+        source[j] = malloc((count ? count : 1) * (stride ? stride : 4 * sizeof(GLfloat)));
+        if (!source[j]) goto cleanup;
+        for (n = 0; n < (stride && count ? count : 1); ++n) {
+            GLfloat *in = (GLfloat *) (source[j] + n * stride);
+            if (!j) {
+                in[0] = xy[n % ARRAY_SIZE(xy)][0];
+                in[1] = xy[n % ARRAY_SIZE(xy)][1];
+                in[0] = CLAMP(in[0], -limit, limit);
+                in[1] = CLAMP(in[1], -limit, limit);
+                in[2] = .25f;
+                memcpy(in + 3, payload + (n + 2) % ARRAY_SIZE(payload), sizeof(GLfloat));
+            } else {
+                for (c = 0; c < 4; ++c)
+                    memcpy(in + c, payload + (n + c + j) % ARRAY_SIZE(payload), sizeof(GLfloat));
+            }
+        }
+        memcpy(saved[j], source[j], sizeof(saved[j]));
+        for (side = 0; side < 2; ++side) {
+            struct tnl_clipspace_attr *a = (GET_VERTEX_STATE(ctx[side]))->attr + j;
+            a->format = j ? EMIT_4F : EMIT_4F_VIEWPORT;
+            a->vertoffset = (4 * j + (j ? extra : 0)) * sizeof(GLfloat);
+            if (reject == 2 && j == 1) a->vertoffset -= 4;
+            a->vertattrsize = 4 * sizeof(GLfloat);
+            a->inputsize = 4;
+            a->inputstride = stride;
+            a->inputptr = reject == 3 && j == 1 ? buffers[side] + prefix : source[j];
+            a->insert = _tnl_format_info[a->format].insert;
+            a->emit = a->insert[3];
+            a->vp = reject == 4 ? (const GLfloat *) buffers[side] : viewport;
+            initial[side][j] = a->inputptr;
+        }
+    }
+    for (side = 0; side < 2; ++side) {
+        struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx[side]);
+        const GLuint chunks = !reject && count >= 4 ? 2 : 1;
+        GLuint first = 0;
+        _tnl_generate_hardwired_emit(ctx[side]);
+        viewport[12] = 0;
+        if (savedRound != -1) fesetround(savedRound);
+#if defined(FE_ALL_EXCEPT)
+        feclearexcept(FE_ALL_EXCEPT);
+#endif
+        for (pass = 0; pass < chunks; ++pass) {
+            const GLuint current = chunks == 1 ? count : pass ? count - first : count / 2;
+            GLubyte *out = buffers[side] + prefix + first * record;
+            GLboolean emitted = GL_FALSE;
+            if (side) {
+                emitted = _tnl_emit_prepared_vertices(ctx[side], current, out, extra != 0);
+                if (emitted != want) goto cleanup;
+                if (!emitted) {
+                    for (j = 0; j < attributes; ++j)
+                        if (vtx->attr[j].inputptr != initial[side][j] + (size_t) first * vtx->attr[j].inputstride)
+                            goto cleanup;
+                    for (n = 0; n < current * record; ++n)
+                        if (out[n] != 0xcd) goto cleanup;
+                }
+            }
+            if (reject) {
+                for (n = 0; n < bytes; ++n)
+                    if (buffers[side][n] != 0xcd) goto cleanup;
+                continue;
+            }
+            if (!emitted) {
+                (vtx->emit ? vtx->emit : _tnl_generic_emit)(ctx[side], current, out);
+                if (!sw_prepare_compact_coordinates((GLfloat *) out, record / sizeof(GLfloat),
+                                                     current, extra != 0)) goto cleanup;
+            }
+            first += current;
+            /* The second call reuses the selected emitter after changing
+             * viewport, constant input values and rounding controls. */
+            if (chunks == 2 && !pass) {
+                const GLfloat changed[4] = {.125f, .25f, .5f, 1};
+                viewport[12] = .125f;
+                for (j = 0; j < attributes; ++j)
+                    if (!vtx->attr[j].inputstride) memcpy(source[j], changed, sizeof(changed));
+#if defined(FE_UPWARD) && defined(FE_DOWNWARD)
+                if (fesetround(savedRound == FE_UPWARD ? FE_DOWNWARD : FE_UPWARD)) goto cleanup;
+#endif
+            }
+        }
+#if defined(FE_ALL_EXCEPT)
+        exceptions[side] = fetestexcept(FE_ALL_EXCEPT);
+#endif
+        if (reject) continue;
+        for (j = 0; j < attributes; ++j)
+            if (vtx->attr[j].inputptr != initial[side][j] + (size_t) count * vtx->attr[j].inputstride)
+                goto cleanup;
+        for (j = 0; j < attributes; ++j)
+            memcpy(source[j], saved[j], sizeof(saved[j]));
+    }
+    ok = memcmp(buffers[0], buffers[1], bytes) == 0 && exceptions[0] == exceptions[1];
+cleanup:
+    if (savedRound != -1) fesetround(savedRound);
+    if (!ok) fprintf(stderr, "prepared emission mismatch: attrs=%u count=%u extra=%u stride=%u reject=%u flags=%x/%x\n",
+                     attributes, count, extra, strideMode, reject, exceptions[0], exceptions[1]);
+    for (j = 0; j < attributes; ++j) free(source[j]);
+    free(buffers[0]); free(buffers[1]);
+    return ok;
+}
+
 int main(void)
 {
     static const GLuint counts[] = {0, 1, 2, 3, 4, 7, 16, 37};
@@ -348,6 +497,39 @@ int main(void)
             ++comparisons;
         }
         nextSseRounding = ~0u;
+    }
+#endif
+    /* The scalar build deliberately retains ordinary emission/preparation.
+     * All other adapters must actually dispatch the fused common layouts. */
+#if SWRAST_PREPARED_COMPACT_COORDS && defined(FE_TONEAREST) && \
+    defined(FE_UPWARD) && defined(FE_DOWNWARD) && defined(FE_TOWARDZERO)
+    {
+        const int saved = fegetround();
+        const int rounds[] = {FE_TONEAREST, FE_UPWARD, FE_DOWNWARD, FE_TOWARDZERO};
+#if TEST_SSE_ROUNDING
+        const unsigned savedSse = _mm_getcsr();
+#endif
+        GLuint r, ftz, extra, reject;
+        for (r = 0; r < ARRAY_SIZE(rounds); ++r) for (ftz = 0; ftz < 2; ++ftz) {
+            if (fesetround(rounds[r])) return 1;
+#if TEST_SSE_ROUNDING
+            _mm_setcsr((_mm_getcsr() & ~0x8040u) | (ftz ? 0x8040u : 0));
+#endif
+            for (a = 2; a <= 5; ++a) for (extra = 0; extra <= 2; extra += 2)
+                for (n = 0; n < ARRAY_SIZE(counts); ++n) for (stride = 0; stride < 4; ++stride) {
+                    ok &= compare_prepared(ctx, a, counts[n], extra, stride, 0);
+                    ++comparisons;
+                }
+            for (reject = 1; reject <= 5; ++reject)
+                for (extra = 0; extra <= 2; extra += 2) {
+                    ok &= compare_prepared(ctx, 3, 7, extra, 0, reject);
+                    ++comparisons;
+                }
+        }
+        if (saved != -1) fesetround(saved);
+#if TEST_SSE_ROUNDING
+        _mm_setcsr(savedSse);
+#endif
     }
 #endif
     for (side = 0; side < 2; ++side) {

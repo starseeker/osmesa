@@ -11,11 +11,13 @@
 #include "OSMesa/osmesa.h"
 #include "vbo/vbo_context.h"
 #include "tnl/t_context.h"
+#include "swrast_setup/ss_context.h"
 
 static unsigned long long queued_batches;
 static unsigned peak_batches;
 static unsigned long long parallel_drains, parallel_jobs;
 static unsigned long long owned_vertex_batches;
+static unsigned long long fused_prepared_batches;
 #ifndef RASTER_REQUIRE_WORKERS
 #define RASTER_REQUIRE_WORKERS 0
 #endif
@@ -28,6 +30,9 @@ static void checked_destroy(OSMesaContext osmesa)
     parallel_drains += sw->RasterParallelDrains;
     parallel_jobs += sw->RasterParallelJobs;
     owned_vertex_batches += sw->RasterOwnedVertexBatches;
+    fused_prepared_batches += SWSETUP_CONTEXT(context)->FusedPreparedEmitBatches;
+    if (SWSETUP_CONTEXT(context)->FusedPreparedEmitDisabled &&
+        SWSETUP_CONTEXT(context)->FusedPreparedEmitBatches) abort();
     if (sw->RasterVertexStorage) abort();
     if (sw->RasterQueuePeak > peak_batches) peak_batches = sw->RasterQueuePeak;
     OSMesaDestroyContext(osmesa);
@@ -475,6 +480,18 @@ int main(void)
            queued_batches,peak_batches,2*BARRIER_COUNT+2);
     printf("Parallel drains %llu; band jobs %llu\n",parallel_drains,parallel_jobs);
     printf("Queued batches using emitted vertex storage: %llu\n",owned_vertex_batches);
+    printf("Fused prepared vertex batches: %llu\n",fused_prepared_batches);
+#if SWRAST_PREPARED_GEOMETRY_PACKETS && !defined(MESA_VERTEX_EMIT_SCALAR)
+    {
+        const char *fused = getenv("OSMESA_DISABLE_FUSED_PREPARED_EMIT");
+        const char *viewport = getenv("OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT");
+        const char *floating = getenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT");
+        if (!(fused && fused[0] && fused[0] != '0') &&
+            !(viewport && viewport[0] && viewport[0] != '0') &&
+            !(floating && floating[0] && floating[0] != '0') && !fused_prepared_batches)
+            return 1;
+    }
+#endif
     free(reference); free(actual); free(a); free(b);
     return 0;
 }
