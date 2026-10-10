@@ -60,7 +60,11 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
             dst->step = span->stepX[leaf->attribute][leaf->component];
             dst->dy = span->stepY[leaf->attribute][leaf->component];
             dst->fixed = fixedQ && fast_span_fixed(dst->current, dst->step);
-            memcpy(dst->value, leaf->value, sizeof(dst->value));
+            /* Copy the fixed-size mapping inline. A fortified memcpy here
+             * can require a checked call for every dynamically indexed leaf. */
+            dst->value[0] = leaf->value[0];
+            dst->value[1] = leaf->value[1];
+            dst->value[2] = leaf->value[2];
         }
     } else {
         /* Validate and bind every leaf before writing colors. The small plan

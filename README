@@ -6937,6 +6937,77 @@ support a modest CPU/work reduction on eligible queued temple spans, not
 a general timing improvement or a speedup on the default renderer. The
 experimental raster queue remains disabled by default.
 
+Inline cached span-index copies
+
+The cached span binder now copies its three input/DDX/DDY indexes with
+scalar assignments. On the measured fortified GCC build, the old 12-byte
+memcpy needs runtime object-size calculations and a checked library call
+for every live leaf. Both fixed-Q and varying-Q setup loops now inline the
+copy; disassembly has zero __memcpy_chk calls instead of two. The local
+interpolant layout, fallback binder, compaction and arithmetic stay the
+same. This is portable C, with no new allocation, API, ISA or dependency.
+Compilers that already inline the old copy may have little to gain.
+
+A separate prototype borrowed pointers to the adapter's index mappings.
+It improved short spans, but added 0.72-1.65% instructions on 128/512-pixel
+spans through repeated indirection. That prototype was discarded; its
+source, counters and exact-result checks are retained separately.
+
+The final component comparison uses the previous stage's four-component
+synthetic spans, saved a21b8d8 helper, native kernel, eight fixed/varying-Q
+cases and 64 alternating pairs per case. Native code must be present;
+outputs compare outside timing and counters must not multiplex. Each half
+has 300 warmup calls and 1,000 measured calls on CPU 2. For 16/32/128/512
+pixels, fixed/varying instruction reductions are 7.132/7.121%, 3.985/3.889%,
+1.092/1.044% and 0.280/0.266%. Cycle medians improve 4.46/4.60%, 2.75/2.10%
+and 0.86/0.18% through 128 pixels, with positive interquartile ranges and
+both pair orders. At 512 pixels, fixed-Q cycles improve 0.24% with a range
+crossing zero; varying-Q cycles regress 0.28% with a negative range. CPU
+ranges mostly cross zero. These are synthetic component results, not
+full-renderer improvements.
+
+Two final frame series compare the saved a21b8d8 library with the new GCC
+build, using the preceding stage's 14 configurations, four alternating
+pairs, 24 frames, six-state camera/material cycles, post-affinity warmups
+and 512x512 output. Fixed and flexible placement use CPUs 1-4. Wall time,
+whole-process CPU time and instructions across every live render thread
+are measured; image comparisons are outside timing. Counters cannot
+multiplex, and parallel GLSL requires three background workers. Builds,
+tests and other captures finish first. All 224 runs and 5,376 timed images
+remain exact. Dense queued temple median reductions:
+
+Normals       Fixed wall  Flexible wall  Fixed CPU  Flexible CPU  Instructions
+------------- ----------- -------------- ---------- ------------- ------------
+Authored           2.01%          1.17%      3.07%         2.93%       3.591%
+Derivative         1.31%          1.40%      2.73%         2.30%       4.734%
+
+Authored temple wall/CPU interquartile ranges improve in both series.
+Derivative ranges improve for fixed-placement CPU, but cross zero for
+flexible CPU and both wall series. Both pair-order CPU medians improve in
+all four cases. Small queued temple instruction reductions are 2.339/2.630%
+and CPU medians improve 1.57-2.97%, with positive CPU ranges in both series.
+Dense park-bench instructions fall 0.393/0.609%, with mixed CPU timings;
+procedural controls fall only 0.138/0.189%. Default-path instructions
+change by less than 0.029%, and classic controls remain effectively equal.
+Default derivative temple wall/CPU regress 2.65% in fixed placement but
+only 0.15% in flexible placement, whose range crosses zero. Default
+derivative park-bench CPU regresses 0.78% in flexible placement; fixed
+placement is mixed. Unchanged classic wall medians also move by as much
+as 1.12%. This establishes reduced work and a scoped queued-temple gain,
+not a general default-renderer speedup. The queue remains experimental
+and disabled by default.
+
+All 100 focused tests pass: 27 each for GCC/JIT, Clang and ASan/UBSan, plus
+19 without JIT. They cover direct interpolation, plan toggles, conditional
+input liveness, textures, worker snapshots and reference preparation paths.
+All 151,200 direct comparisons pass across GCC, Clang and sanitizer builds
+with native, SSE2, portable and uncached bindings. Complete colors, scratch,
+canaries, inputs and FP flags match a21b8d8 under all rounding/FTZ settings.
+All 33 optional consumer tests pass. Another 336 CAD runs retain 2,352 exact
+timed images and match the saved parent hashes. Obol passes 474 render
+tests with six existing skips. Sanitizer checks disable sandbox leak
+scanning; Windows execution is untested.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
