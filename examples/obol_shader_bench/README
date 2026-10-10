@@ -123,3 +123,79 @@ color input, so it can skip fragment arithmetic entirely. Its native
 request therefore means a native vertex kernel and the proven fragment
 pass-through; it does not generate a needless native fragment invocation.
 This is an intended specialization and a useful best-case control.
+
+Compiled CAD assembly benchmark
+===============================
+
+The same optional build also produces obol_cad_bench. It renders through
+SoCADAssembly itself, including Obol's vertex and fragment shaders,
+per-instance model/normal/color uniforms, retained VBOs and polygon offset.
+It uses three shared, closed bevelled bushing meshes, repeated with different
+rotations, nonuniform scales and colors. This is procedural CAD geometry;
+it does not measure file import, arbitrary customer assemblies or streaming.
+
+  LD_LIBRARY_PATH=/path/to/osmesa-build/src \
+    OSMESA_SHADER_KERNEL=1 OSMESA_KERNEL_JIT=1 \
+    /tmp/obol-shader-bench/obol_cad_bench \
+    --route glsl --normals authored --updates material \
+    --segments 128 --instances 16 --size 512 \
+    --frames 30 --warmup 3 --output assembly
+
+--route selects glsl or classic. Both explicitly use the retained VBO tier;
+the benchmark sets OBOL_CAD_SOFTWARE_GLSL to match the route and disables
+OBOL_CAD_FLAT_SHADED and OBOL_CAD_INDIRECT. This isolates the two software
+pipelines instead of comparing different geometry batching policies. GLSL
+lighting runs per fragment; classic lighting runs per vertex. Their images
+and arithmetic need not match, so ratios are application timings rather
+than equal-work shader overhead.
+
+--normals authored supplies radial/chamfer normals with hard profile edges.
+--normals face omits normals, selecting Obol's derivative-normal shader on
+the GLSL route. --segments is angular tessellation (8..512). --instances
+counts copies on each axis (1..32); there are 16 * segments * instances^2
+submitted triangles. Instances retain the complete mesh, with subpixel
+replacement disabled. Camera, light and geometry remain fixed in timing.
+
+--updates static measures unchanged warm frames. --updates material
+alternates all occurrence colors between two prebuilt palettes every frame,
+including the first timed frame. Applying the style update and rendering
+both belong to the measured interval. Image comparison happens afterward.
+This measures the public material-edit path, including Obol's scene and
+uniform updates, without rebuilding the immutable meshes.
+
+Validation is part of every invocation:
+
+* Audited frames require retained tier 1, an exact public work report, and
+  the expected occurrence and submitted-triangle counts.
+* At actual indexed/array triangle submission, GLSL requires an active,
+  linked program with the expected directional fragment source. The source
+  is captured at link time because Obol detaches shader objects afterward.
+  Classic requires no active program. This rejects silent fallback as well
+  as Obol's alternate diagnostic shaders.
+* Both palettes must produce substantial foreground coverage and different
+  images. Returning to the initial palette must restore the exact image.
+* Every timed frame must match its palette's reference image, followed by
+  audited renders of both states. --output PREFIX writes PREFIX-0.ppm and
+  PREFIX-1.ppm; both hashes are printed even without image files.
+
+The draw/link audit temporarily replaces entries in Obol's private GL
+dispatch table around this standalone consumer's assembly traversal.
+Original entries are restored afterward; timed frames install no hooks and
+issue no audit GL queries. Source/build compatibility therefore includes
+src/glue/glp.h and the generated src/config.h, besides CadShaderSources.
+No audit hook or C++ dependency is added to the osmesa library. The audit is
+for this single-threaded, single-context benchmark only.
+
+first_ms includes context creation, Obol's capability probe, shader linking,
+geometry preparation and source capture, so it is a diagnostic setup time.
+Warm median_ms/min_ms/max_ms include getBuffer() and, in material mode, the
+style update. offset_draws reports audited draws with polygon offset;
+this state is relevant when interpreting compact-vertex eligibility.
+Executor settings and timing precautions above apply to both benchmarks.
+
+The optional project's CTest suite exercises both routes, both normal modes
+and both update modes. Run it with ctest --test-dir /tmp/obol-shader-bench
+--output-on-failure. These small cases check the audit and state transitions;
+use larger scenes and cross-executor image comparisons before drawing
+performance conclusions. A debug/sanitizer osmesa build also exercises the
+matrix-storage assertions reached by Obol's actual vertex programs.

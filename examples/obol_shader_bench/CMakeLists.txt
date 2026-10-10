@@ -11,16 +11,38 @@ set(OSMESA_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../include" CACHE PATH
 find_library(OBOL_LIBRARY NAMES Obol-swrast
     PATHS "${OBOL_BUILD_DIR}/lib" NO_DEFAULT_PATH)
 if(NOT EXISTS "${OBOL_SOURCE_DIR}/src/cad/CadShaderSources.h" OR
+   NOT EXISTS "${OBOL_SOURCE_DIR}/src/glue/glp.h" OR
+   NOT EXISTS "${OBOL_BUILD_DIR}/src/config.h" OR
    NOT EXISTS "${OBOL_BUILD_DIR}/include/Inventor/system/gl-headers.h" OR
    NOT OBOL_LIBRARY OR NOT EXISTS "${OSMESA_LIBRARY}")
     message(FATAL_ERROR "Set OBOL_SOURCE_DIR, OBOL_BUILD_DIR and OSMESA_LIBRARY")
 endif()
 
 add_executable(obol_shader_bench main.cpp)
-target_compile_features(obol_shader_bench PRIVATE cxx_std_17)
-target_compile_definitions(obol_shader_bench PRIVATE USE_MGL_NAMESPACE)
-set_target_properties(obol_shader_bench PROPERTIES CXX_EXTENSIONS OFF)
-target_include_directories(obol_shader_bench PRIVATE
-    "${OBOL_BUILD_DIR}/include" "${OBOL_SOURCE_DIR}/include"
-    "${OBOL_SOURCE_DIR}/src" "${OSMESA_INCLUDE_DIR}")
-target_link_libraries(obol_shader_bench PRIVATE "${OBOL_LIBRARY}" "${OSMESA_LIBRARY}")
+add_executable(obol_cad_bench cad.cpp)
+foreach(benchmark obol_shader_bench obol_cad_bench)
+    target_compile_features(${benchmark} PRIVATE cxx_std_17)
+    target_compile_definitions(${benchmark} PRIVATE USE_MGL_NAMESPACE)
+    set_target_properties(${benchmark} PROPERTIES CXX_EXTENSIONS OFF)
+    target_include_directories(${benchmark} PRIVATE
+        "${OBOL_BUILD_DIR}/include" "${OBOL_SOURCE_DIR}/include"
+        "${OBOL_SOURCE_DIR}/src" "${OSMESA_INCLUDE_DIR}")
+    target_link_libraries(${benchmark} PRIVATE "${OBOL_LIBRARY}" "${OSMESA_LIBRARY}")
+endforeach()
+# The CAD draw audit uses Obol's private dispatch table only outside timing.
+target_compile_definitions(obol_cad_bench PRIVATE OBOL_INTERNAL)
+target_include_directories(obol_cad_bench PRIVATE "${OBOL_BUILD_DIR}/src")
+
+include(CTest)
+if(BUILD_TESTING)
+    foreach(route glsl classic)
+        foreach(normals authored face)
+            foreach(updates static material)
+                add_test(NAME cad_${route}_${normals}_${updates}
+                    COMMAND obol_cad_bench --route ${route} --normals ${normals}
+                        --updates ${updates} --segments 16 --instances 2
+                        --size 128 --frames 3 --warmup 1)
+            endforeach()
+        endforeach()
+    endforeach()
+endif()

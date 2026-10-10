@@ -5413,13 +5413,88 @@ ten further repetitions and a sanitizer run. No cause was established for
 that isolated failure; it is not counted as an initially clean suite.
 
 
+Compiled Obol CAD assembly baseline
+
+The separate Obol consumer build now provides obol_cad_bench alongside the
+original scene-graph shader benchmark. It exercises SoCADAssembly's actual
+retained VBO renderer and shaders with three shared bevelled bushing parts,
+per-instance rotations/nonuniform scales/colors, authored or derivative
+normals, and either static frames or alternating material edits. It uses
+procedural geometry, not imported customer models. Both GLSL and classic
+select the retained tier; other batching tiers are explicitly disabled.
+The osmesa library keeps its C-only, self-contained build.
+
+Tier 1 alone permits silent fixed-function fallback. The benchmark instead
+audits actual draw submissions and captures the expected fragment source
+at link time, before Obol detaches shader objects. Every audited triangle
+must use the expected linked program (or no program for classic). Exact
+public work reports, occurrence counts, changed/restored material images
+and every timed frame are checked. Audit dispatch entries are restored
+outside audited traversals, and never installed during timing. Optional
+PPM output preserves both material states. Details and commands are in
+examples/obol_shader_bench/README.
+
+Across 84 runs, 168 output images match exactly within each scene/normal/
+route across static/material updates and all six GLSL executor settings.
+The three sizes submit 128, 8,192 and 524,288 triangles. The eight consumer
+CTest cases pass with JIT, without JIT and with ASan/UBSan after the matrix
+fixes. LeakSanitizer cannot operate in this sandbox; a separate Valgrind
+material-edit run reports zero errors and no lost allocations. Clang builds
+both consumers with -Wall -Wextra -Werror. Injecting Obol's normal-debug
+shader correctly fails the source audit.
+
+A debugger confirms native fragment execution and ordinary offset setup,
+with compact/prepared vertices both disabled. All audited CAD draws use
+polygon offset, a state excluded from the current batch/compact contract.
+Separate dense-scene counters record 555,678 gathered spans for 575,235
+fragments, about 1.04 fragments per span, including the audit and warmup
+frames. Short-span packet utilization remains another opportunity.
+
+Cycle profiles use CPU 5 of the i7-8700K, GCC 13.3 at -O3, 512x512 and
+120 timed frames, with no overlapping builds, tests or debuggers. They
+include setup, source audits and warmups. Dense authored-normal static
+samples attribute 33.05% to shader_triangle, 19.80% to triangle_offset_rgba,
+6.14% to viewport emission and 4.25% to clipping tests. Material edits give
+33.87%/18.88% for the first two functions; derivative normals give
+31.07%/18.88%. The short small-scene profile contains substantial shader
+compilation and does not establish warm-frame cost proportions.
+
+Six alternating timing repetitions use the same CPU/resolution, three
+warmups and 24 timed frames per case. Each material update is inside its
+frame measurement; comparison with that state's image is outside. All
+2,304 timed frames and both output hashes per run remain exact. Dense
+524,288-triangle warm-frame medians of run medians, in milliseconds:
+
+Route / normals                            Static     Material edits
+--------------------------------------- ---------- ------------------
+GLSL native / authored                       56.27              55.90
+GLSL native / derivative                     49.55              49.33
+Classic / authored                           55.65              48.85
+Classic / generated face                     47.13              45.44
+
+These are noisy application baselines, not optimization speedups or an
+estimate of material-edit overhead. Authored GLSL static run medians span
+44.86-76.34 ms, and classic 48.20-74.85 ms; even unaffected states vary
+substantially. The smaller 8,192-triangle static GLSL authored/derivative
+medians are 5.16/7.30 ms, with classic 4.18/3.48 ms and similarly broad
+ranges. Classic evaluates lighting at vertices, while GLSL evaluates it
+per fragment; their images and work differ.
+
+The profiles identify a concrete next optimization: preserve polygon
+slope/offset depth semantics while bringing eligible offset triangles
+into the batched, compact path. Setup can also avoid work for triangles
+that coverage/facing tests reject. This needs exact depth/stencil and
+image comparisons; simply disabling polygon offset would change the
+consumer's rendering contract. Imported models, moving views and other
+CAD tiers remain additional consumer coverage to add.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
   and sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
   Larger dynamic loops and varying array addresses still retain the VM.
-* Extend the shaded consumer to CAD assemblies, imported models and state
-  changes; keep active execution checks and image comparisons.
+* Extend the CAD consumer to imported models, moving views and other render
+  tiers; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
   unused generic exports, and proven constant outputs retain zero stride.
   Indexed splitting now retains more nearby vertices and mixes index bits
