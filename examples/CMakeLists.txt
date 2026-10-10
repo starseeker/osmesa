@@ -38,6 +38,9 @@ add_test(NAME osmesa_shader_point_size_portable COMMAND shader_point_size_test)
 set_tests_properties(osmesa_shader_point_size_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_minilua_table_keys
+    COMMAND "${_osmesa_minilua_command}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/minilua_table_test.lua")
   add_test(NAME osmesa_shader_point_size_native COMMAND shader_point_size_test)
   set_tests_properties(osmesa_shader_point_size_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")

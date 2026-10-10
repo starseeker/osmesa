@@ -7213,6 +7213,35 @@ claim. The retained change establishes a small instruction reduction for
 eligible queued spans and a short-span component gain. The experimental
 raster queue remains disabled by default.
 
+Guard numeric table keys in the vendored build generator
+
+Minilua now checks INT_MIN/INT_MAX before converting a numeric table key
+to int in both array-index selection and numeric-key lookup. Representable
+integer keys retain their fast path; large finite values, infinities and
+fractional keys retain hash-table behavior. NaN insertion still raises the
+ordinary Lua error. The checks use existing standard C limits and add no
+dependency. This is a build-host portability fix, with no shader runtime
+or generated-source contract change.
+
+The new semantic Lua regression covers integer boundaries, fractional and
+large keys, infinities, signed zero, NaN rejection, table growth, traversal,
+updates and deletion. Strict UBSan rejects the original lookup conversion;
+a lookup-only fix then exposes the unsafe array-index conversion in the
+same test. JIT example builds register the test using the selected minilua
+command, so it needs no installed Lua interpreter.
+
+Standalone GCC, Clang and fully instrumented ASan/UBSan generators pass
+the regression and generate byte-identical emitter headers. The three
+CMake builds also pass all ten focused tests each: the semantic table
+test plus nine native-span configurations, totaling 5,783,400 exact
+renderer comparisons. The sanitizer build now compiles and runs its own
+instrumented minilua through the normal generation dependency, without
+the previous external host-generator override. Renderer JIT tests retain
+the documented Clang function-probe and leak-scanning exclusions; other
+UB checks stop on errors. The rebuilt library's text and constant-data
+sections are byte-identical to the parent. These checks establish the
+build-tool fix without attributing a rendering performance change to it.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

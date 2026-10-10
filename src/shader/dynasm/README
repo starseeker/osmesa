@@ -9,8 +9,12 @@ The dasm_* files and dynasm.lua are copied from upstream's dynasm
 directory. dasm_x86.h has one local portability fix: dasm_setup keeps an
 unallocated section's biased buffer null, avoiding even zero-offset
 pointer arithmetic on null before the first instruction is emitted.
-minilua.c is copied from src/host/minilua.c. It is a
-build-time tool for generating the shader emitter, not a library runtime
+minilua.c is copied from src/host/minilua.c with two local range checks
+before numeric table keys are converted to int. Out-of-range keys and
+infinities retain their hash-table lookup; NaN insertion still raises the
+ordinary Lua error. This avoids undefined casts during emitter generation
+and table traversal, including under strict UBSan. It is a build-time tool
+for generating the shader emitter, not a library runtime
 dependency. Its source uses standard C library headers and supports MSVC
 as well as GCC/Clang. LuaJIT's upstream MSVC build also compiles this file.
 

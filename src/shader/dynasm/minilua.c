@@ -1371,9 +1371,12 @@ static int arrayindex(const TValue*key){
 if(ttisnumber(key)){
 lua_Number n=nvalue(key);
 int k;
+/* Out-of-range numeric keys belong to the hash part, without an int cast. */
+if(n>=cast_num(INT_MIN)&&n<=cast_num(INT_MAX)){
 lua_number2int(k,n);
 if(luai_numeq(cast_num(k),n))
 return k;
+}
 }
 return-1;
 }
@@ -1635,9 +1638,12 @@ case 4:return luaH_getstr(t,rawtsvalue(key));
 case 3:{
 int k;
 lua_Number n=nvalue(key);
+/* NaNs, infinities and large finite keys must reach the hash lookup. */
+if(n>=cast_num(INT_MIN)&&n<=cast_num(INT_MAX)){
 lua_number2int(k,n);
 if(luai_numeq(cast_num(k),nvalue(key)))
 return luaH_getnum(t,k);
+}
 }
 /*fallthrough*/
 default:{
