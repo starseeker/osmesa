@@ -92,6 +92,10 @@ int main(void)
     static const GLfloat shapes[][6] = {
         { .9f, .3f, 1.2f, .3f, .9f, .8f }, /* One row, no pixel centers. */
         { .2f, .2f, .9f, .2f, .2f, .9f }, /* Exactly one interior sample. */
+        { 0, .1f, 8, .2f, 2, .3f },      /* Nonzero area, no sampled row. */
+        { 0, .25f, 8, .3125f, 2, .5f }, /* Exclusive top hits a sample row. */
+        { 0, .25f, 8, .3125f, 2, .50000006f },
+        { 0, .5f, 8, .5f, 2, .5f },      /* Horizontal, zero area. */
         { 0, 0, 1, .125f, .125f, 1 },
         { 0, 0, 1, .875f, 0, 1 },
         { 0, 0, 1, 1, 0, 1 },
@@ -140,6 +144,33 @@ int main(void)
             ++cases;
         }
         swrast._BackfaceCullSign = 0.0f;
+        /* Large signed window positions exercise the row-distance check
+         * without overflowing the existing fixed-point coordinate format.
+         * Keep the triangles short enough for the span recorder. */
+        for (shape = 0; shape < sizeof(shapes)/sizeof(shapes[0]); ++shape)
+            for (y = 0; y < 2; ++y)
+                for (winding = 0; winding < 6; ++winding) {
+                    GLfloat xy[6];
+                    memcpy(xy, shapes[shape], sizeof(xy));
+                    for (i = 0; i < 3; ++i)
+                        xy[2*i+1] += y ? 1000000.0f : -1000000.0f;
+                    if (compare(&ctx, triangles[mode], xy, winding, &skipped)) return 1;
+                    ++cases;
+                }
+        if (mode) {
+            /* The double walker must still reject nonfinite endpoints
+             * before any integer row-count conversion. */
+            static const GLuint bits[] = {0x7f800000, 0xff800000, 0x7fc01234};
+            for (shape = 0; shape < sizeof(bits)/sizeof(bits[0]); ++shape)
+                for (y = 0; y < 3; ++y)
+                    for (winding = 0; winding < 6; ++winding) {
+                        GLfloat xy[6] = {0, 0, 1, .5f, 0, 1};
+                        memcpy(xy + 2*y + 1, bits + shape, sizeof(GLfloat));
+                        if (compare(&ctx, triangles[mode], xy, winding, &skipped)) return 1;
+                        if (result.count || setups) return 1;
+                        ++cases;
+                    }
+        }
         if (!skipped) return 1;
         printf("%s: %u identical span streams, %u empty setups skipped\n",
                mode ? "double" : "fixed", cases, skipped);

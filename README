@@ -85,10 +85,12 @@ OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT=1 restores scalar viewport emission;
 other architectures retain the portable C emitters.
 Builds using extended intermediate float precision retain scalar arithmetic.
 
-The shared triangle edge walker rejects empty single-row triangles before
-interpolation setup, using its existing rounded endpoints to preserve
-coverage. OSMESA_DISABLE_EMPTY_TRIANGLE_CULL=1 restores full setup for
-comparison. This also applies to classic rendering through that walker.
+The shared triangle edge walker rejects triangles with no sampled rows
+before X snapping and area calculations. It also rejects empty single-row
+triangles before interpolation setup, using its existing rounded endpoints
+to preserve coverage. OSMESA_DISABLE_EMPTY_TRIANGLE_CULL=1 restores the
+previous setup path for comparison. These checks also apply to classic
+rendering through that walker.
 
 Walkers that interpolate attribute vectors omit edge/interpolant advances
 after the triangle's final row, and avoid preparing inner steps for a
@@ -4948,6 +4950,59 @@ shading changes from 64.20 to 52.94 ms and from 66.32 to 54.66 ms, about
 Native unlit improves 14.2%/15.2%, and classic unlit 16.6%/10.9%.
 These gains depend on index reuse; the larger bounded cache does not make
 every index stream collision-free or remove triangle rasterization costs.
+
+Early rejection of triangles with no sampled rows
+
+After the indexed-cache change, a dense Obol normal-scene cycle profile
+attributes 36.7% to shader triangle setup and 11.6% to indexed lookup.
+The edge walker previously snapped X, calculated area and initialized
+span state before checking whether the major edge contained a sampled row.
+It now checks the sorted Y interval first: the first row is ceil(minY),
+and maxY is exclusive. Fixed coordinates use unsigned height and distance
+to that row, avoiding signed overflow; the double walker compares directly.
+Span initialization follows this check. Existing coverage, interpolation
+and later rejection rules are retained. The existing empty-triangle
+diagnostic disables both this check and the earlier single-row check.
+
+The coverage fixture adds nonzero-area triangles between sampled rows,
+exclusive-top boundaries, large signed translations and nonfinite double
+endpoints. Enabled/disabled paths produce 790,166 matching span streams.
+All 181 JIT and 135 non-JIT tests pass, as do 18 targeted ASan/UBSan checks.
+Valgrind reports no errors or leaks; Clang compiles the rasterizer and
+fixture, and all 1,007 exports are unchanged. Six parent/current trace
+pairs preserve 224,640 draw hashes and 936 sample counts. All 96 saved
+consumer images match. Obol passes 474 tests with six skips both under
+automatic selection and with native fragment fusion disabled.
+
+An isolated harness compiles the actual parent/current interpolating
+templates into one executable and verifies their span/interpolation bits.
+Eight alternating pairs of 100,000-call batches use thread CPU time on
+CPU 2. Triangles with no sampled rows take 55.5% less CPU time by the
+median paired reduction; every pair improves. Covered-triangle controls
+vary too much to establish an improvement or regression from this harness.
+
+Six alternating whole-frame repetitions compare 2802b91 with this change
+on CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven
+timed frames. Builds, tests and other measurements finish before timing.
+All 216 render hashes and eighteen saved image pairs match. For the dense
+128 grid with 4x4 instances, warm-frame medians and process counters are:
+
+Workload                    Before ms  After ms  Instruction reduction  Cycle reduction
+--------------------------- ---------- --------- --------------------- ----------------
+GLSL normal / native             45.80     44.40                 2.24%            3.80%
+GLSL face / native               53.71     53.03                 1.90%            0.93%
+GLSL unlit / native              33.48     32.28                 2.42%            4.55%
+GLSL normal / SSE2               81.88     78.68                 1.20%            2.53%
+Classic unlit                    33.20     30.98                 2.52%            3.18%
+
+Process counters include startup, probes and warmups. Larger 256/512-grid
+normal scenes retire 1.83%/1.35% fewer instructions and use 2.99%/4.18%
+fewer cycles. Small scenes add 0.01-0.15% instructions. Elapsed timings
+remain noisy: the disabled dense control is 9.0% slower while its cycles
+change by only 0.09%; classic at grid 256 is 3.0% slower despite 2.49%
+fewer cycles. The counter reductions and isolated empty-row result support
+this bounded optimization; the frame medians do not establish a universal
+gain or justify projecting the microbenchmark's improvement onto a frame.
 
 The next stages should address the costs the measurements leave exposed:
 

@@ -194,9 +194,6 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 
     (void) swrast;
 
-    INIT_SPAN(span, GL_POLYGON, 0, 0, 0);
-    span.y = 0; /* silence warnings */
-
 #ifdef INTERP_Z
     (void) fixedToDepthShift;
 #endif
@@ -282,6 +279,23 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	    }
 	}
 
+	/* The first row is ceil(minY), while maxY is exclusive. Reject an
+	 * empty row interval before X snapping, area and slope calculations.
+	 * Fixed coordinates are already snapped. Unsigned subtraction gives
+	 * their exact nonnegative height and distance to the next integer row
+	 * without overflowing at either end of the signed coordinate range. */
+	if (!swrast->EmptyTriangleCullDisabled) {
+#if TRIANGLE_WALK_DOUBLE
+	    if (vMax_fy <= CEILF(vMin_fy))
+		return;
+#else
+	    const GLuint height = (GLuint) vMax_fy - (GLuint) vMin_fy;
+	    const GLuint firstRow = (0u - (GLuint) vMin_fy) & FIXED_FRAC_MASK;
+	    if (height <= firstRow)
+		return;
+#endif
+	}
+
 	/* fixed point X coords */
 #if TRIANGLE_WALK_DOUBLE
 	vMin_fx = vMin->win[0] + 0.5;
@@ -293,6 +307,9 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	vMax_fx = FloatToFixed(vMax->win[0] + 0.5F) & snapMask;
 #endif
     }
+
+    INIT_SPAN(span, GL_POLYGON, 0, 0, 0);
+    span.y = 0; /* silence warnings */
 
     /* vertex/edge relationship */
     eMaj.v0 = vMin;
