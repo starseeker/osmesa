@@ -180,6 +180,16 @@ extern void
 _swrast_CompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
                             const GLuint *elements, GLuint count);
 
+/* Replace compact X/Y with exactly representable snapped fixed coordinates
+ * stored as floats. Only the prepared entry may consume a successful result.
+ * Unsupported coordinate/evaluation formats return false without mutation. */
+extern GLboolean
+_swrast_PrepareCompactCoordinates(GLcontext *ctx, GLfloat *vertices, GLuint count);
+
+extern void
+_swrast_PreparedCompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
+                                    const GLuint *elements, GLuint count);
+
 extern void
 _swrast_Quad(GLcontext *ctx,
 	     const SWvertex *v0, const SWvertex *v1,

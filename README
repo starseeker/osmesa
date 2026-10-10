@@ -5301,6 +5301,94 @@ Counters include startup, probes and warmups. Disabled controls and small
 frames still show host variation, so these medians do not imply a general
 improvement on every workload or architecture.
 
+Prepared coordinates in reused compact vertices
+
+A cycle profile after compact vertex storage still attributes 37.7% of
+the dense Obol normal scene to the compact triangle walker, and 31.5%
+for face shading. The normal scene spends another 9.4% in indexed splitting.
+Coordinate rounding remains visible in the triangle loop.
+
+Eligible indexed batches now prepare X/Y once per emitted vertex, after
+ordinary vertex emission. Snapped fixed coordinates replace X/Y in the
+existing compact record as exact float values; Z, W and attributes are
+unchanged. With 11 fractional bits and four subpixel bits, the cleared
+low bits leave at most 24 significant bits, including near both signed
+endpoints. Reading those floats back as fixed coordinates is exact.
+The prepared rasterizer shares the same template, replacing only the
+repeated coordinate rounding. It adds no vertex words, allocation or
+per-triangle eligibility check. Dense normal records remain 48 bytes.
+
+The preparation pass requires at least twice as many indexed references
+as emitted vertices. This decision is made once per vertex buffer, with
+overflow-safe counting. Nonindexed or poorly reused draws keep ordinary
+compact coordinates. Existing compaction restrictions still apply to
+clipping, primitive types and raster/setup state. Each buffer selects its
+emitter afresh; ordinary emission recreates unsnapped coordinates before
+any preparation, including after layout and fallback transitions.
+OSMESA_DISABLE_PREPARED_VERTICES=1 disables only this preparation pass.
+
+The format requires standard float evaluation, a fixed edge walker,
+32-bit two's-complement integers and sufficient binary float precision.
+Other formats return false without changing the records. No type punning
+or architecture-specific instructions are needed. Extended-evaluation
+builds continue to omit shared-frame batch arithmetic.
+
+The edge-walker fixture adds prepared indexed/consecutive comparisons for
+315,888 fixed shader geometry cases across three color widths. These
+check exact spans, interpolation bits, cleanup counts, untouched payloads
+and poisoned trailing records, alongside the existing ordinary/packed
+comparisons. It also exhausts all 33,554,432 representable snapped
+coordinates. A separate check repeats that domain proof under all four
+rounding modes and compares another 120,000 geometry cases, including
+40,000 with prepared records. GCC and Clang fixtures pass. The x87
+fixtures pass for all three color widths; the production x87 rasterizer
+retains fallback entries without the shared-frame loops.
+
+Public tests reuse the same indices three times while switching input
+liveness, primitive types, clipping and polygon offset. Both byte/float
+colors, depth, stencil and sample counts remain exact. Debugger checks
+confirm prepared indexed draws with 16-, 32- and 48-byte records, and no
+prepared calls during disabled or nonindexed draws. All 193 JIT and
+144 non-JIT tests pass, along with 48 targeted ASan/UBSan checks. Valgrind
+finds no errors or leaks; all 1,007 exports remain unchanged. Seven
+parent/current trace pairs preserve 262,080 draw hashes and 1,092 sample
+counts. All 96 consumer images match; Obol passes 474 tests with six
+skips under automatic and native-fragment-fusion-disabled execution.
+
+Final same-process comparisons use CPU 5 of the i7-8700K, GCC 13.3 at -O3,
+512x512, three warmups and 64 alternating pairs per workload. Each frame
+is checked outside the rendering-thread CPU-time measurement. Builds,
+tests, debuggers and other measurements finish first. The dense grids
+retain 524,288 triangles. Median within-pair time reductions are:
+
+Workload / grid                          Paired CPU-time reduction
+--------------------------------------- -------------------------
+GLSL normal / native / 128                                   3.00%
+GLSL face / native / 128                                     0.92%
+GLSL normal / SSE2 / 128                                     0.83%
+GLSL normal / native / 256                                   1.35%
+GLSL normal / native / 512                                   0.70%
+
+Small 32-grid native/SSE2 controls change by 0.13% less and 0.40% more
+CPU time. The classic-unlit and primary-color GLSL controls do not use
+prepared records; their changes stay within 0.32% of parity. Another
+384 pairs cover six nonindexed fragment_bench workloads, which also
+retain ordinary coordinates; paired changes stay within 0.37% of parity.
+All 1,920 frames in these final paired comparisons match exactly.
+
+Six alternating whole-process repetitions compare 8341f35, current and
+current-with-preparation-disabled, using fifteen timed frames and the same
+CPU/resolution/warmups. All 162 hashes and nine sets of three images match.
+Dense native normal/face medians change from 39.23/47.26 ms to
+37.99/46.40 ms, with 2.84%/2.32% fewer instructions and 2.89%/1.94% fewer
+process cycles. SSE2 normal instructions/cycles fall 1.42%/1.57%.
+Larger 256/512 grids retire 1.39%/1.38% fewer instructions, but their
+elapsed/cycle results are mixed and do not establish a general large-grid
+gain. Counters include startup, probes and warmups. Disabled and unlit
+controls still show host variation; the strongest result is the roughly
+3% dense normal improvement, with other benefits bounded by vertex reuse
+and the fraction of time spent preparing triangles.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

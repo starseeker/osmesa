@@ -62,6 +62,8 @@
  *                      (requires FLT_EVAL_METHOD == 0)
  *    TRIANGLE_COMPACT - batch records contain four window floats followed
  *                       by four floats per active attribute in list order
+ *    TRIANGLE_PREPARED - compact X/Y contain snapped fixed coordinates,
+ *                        represented exactly as floats (fixed walker only)
  *
  * The following macro MUST be defined:
  *    RENDER_SPAN(span) - code to write a span of pixels.
@@ -228,7 +230,7 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #else
     GLfloat bf = SWRAST_CONTEXT(ctx)->_BackfaceSign;
 #endif
-#if !TRIANGLE_WALK_DOUBLE
+#if !TRIANGLE_WALK_DOUBLE && !defined(TRIANGLE_PREPARED)
     const GLint snapMask = ~((FIXED_ONE / (1 << SUB_PIXEL_BITS)) - 1); /* for x/y coord snapping */
 #endif
     GLinterp vMin_fx = 0, vMin_fy = 0, vMid_fx = 0, vMid_fy = 0, vMax_fx = 0, vMax_fy = 0;
@@ -260,6 +262,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 	const GLdouble fy0 = TRI_WIN(v0)[1] - 0.5;
 	const GLdouble fy1 = TRI_WIN(v1)[1] - 0.5;
 	const GLdouble fy2 = TRI_WIN(v2)[1] - 0.5;
+#elif defined(TRIANGLE_PREPARED)
+	const GLfixed fy0 = (GLfixed) TRI_WIN(v0)[1];
+	const GLfixed fy1 = (GLfixed) TRI_WIN(v1)[1];
+	const GLfixed fy2 = (GLfixed) TRI_WIN(v2)[1];
 #else
 	const GLfixed fy0 = FloatToFixed(TRI_WIN(v0)[1] - 0.5F) & snapMask;
 	const GLfixed fy1 = FloatToFixed(TRI_WIN(v1)[1] - 0.5F) & snapMask;
@@ -344,6 +350,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 	vMin_fx = TRI_WIN(vMin)[0] + 0.5;
 	vMid_fx = TRI_WIN(vMid)[0] + 0.5;
 	vMax_fx = TRI_WIN(vMax)[0] + 0.5;
+#elif defined(TRIANGLE_PREPARED)
+	vMin_fx = (GLfixed) TRI_WIN(vMin)[0];
+	vMid_fx = (GLfixed) TRI_WIN(vMid)[0];
+	vMax_fx = (GLfixed) TRI_WIN(vMax)[0];
 #else
 	vMin_fx = FloatToFixed(TRI_WIN(vMin)[0] + 0.5F) & snapMask;
 	vMid_fx = FloatToFixed(TRI_WIN(vMid)[0] + 0.5F) & snapMask;
@@ -1399,6 +1409,7 @@ next_triangle:
 
 #undef TRIANGLE_BATCH
 #undef TRIANGLE_COMPACT
+#undef TRIANGLE_PREPARED
 #undef TRI_VERTEX
 #undef TRI_WIN
 #undef TRI_ATTRIB

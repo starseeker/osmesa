@@ -244,6 +244,37 @@ setup_vertex_format(GLcontext *ctx)
 }
 
 
+/* The ordinary emitter always recreates unsnapped coordinates, including
+ * after an input-layout change or a switch back from a fallback draw. */
+static void
+build_prepared_vertices(GLcontext *ctx, GLuint start, GLuint end, GLuint newinputs)
+{
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+    GLfloat *vertices;
+    _tnl_build_vertices(ctx, start, end, newinputs);
+    vertices = (GLfloat *)(tnl->clipspace.vertex_buf +
+                           start * tnl->clipspace.vertex_size);
+    SWSETUP_CONTEXT(ctx)->PreparedVertices =
+        _swrast_PrepareCompactCoordinates(ctx, vertices, end - start);
+}
+
+/* Amortize the preparation pass only when indices reuse emitted vertices.
+ * Count references without overflow, once per buffer rather than triangle. */
+static GLboolean
+prepare_reused_vertices(const struct vertex_buffer *VB)
+{
+    GLuint i, needed;
+    if (!VB->Elts || !VB->Count || VB->Count > ~0u / 2)
+        return GL_FALSE;
+    needed = 2 * VB->Count;
+    for (i = 0; i < VB->PrimitiveCount; ++i) {
+        if (VB->Primitive[i].count >= needed)
+            return GL_TRUE;
+        needed -= VB->Primitive[i].count;
+    }
+    return GL_FALSE;
+}
+
 /**
  * Prepare to render a vertex buffer.
  * Called via tnl->Driver.Render.Start.
@@ -270,6 +301,11 @@ _swsetup_RenderStart(GLcontext *ctx)
     VB->AttribPtr[VERT_ATTRIB_POS] = VB->NdcPtr;
 
     setup_vertex_format(ctx);
+    swsetup->PreparedVertices = GL_FALSE;
+    tnl->Driver.Render.BuildVertices = _tnl_build_vertices;
+    if (swsetup->CompactVertices && !swsetup->PreparedVerticesDisabled &&
+        prepare_reused_vertices(VB))
+        tnl->Driver.Render.BuildVertices = build_prepared_vertices;
 }
 
 

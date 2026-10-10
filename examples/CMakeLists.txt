@@ -273,10 +273,11 @@ add_test(NAME osmesa_shader_setup COMMAND shader_span_test --setup)
 foreach (variant default kernel portable)
   add_test(NAME osmesa_triangle_batch_${variant} COMMAND shader_span_test --triangle-batch)
   add_test(NAME osmesa_compact_vertices_${variant} COMMAND shader_span_test --compact-vertices)
+  add_test(NAME osmesa_prepared_vertices_${variant} COMMAND shader_span_test --prepared-vertices)
 endforeach ()
-set_tests_properties(osmesa_triangle_batch_kernel osmesa_compact_vertices_kernel PROPERTIES
+set_tests_properties(osmesa_triangle_batch_kernel osmesa_compact_vertices_kernel osmesa_prepared_vertices_kernel PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
-set_tests_properties(osmesa_triangle_batch_portable osmesa_compact_vertices_portable PROPERTIES
+set_tests_properties(osmesa_triangle_batch_portable osmesa_compact_vertices_portable osmesa_prepared_vertices_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 # Exercise the public automatic policy, including its VM fallback when
 # native code is disabled. Keep explicit kernel tests on their old executor.
@@ -327,7 +328,8 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_triangle_batch_native COMMAND shader_span_test --triangle-batch)
   add_test(NAME osmesa_compact_vertices_native COMMAND shader_span_test --compact-vertices)
-  set_tests_properties(osmesa_triangle_batch_native osmesa_compact_vertices_native PROPERTIES
+  add_test(NAME osmesa_prepared_vertices_native COMMAND shader_span_test --prepared-vertices)
+  set_tests_properties(osmesa_triangle_batch_native osmesa_compact_vertices_native osmesa_prepared_vertices_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 

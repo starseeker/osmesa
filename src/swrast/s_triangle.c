@@ -44,6 +44,7 @@
 #include "s_fragprog.h"
 #include "s_span.h"
 #include "s_triangle.h"
+#include "s_compact.h"
 
 
 /*
@@ -904,6 +905,42 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
 #endif
+
+#if SWRAST_PREPARED_COMPACT_COORDS
+#define NAME prepared_compact_shader_triangle_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_PREPARED 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE span.interpMask |= SPAN_RGBA;
+#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#include "s_tritemp.h"
+#endif
+
+GLboolean
+_swrast_PrepareCompactCoordinates(GLcontext *ctx, GLfloat *vertices, GLuint count)
+{
+    const GLuint stride = 4 * (SWRAST_CONTEXT(ctx)->_NumActiveAttribs + 1);
+    return sw_prepare_compact_coordinates(vertices, stride, count);
+}
+
+void
+_swrast_PreparedCompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
+                                    const GLuint *elements, GLuint count)
+{
+#if SWRAST_PREPARED_COMPACT_COORDS
+    ASSERT(SWRAST_CONTEXT(ctx)->Triangle == shader_triangle);
+    prepared_compact_shader_triangle_batch(ctx, vertices, elements, count);
+#else
+    (void) ctx;
+    (void) vertices;
+    (void) elements;
+    (void) count;
+    ASSERT(0);
+#endif
+}
 
 GLboolean
 _swrast_PrepareCompactTriangles(GLcontext *ctx)

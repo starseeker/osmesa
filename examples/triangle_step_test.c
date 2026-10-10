@@ -5,6 +5,7 @@
  * when the left edge changes; a new triangle must reset that state.
  */
 #include <float.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -13,6 +14,7 @@
 #include "main/imports.h"
 #include "main/macros.h"
 #include "swrast/s_context.h"
+#include "swrast/s_compact.h"
 
 static GLuint reference[64][80];
 static GLuint rows, referenceRows, setups, cleanups;
@@ -155,6 +157,20 @@ record_span(GLcontext *ctx, const SWspan *span)
 #include "swrast/s_tritemp.h"
 #endif
 
+#if SWRAST_PREPARED_COMPACT_COORDS
+#define NAME fixed_prepared_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_PREPARED 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+#endif
+
 #undef TRIANGLE_WALK_DOUBLE
 #define TRIANGLE_WALK_DOUBLE 1
 #define NAME double_shader_triangle
@@ -184,7 +200,7 @@ typedef void (*batch_func)(GLcontext *, const SWvertex *, const GLuint *, GLuint
 
 static int
 compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
-        compact_func compact, const GLfloat xy[6],
+        compact_func compact, compact_func prepared, const GLfloat xy[6],
         GLuint permutation, GLuint variant)
 {
     static const GLuint order[6][3] = {
@@ -195,6 +211,7 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
     static const GLuint elements[14] = {0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 99, 99};
     SWvertex vertices[3], consecutive[14];
     GLfloat packed[3 * 16], consecutivePacked[14 * 16];
+    GLfloat preparedPacked[3 * 16], preparedConsecutive[14 * 16];
     GLuint stride;
     GLuint i, a, c, side, referenceSetups = 0;
     memset(vertices, 0, sizeof(vertices));
@@ -242,14 +259,29 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
                    stride * sizeof(GLfloat));
         memset(consecutivePacked + 12 * stride, 0xff, 2 * stride * sizeof(GLfloat));
     }
+    if (prepared) {
+        memcpy(preparedPacked, packed, 3 * stride * sizeof(GLfloat));
+        memcpy(preparedConsecutive, consecutivePacked, 14 * stride * sizeof(GLfloat));
+        if (!sw_prepare_compact_coordinates(preparedPacked, stride, 3) ||
+            !sw_prepare_compact_coordinates(preparedConsecutive, stride, 12)) return 1;
+        for (i = 0; i < 12; ++i)
+            if (memcmp(preparedConsecutive + i * stride + 2,
+                       consecutivePacked + i * stride + 2,
+                       (stride - 2) * sizeof(GLfloat))) return 1;
+        if (memcmp(preparedConsecutive + 12 * stride, consecutivePacked + 12 * stride,
+                   2 * stride * sizeof(GLfloat))) return 1;
+    }
     failed = GL_FALSE;
-    for (side = 0; side < (batch || compact ? 6u : 2u); ++side) {
+    for (side = 0; side < (prepared ? 10u : batch || compact ? 6u : 2u); ++side) {
         swrast->FinalRowSkipDisabled = !(side & 1);
         checking = side;
         rows = setups = cleanups = 0;
         if (side < 2) {
             triangle(ctx, vertices, vertices + 1, vertices + 2);
             triangle(ctx, vertices + 2, vertices + 1, vertices);
+        } else if (side >= 6) {
+            prepared(ctx, side < 8 ? preparedPacked : preparedConsecutive,
+                     side < 8 ? elements : NULL, 12 + variant % 3);
         } else if (compact) {
             compact(ctx, side < 4 ? packed : consecutivePacked,
                     side < 4 ? elements : NULL, 12 + variant % 3);
@@ -269,6 +301,26 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
                 "(%g,%g) (%g,%g) (%g,%g)\n", permutation, variant,
                 xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
     return failed;
+}
+
+/* Exhaust the stored coordinate domain, including both signed endpoints.
+ * Rounding mode cannot alter an exactly representable conversion. */
+static int
+check_prepared_coordinate_range(void)
+{
+#if SWRAST_PREPARED_COMPACT_COORDS
+    const GLfixed step = FIXED_ONE / (1 << SUB_PIXEL_BITS);
+    const GLfixed last = INT_MAX & ~(step - 1);
+    GLfixed value = INT_MIN;
+    if (sizeof(GLfixed) != 4) return 0;
+    for (;;) {
+        const GLfloat packed = (GLfloat) value;
+        if ((GLfixed) packed != value) return 1;
+        if (value == last) break;
+        value += step;
+    }
+#endif
+    return 0;
 }
 
 int main(void)
@@ -296,8 +348,14 @@ int main(void)
     static const batch_func batches[] = {NULL, NULL, NULL, NULL};
     static const compact_func compacts[] = {NULL, NULL, NULL, NULL};
 #endif
+#if SWRAST_PREPARED_COMPACT_COORDS
+    static const compact_func prepared[] = {NULL, NULL, fixed_prepared_batch, NULL};
+#else
+    static const compact_func prepared[] = {NULL, NULL, NULL, NULL};
+#endif
     uint32_t state = UINT32_C(0x14ac9563);
     GLuint mode, shape, x, y, permutation, i;
+    if (check_prepared_coordinate_range()) return 1;
     ctx.swrast_context = &swrast;
     ctx.DrawBuffer = &fb;
     swrast._BackfaceSign = 1.0f;
@@ -311,6 +369,7 @@ int main(void)
             rows = setups = cleanups = 0;
             if (batches[mode]) batches[mode](&ctx, NULL, NULL, i);
             if (compacts[mode]) compacts[mode](&ctx, NULL, NULL, i);
+            if (prepared[mode]) prepared[mode](&ctx, NULL, NULL, i);
             if (rows || setups || cleanups) return 1;
         }
         /* Boundary translations and all windings include empty bottom or
@@ -324,7 +383,7 @@ int main(void)
                             xy[2*i] = shapes[shape][2*i] + x/16.0f - .75f;
                             xy[2*i+1] = shapes[shape][2*i+1] + y/16.0f - .75f;
                         }
-                        if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], xy, permutation, cases % 32)) return 1;
+                        if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], prepared[mode], xy, permutation, cases % 32)) return 1;
                         ++cases;
                     }
         for (i = 0; i < 50000; ++i) {
@@ -335,7 +394,7 @@ int main(void)
                 xy[c] = (GLfloat) ((state >> 8) & 1023) / 64.0f - 2.0f;
             }
             swrast._BackfaceCullSign = (GLfloat) ((GLint) (i % 3) - 1);
-            if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], xy, i % 6, i % 32)) return 1;
+            if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], prepared[mode], xy, i % 6, i % 32)) return 1;
             ++cases;
         }
         swrast._BackfaceCullSign = 0.0f;
