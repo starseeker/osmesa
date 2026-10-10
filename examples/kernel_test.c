@@ -1528,6 +1528,91 @@ native_vertex_batches(void)
     return 0;
 }
 
+static int
+interned_chains(void)
+{
+    static const GLuint lengths[] = {1, 13, 14, 29, 30, 61, 62, 125, 126,
+                                     509, 510, 2045, 2046, 4093, 4094};
+    GLuint test, operation;
+    for (operation = 0; operation < 2; ++operation) {
+        for (test = 0; test < sizeof(lengths) / sizeof(lengths[0]); ++test) {
+            const GLuint length = lengths[test];
+            const GLboolean cross = operation != 0;
+            struct gl_program p;
+            struct prog_instruction *inst = (struct prog_instruction *)
+                calloc(2 * length + 5, sizeof(*inst));
+            struct mesa_kernel *k;
+            GLfloat (*values)[4];
+            GLuint pc = 0, i, chain, c, lane;
+            CHECK(inst);
+            if (cross && length > 1024) { free(inst); continue; }
+            memset(&p, 0, sizeof(p));
+            p.Target = GL_VERTEX_PROGRAM_ARB;
+            p.Instructions = inst;
+            p.OutputsWritten = (1u << VERT_RESULT_HPOS) | (1u << VERT_RESULT_COL0);
+            for (chain = 0; chain < 2; ++chain)
+                instruction(inst + pc++, OPCODE_MOV, PROGRAM_TEMPORARY, chain, WRITEMASK_XYZW);
+            /* Equal chains must share nodes even as interning storage grows.
+             * Keep every sum live and check independent lane/component values;
+             * dead-code elimination must not conceal lost or duplicate entries.
+             * Cross products expand past the initial instruction-count estimate. */
+            for (i = 0; i < length; ++i)
+                for (chain = 0; chain < 2; ++chain) {
+                    instruction(inst + pc, cross ? OPCODE_XPD : OPCODE_ADD,
+                                PROGRAM_TEMPORARY, chain, WRITEMASK_XYZW);
+                    inst[pc].SrcReg[0].File = PROGRAM_TEMPORARY;
+                    inst[pc].SrcReg[0].Index = chain;
+                    inst[pc++].SrcReg[1].Index = 1;
+                }
+            for (chain = 0; chain < 2; ++chain) {
+                instruction(inst + pc, OPCODE_MOV, PROGRAM_OUTPUT,
+                            chain ? VERT_RESULT_COL0 : VERT_RESULT_HPOS, WRITEMASK_XYZW);
+                inst[pc].SrcReg[0].File = PROGRAM_TEMPORARY;
+                inst[pc++].SrcReg[0].Index = chain;
+            }
+            instruction(inst + pc++, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+            p.NumInstructions = pc;
+            k = _mesa_kernel_create(&p);
+            /* The final case exceeds the established 16,384-node compiler
+             * budget before dead constants are removed. Rejection is atomic. */
+            if (length == 4094) {
+                CHECK(!k);
+                free(inst);
+                continue;
+            }
+            CHECK(k && k->count == (cross ? 7 + 9 * length : 8 + 4 * length));
+            CHECK(k->input_count == (cross ? 6 : 8) && k->uniform_count == cross);
+            for (c = 0; c < 4; ++c)
+                CHECK(k->output[VERT_RESULT_HPOS][c] == k->output[VERT_RESULT_COL0][c]);
+            values = (GLfloat (*)[4]) calloc(k->count, sizeof(*values));
+            CHECK(values);
+            _mesa_kernel_prepare(k, &p, NULL, values);
+            for (i = 0; i < k->count; ++i)
+                if (k->nodes[i].op == MESA_K_INPUT)
+                    for (lane = 0; lane < 4; ++lane)
+                        values[i][lane] = k->nodes[i].index ?
+                            (cross ? k->nodes[i].component == 2 :
+                             (k->nodes[i].component + 1) * .125f) :
+                            k->nodes[i].component + 1 + lane * .25f;
+            _mesa_kernel_execute(k, values);
+            for (c = 0; c < 4; ++c)
+                for (lane = 0; lane < 4; ++lane) {
+                    const GLfloat rotation[4] = {1 + lane * .25f, 2 + lane * .25f,
+                                                -1 - lane * .25f, -2 - lane * .25f};
+                    const GLfloat expected = cross ?
+                        (c < 2 ? rotation[(c + length) % 4] : c == 3) :
+                        c + 1 + lane * .25f + length * (c + 1) * .125f;
+                    CHECK(values[k->output[VERT_RESULT_HPOS][c]][lane] ==
+                          expected);
+                }
+            free(values);
+            _mesa_kernel_destroy(k);
+            free(inst);
+        }
+    }
+    return 0;
+}
+
 int main(void)
 {
     struct gl_program p;
@@ -1535,6 +1620,7 @@ int main(void)
     struct mesa_kernel *k;
     GLfloat (*values)[4];
     GLuint i, lane;
+    CHECK(interned_chains() == 0);
     CHECK(portable_packets() == 0);
     CHECK(uniform_guard_packets() == 0);
     CHECK(indexed_power_packets() == 0);

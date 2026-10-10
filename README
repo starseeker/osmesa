@@ -4022,6 +4022,81 @@ or leaks after the fix. Seventeen JIT and fifteen non-JIT GLSL/lifecycle
 checks pass, along with five ASan/UBSan lifecycle variants. Clang compiles
 both changed files and the 1,007 exported symbols remain unchanged.
 
+Compiler interning storage sized to the program
+
+The component compiler no longer clears a 128 KiB interning table for
+every shader. It estimates four values per source instruction, rounds to
+a power of two, and starts with at least 128 entries (512 bytes). The table
+grows before exceeding half occupancy when lowering or unrolling expands
+past that estimate. Rehashing preserves node indices and equality rules;
+the 16,384-node budget and maximum 32,768-entry table remain. Growth
+retains the old table until its replacement is populated, and allocation
+failure keeps the existing compiler-rejection fallback. Loop-bound probes
+copy only the source builder's current table instead of the maximum size.
+
+Direct compiler fixtures add pairs of equal arithmetic chains, requiring
+shared output nodes, exact node counts and independently computed results
+for every component/lane. Cross products expand past the initial estimate;
+addition chains reach 16,380 live nodes and reject the next oversized case.
+Debugger checks observe fifteen growth operations, six in loop probes,
+and validate mappings after growth. Of 217 compiler invocations, 181 start
+with the minimum-size table. All 217 outcomes, node arrays, schedules,
+guards and output mappings match the parent byte for byte. Portable and
+native compiler diagnostics and execution results also match exactly.
+
+All 171 JIT and 126 non-JIT tests pass, with thirty targeted ASan/UBSan
+checks. The expanded native compiler fixture passes Valgrind without errors
+or leaks. Clang compiles both changed files; GCC compiles the compiler
+without SSE2, and all 1,007 exports remain unchanged. All 96 Obol consumer
+images match the prior stage. Obol passes 474 rendering tests with six
+skips under automatic and native requests.
+
+Six alternating repetitions compare ee1414b with this change on CPU 6 of
+the i7-8700K, using GCC 13.3. All builds, tests and debugger processes finish
+before measurement. The 8x8 public-API probe reuses compiled shader objects,
+links 256 fresh programs after sixteen warmups, and measures each program's
+first and second three-vertex draws. The library uses -O3. All 144 probe
+hashes match across parent/current and automatic/decoded/kernel settings.
+Automatic-selection medians, in microseconds:
+
+Program                  First draw before/after    Second draw before/after
+----------------------- -------------------------- --------------------------
+Vertex and color copies           9.63 / 5.11                 1.00 / 1.00
+Vertex and uniform color          9.87 / 5.20                 1.10 / 1.06
+Rejected fragment swizzle         7.21 / 4.70                 2.01 / 1.98
+Arithmetic control                3.70 / 3.68                 2.00 / 2.01
+
+Copy-program first use improves about 47%. Explicit decoded first draws
+remain 3.03/3.06 us for input colors and 2.72/2.83 us for uniform colors;
+automatic copies still cost roughly 2-2.4 us extra initially in this probe.
+General component requests also benefit: the arithmetic program's first
+draw falls from 17.29 to 11.81 us. These measure backend setup in a tiny
+draw, not an end-to-end Obol frame-time improvement.
+
+Separate direct compiler probes use -O3, 128 fresh compilations per run
+after sixteen warmups, and six alternating repetitions. Native generation
+is disabled so the measurements isolate component compilation, excluding
+GLSL parsing, linking and rasterization. Median microseconds:
+
+Live values                      Before       After
+------------------------------ ------------ ------------
+4                                   3.28         0.74
+12                                  3.53         1.11
+72                                  7.03         5.03
+520                                37.47        34.81
+2,056                             183.41       133.50
+8,200                             557.84       567.56
+16,380                          1,121.24     1,112.45
+
+Benefits are strongest for small kernels; large-program results are mixed.
+The three largest probes execute about 0.5-0.6% more process instructions
+from dynamic-table bookkeeping. A separate -O2 comparison makes the largest
+probe about 3.2% slower, with an out-of-line hash helper which -O3 inlines.
+The instruction-count estimate avoids the much larger rehashing cost seen
+when every program initially received a minimum-size table. These results
+support cheaper common-case startup and smaller transient storage, not a
+claim that every shader compiles faster. Runtime kernels retain the same IR.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

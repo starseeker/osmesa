@@ -21,12 +21,14 @@
  * input. The hash table stays at most half full. */
 #define KERNEL_MAX_NODES 16384
 #define KERNEL_HASH_SIZE (2 * KERNEL_MAX_NODES)
+#define KERNEL_INITIAL_HASH_SIZE 128
 
 struct kernel_builder {
     struct mesa_kernel *kernel;
     const struct gl_program *source;
     GLuint temporary[MAX_PROGRAM_TEMPS][4];
     GLuint *hash;
+    GLuint hash_size;
     GLuint capacity;
     GLboolean failed;
     GLuint condition[4];
@@ -88,10 +90,54 @@ kernel_scalar(enum mesa_kernel_op op, GLfloat a, GLfloat b, GLfloat c)
 }
 
 static GLuint
+kernel_node_hash(const struct mesa_kernel_node *node)
+{
+    GLuint hash = 2166136261u, bits, i;
+    memcpy(&bits, &node->literal, sizeof(bits));
+    hash = (hash ^ node->op) * 16777619u;
+    hash = (hash ^ bits) * 16777619u;
+    hash = (hash ^ node->file) * 16777619u;
+    hash = (hash ^ node->index) * 16777619u;
+    hash = (hash ^ node->component) * 16777619u;
+    for (i = 0; i < kernel_arity(node->op); ++i)
+        hash = (hash ^ node->src[i]) * 16777619u;
+    return hash;
+}
+
+static GLboolean
+kernel_grow_hash(struct kernel_builder *b)
+{
+    GLuint size = b->hash_size ? 2 * b->hash_size : KERNEL_INITIAL_HASH_SIZE;
+    GLuint *hash, i;
+    /* Estimate four component values per instruction at half occupancy.
+     * This avoids repeated rehashing of ordinary large programs, without
+     * assuming a bound on operations expanded by lowering or loop unrolling.
+     * Divide the bounded table size to avoid overflowing a source count. */
+    if (!b->hash_size)
+        while (size < KERNEL_HASH_SIZE && size / 8 < b->source->NumInstructions)
+            size *= 2;
+    ASSERT(size <= KERNEL_HASH_SIZE);
+    hash = (GLuint *) calloc(size, sizeof(*hash));
+    if (!hash) return GL_FALSE;
+    /* Small copy kernels need only a few entries, not a cleared 128 KiB
+     * table. Grow before exceeding half occupancy, retaining node indices
+     * and the same maximum size for large or unrolled programs. */
+    for (i = 0; i < b->kernel->count; ++i) {
+        GLuint slot = kernel_node_hash(b->kernel->nodes + i) & (size - 1);
+        while (hash[slot]) slot = (slot + 1) & (size - 1);
+        hash[slot] = i + 1;
+    }
+    free(b->hash);
+    b->hash = hash;
+    b->hash_size = size;
+    return GL_TRUE;
+}
+
+static GLuint
 kernel_intern(struct kernel_builder *b, struct mesa_kernel_node node)
 {
     struct mesa_kernel *k = b->kernel;
-    GLuint hash = 2166136261u, slot, i, bits;
+    GLuint hash, slot, i, bits;
     const GLuint arity = kernel_arity(node.op);
 
     if (b->failed) return MESA_KERNEL_NONE;
@@ -115,23 +161,25 @@ kernel_intern(struct kernel_builder *b, struct mesa_kernel_node node)
     if (node.op == MESA_K_SELECT)
         node.boolean = k->nodes[node.src[1]].boolean &&
             k->nodes[node.src[2]].boolean;
-    hash = (hash ^ node.op) * 16777619u;
-    hash = (hash ^ bits) * 16777619u;
-    hash = (hash ^ node.file) * 16777619u;
-    hash = (hash ^ node.index) * 16777619u;
-    hash = (hash ^ node.component) * 16777619u;
-    for (i = 0; i < arity; ++i)
-        hash = (hash ^ node.src[i]) * 16777619u;
-    slot = hash % KERNEL_HASH_SIZE;
+    hash = kernel_node_hash(&node);
+    slot = hash & (b->hash_size - 1);
     while (b->hash[slot]) {
         GLuint id = b->hash[slot] - 1;
         if (memcmp(&k->nodes[id], &node, sizeof(node)) == 0)
             return id;
-        slot = (slot + 1) % KERNEL_HASH_SIZE;
+        slot = (slot + 1) & (b->hash_size - 1);
     }
     if (k->count == KERNEL_MAX_NODES) {
         b->failed = GL_TRUE;
         return MESA_KERNEL_NONE;
+    }
+    if (2 * k->count == b->hash_size) {
+        if (!kernel_grow_hash(b)) {
+            b->failed = GL_TRUE;
+            return MESA_KERNEL_NONE;
+        }
+        slot = hash & (b->hash_size - 1);
+        while (b->hash[slot]) slot = (slot + 1) & (b->hash_size - 1);
     }
     if (k->count == b->capacity) {
         GLuint capacity = b->capacity ? 2 * b->capacity : 64;
@@ -847,12 +895,12 @@ kernel_loop_bound(const struct kernel_builder *source, GLuint begin, GLuint end,
     /* These are unfinalized builders: only nodes and hash storage are
      * owned so far. The proof cannot mutate the real shader's SSA state. */
     k->nodes = (struct mesa_kernel_node *) malloc(b->capacity * sizeof(*k->nodes));
-    b->hash = (GLuint *) malloc(KERNEL_HASH_SIZE * sizeof(*b->hash));
+    b->hash = (GLuint *) malloc(b->hash_size * sizeof(*b->hash));
     b->kernel = k;
     if (k->nodes && b->hash) {
         GLuint reg, c;
         memcpy(k->nodes, source->kernel->nodes, k->count * sizeof(*k->nodes));
-        memcpy(b->hash, source->hash, KERNEL_HASH_SIZE * sizeof(*b->hash));
+        memcpy(b->hash, source->hash, b->hash_size * sizeof(*b->hash));
         /* Prove the bound for invocations entering this loop. In a nested
          * loop, an initialized counter can otherwise retain the previous
          * iteration's value in already retired lanes. The proof excludes
@@ -1181,8 +1229,7 @@ _mesa_kernel_create(const struct gl_program *program)
     }
     b->source = program;
     k->target = program->Target;
-    b->hash = (GLuint *) calloc(KERNEL_HASH_SIZE, sizeof(GLuint));
-    if (!b->hash) { free(b); free(k); return NULL; }
+    if (!kernel_grow_hash(b)) { free(b); free(k); return NULL; }
     memset(b->temporary, 0xff, sizeof(b->temporary));
     memset(k->output, 0xff, sizeof(k->output));
     zero = kernel_literal(b, 0.0f);
