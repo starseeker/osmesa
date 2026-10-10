@@ -117,8 +117,12 @@ made from input components and live uniform/state coefficients. MOV,
 DP3/DP4 and chains of MUL/MAD can become direct output expressions, avoiding
 instruction dispatch and temporary register traffic. Source swizzles,
 partial writes and reads of earlier outputs are resolved when preparing
-the context's adapter. Dot products and multiply/add chains keep their
-original arithmetic grouping; scalar tails keep their existing executor.
+the context's adapter. Identical final expressions share one evaluation
+per packet, including copies shared by different outputs. Identity uses
+uniform bindings and arithmetic order, never current coefficient values;
+requested outputs retain their original store order. Dot products and
+multiply/add chains keep their original arithmetic grouping; scalar tails
+keep their existing executor.
 Unsupported expressions, incomplete requested outputs and non-SSE2 builds
 retain the VM. OSMESA_DISABLE_VERTEX_TRANSFORMS=1 restores decoded packet
 dispatch. This optimization also applies with OSMESA_SHADER_KERNEL=0;
@@ -4378,6 +4382,79 @@ classification.
 All 48 setup-probe hashes match. First-use medians stay within 0.15 us
 and warm draws within 0.03 us of the parent across copy, uniform and
 ftransform() programs. No additional startup cost is established.
+
+Shared decoded vertex expressions
+
+Decoded linear vertex plans now identify equal final expressions when
+preparing the context's adapter. Equality compares input components, live
+uniform bindings, operand order and addition grouping. Equal coefficients
+stored in different uniforms remain independent. Undefined components
+remain undefined, and scalar tails keep their existing executor.
+
+Each batch builds a compact list from its requested outputs and evaluates
+each distinct expression once per four-vertex packet. The first output
+that defined an expression need not be requested. All input gathering
+still precedes evaluation, and all evaluation precedes stores in the
+caller's original output order. This preserves zero strides, duplicate
+or reordered exports, overlapping outputs and input/output overlap.
+Uniform values are read on each packet as before. The plan adds 96 bytes
+on this build and needs no additional allocation or native code.
+
+Obol's normal vertex program requests twenty output components but has
+only fourteen distinct expressions. Sharing those expressions removes
+repeated dot products and copies without changing the arithmetic of any
+remaining expression. This is a C/SSE2 decoded-executor optimization;
+the component kernel, native emitter and non-SSE2 fallback are unchanged.
+
+All 174 JIT and 129 non-JIT tests pass, as do 41 targeted ASan/UBSan tests.
+Valgrind reports no errors or leaks for the decoded transform fixture's
+8,064 paired four-draw snapshots. Clang and a non-SSE2 configuration
+compile the changed source; all 1,007 exports remain unchanged. Eight
+parent/current fixture trace pairs match 129,024 snapshot hashes under
+automatic, decoded, reference and native execution. A direct comparison
+with decoded packet dispatch passes 16,000 exact cases spanning input
+sizes zero through four, packet tails, zero and overlapping strides,
+reordered/subset/duplicate exports, and finite values, signed zeros,
+infinities and distinct NaN payloads. All 96 Obol consumer images match
+the parent. Obol passes 474 rendering tests with six skips under both
+automatic and native settings.
+
+Six alternating repetitions compare 6ec7983 with this change on CPU 6
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. All other build, test, debugger and measurement processes finish
+before timing. All 168 render hashes and fourteen saved image pairs
+match. Small/dense scenes have 2,048/524,288 triangles. The disabled
+control sets OSMESA_DISABLE_VERTEX_TRANSFORMS=1. Warm-frame medians in ms:
+
+Workload / executor                     Small before/after   Dense before/after
+-------------------------------------- -------------------- --------------------
+GLSL unlit / default                         2.44 /  2.41        52.52 / 52.31
+GLSL normal / default                       16.97 / 17.15       106.31 / 99.95
+GLSL unlit / transforms disabled             2.45 /  2.44        65.62 / 67.08
+GLSL normal / transforms disabled           16.96 / 17.25       129.05 /126.54
+GLSL normal / native                         6.31 /  6.49        70.25 / 71.90
+GLSL unlit / native                          2.45 /  2.64        47.01 / 47.52
+Classic unlit                               2.33 /  2.39        43.35 / 43.84
+
+Dense default normal takes about 6.0% less frame time, with 7.42% fewer
+process instructions, 5.76% fewer cycles and 4.25% fewer branches.
+Counters include setup, probes and warmups. Dense unlit has 0.69% fewer
+instructions but 2.08% more branches; its small timing change does not
+establish a frame-time improvement. Small normal/unlit instruction
+savings are only 0.04%/0.01%. Disabled, native and classic instruction
+counts remain within 0.01% of the parent, while control frame times move
+by up to 7.8% in the small scenes and 2.4% in the dense scenes.
+
+A separate offscreen-point probe uses a non-identity ftransform() matrix,
+262,144 vertices, two warmups and twenty timed draws. Across six paired
+repetitions, GLSL falls from 10.69 to 10.28 ns per vertex with 2.52% fewer
+process instructions and 2.62% fewer cycles. Its fixed-function control
+stays near 5.44/5.45 ns per vertex with unchanged instruction counts.
+All 48 setup-probe hashes match. The two three-vertex ftransform() probes
+add about 0.15/0.20 us to first use; their warm draws move by at most
+0.04 us. Pure-copy programs bypass this plan; their first-use timings
+also move by up to 0.19 us. These tiny draws still pay for metadata they
+cannot amortize through packet execution.
 
 The next stages should address the costs the measurements leave exposed:
 

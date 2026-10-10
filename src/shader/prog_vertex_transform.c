@@ -20,9 +20,27 @@ struct fast_vertex_transform_plan {
     struct fast_vertex_transform_value output[MAX_PROGRAM_OUTPUTS][4];
     GLbitfield complete, copies;
     GLbitfield inputs[MAX_PROGRAM_OUTPUTS];
+    GLubyte canonical[MAX_PROGRAM_OUTPUTS][4];
 };
 
 #if MESA_FAST_PROGRAM_SIMD
+static GLboolean
+fast_transform_equal(const struct fast_vertex_transform_value *a,
+                     const struct fast_vertex_transform_value *b)
+{
+    GLuint term;
+    if (a->size != b->size) return GL_FALSE;
+    if (a->size == 1) return a->uniform[0] == b->uniform[0];
+    if (a->input != b->input) return GL_FALSE;
+    if (a->size == 2) return a->component[0] == b->component[0];
+    if (a->uniformFirst != b->uniformFirst || a->balanced != b->balanced ||
+        a->reverseAdds != b->reverseAdds) return GL_FALSE;
+    for (term = 0; term < a->size - 2u; ++term)
+        if (a->component[term] != b->component[term] ||
+            a->uniform[term] != b->uniform[term]) return GL_FALSE;
+    return GL_TRUE;
+}
+
 static struct fast_vertex_transform_value
 fast_transform_source(const struct gl_fast_source *source, GLuint component,
                       const struct fast_vertex_transform_value (*temps)[4],
@@ -71,7 +89,8 @@ _mesa_create_vertex_transforms(const struct gl_fast_instruction *instructions,
     struct fast_vertex_transform_plan *plan;
     struct fast_vertex_transform_value (*temps)[4];
     const char *disable = getenv("OSMESA_DISABLE_VERTEX_TRANSFORMS");
-    GLuint pc, c;
+    GLubyte unique[MAX_PROGRAM_OUTPUTS * 4];
+    GLuint pc, c, numUnique = 0;
     GLboolean hasArithmetic = GL_FALSE;
     if (disable && disable[0] && disable[0] != '0') return NULL;
     /* Reject general arithmetic before allocating symbolic register files.
@@ -182,9 +201,21 @@ _mesa_create_vertex_transforms(const struct gl_fast_instruction *instructions,
         GLboolean complete = GL_TRUE, copy = GL_TRUE;
         for (c = 0; c < 4; ++c) {
             const struct fast_vertex_transform_value *v = &plan->output[pc][c];
+            GLuint j;
             if (!v->size) complete = GL_FALSE;
             if (v->size >= 2) plan->inputs[pc] |= 1u << v->input;
             if (v->size >= 3) copy = GL_FALSE;
+            if (!v->size) continue;
+            /* Compare bindings, not current uniform values: coefficients
+             * can change independently while this adapter remains live.
+             * Arithmetic order is part of the expression's identity. */
+            for (j = 0; j < numUnique; ++j) {
+                const GLuint first = unique[j];
+                if (fast_transform_equal(v, &plan->output[first / 4][first % 4]))
+                    break;
+            }
+            if (j == numUnique) unique[numUnique++] = (GLubyte) (pc * 4 + c);
+            plan->canonical[pc][c] = unique[j];
         }
         if (complete) plan->complete |= 1u << pc;
         if (complete && copy) plan->copies |= 1u << pc;
@@ -225,11 +256,13 @@ _mesa_vertex_transform_batch(
     GLuint numOutputs, const GLuint *outputAttributes,
     GLubyte *const *outputData, const GLuint *outputStrides)
 {
-    __m128 inputs[VERT_ATTRIB_MAX][4], outputs[MAX_PROGRAM_OUTPUTS][4];
+    __m128 inputs[VERT_ATTRIB_MAX][4], values[MAX_PROGRAM_OUTPUTS * 4];
+    const struct fast_vertex_transform_value *expressions[MAX_PROGRAM_OUTPUTS * 4];
+    GLubyte slots[MAX_PROGRAM_OUTPUTS * 4], exports[MAX_PROGRAM_OUTPUTS][4];
     GLboolean present[VERT_ATTRIB_MAX] = {0};
     const GLuint batchCount = count - count % FAST_BATCH_WIDTH;
-    GLuint i, c, base;
-    if (!batchCount ||
+    GLuint i, c, base, numExpressions = 0;
+    if (!batchCount || numOutputs > MAX_PROGRAM_OUTPUTS ||
         (numInputs && (!inputAttributes || !inputSizes || !inputStrides || !inputData)) ||
         (numOutputs && (!outputAttributes || !outputData || !outputStrides)))
         return 0;
@@ -240,12 +273,23 @@ _mesa_vertex_transform_batch(
     /* A requested output must be completely defined. In particular, a
      * partial point-size/fog output must retain the original executor if
      * its remaining components were never written. Reject before stores. */
+    memset(slots, 0xff, sizeof(slots));
     for (i = 0; i < numOutputs; ++i) {
         if (outputAttributes[i] >= MAX_PROGRAM_OUTPUTS || !outputData[i]) return 0;
         for (c = 0; c < 4; ++c) {
             const struct fast_vertex_transform_value *v =
                 &plan->output[outputAttributes[i]][c];
+            const GLuint first = plan->canonical[outputAttributes[i]][c];
             if (!v->size || (v->size >= 2 && !present[v->input])) return 0;
+            /* Resolve only requested exports and evaluate each expression
+             * once per packet, even when its first defining output is not
+             * requested. Keep the caller's store order independent of this
+             * compact list so overlapping output arrays retain semantics. */
+            if (slots[first] == 0xff) {
+                slots[first] = (GLubyte) numExpressions;
+                expressions[numExpressions++] = v;
+            }
+            exports[i][c] = slots[first];
         }
     }
     for (base = 0; base < batchCount; base += FAST_BATCH_WIDTH) {
@@ -266,43 +310,40 @@ _mesa_vertex_transform_batch(
                 else inputs[attr][c] = _mm_set1_ps(c == 3 ? 1.0f : 0.0f);
             }
         }
-        for (i = 0; i < numOutputs; ++i) {
-            const GLuint attr = outputAttributes[i];
-            for (c = 0; c < 4; ++c) {
-                const struct fast_vertex_transform_value *v = &plan->output[attr][c];
-                __m128 p[4];
-                GLuint term;
-                if (v->size == 1) {
-                    outputs[attr][c] = _mm_set1_ps(*v->uniform[0]);
-                    continue;
-                }
-                if (v->size == 2) {
-                    outputs[attr][c] = inputs[v->input][v->component[0]];
-                    continue;
-                }
-                for (term = 0; term < v->size - 2u; ++term) {
-                    const __m128 a = inputs[v->input][v->component[term]];
-                    const __m128 b = _mm_set1_ps(*v->uniform[term]);
-                    p[term] = v->uniformFirst ? _mm_mul_ps(b, a) : _mm_mul_ps(a, b);
-                }
-                /* Match the decoded SSE2 DP4's balanced sum exactly. The
-                 * component compiler's left-associated sum is a different
-                 * contract. Scalar tails still use their existing executor. */
-                if (v->balanced)
-                    outputs[attr][c] = _mm_add_ps(_mm_add_ps(p[0], p[1]),
-                                                 _mm_add_ps(p[2], p[3]));
-                else {
-                    __m128 sum = p[0];
-                    for (term = 1; term < v->size - 2u; ++term)
-                        sum = v->reverseAdds ? _mm_add_ps(p[term], sum) :
-                                               _mm_add_ps(sum, p[term]);
-                    outputs[attr][c] = sum;
-                }
+        for (i = 0; i < numExpressions; ++i) {
+            const struct fast_vertex_transform_value *v = expressions[i];
+            __m128 p[4];
+            GLuint term;
+            if (v->size == 1) {
+                values[i] = _mm_set1_ps(*v->uniform[0]);
+                continue;
+            }
+            if (v->size == 2) {
+                values[i] = inputs[v->input][v->component[0]];
+                continue;
+            }
+            for (term = 0; term < v->size - 2u; ++term) {
+                const __m128 a = inputs[v->input][v->component[term]];
+                const __m128 b = _mm_set1_ps(*v->uniform[term]);
+                p[term] = v->uniformFirst ? _mm_mul_ps(b, a) : _mm_mul_ps(a, b);
+            }
+            /* Match the decoded SSE2 DP4's balanced sum exactly. The
+             * component compiler's left-associated sum is a different
+             * contract. Scalar tails still use their existing executor. */
+            if (v->balanced)
+                values[i] = _mm_add_ps(_mm_add_ps(p[0], p[1]),
+                                       _mm_add_ps(p[2], p[3]));
+            else {
+                __m128 sum = p[0];
+                for (term = 1; term < v->size - 2u; ++term)
+                    sum = v->reverseAdds ? _mm_add_ps(p[term], sum) :
+                                           _mm_add_ps(sum, p[term]);
+                values[i] = sum;
             }
         }
         for (i = 0; i < numOutputs; ++i) {
-            const __m128 *value = outputs[outputAttributes[i]];
-            __m128 x = value[0], y = value[1], z = value[2], w = value[3];
+            __m128 x = values[exports[i][0]], y = values[exports[i][1]];
+            __m128 z = values[exports[i][2]], w = values[exports[i][3]];
             const GLuint stride = outputStrides[i];
             GLubyte *data = outputData[i] + (size_t) base * stride;
             _MM_TRANSPOSE4_PS(x, y, z, w);
