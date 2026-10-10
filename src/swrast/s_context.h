@@ -300,6 +300,9 @@ typedef struct {
     struct sw_raster_pool *RasterPool;
     unsigned long long RasterParallelDrains, RasterParallelJobs;
     GLboolean CaptureBoundsPacketsDisabled;
+    GLboolean OwnedRasterVerticesDisabled;
+    struct sw_raster_vertices *RasterVertexStorage;
+    unsigned long long RasterOwnedVertexBatches;
 
 } SWcontext;
 

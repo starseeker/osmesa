@@ -823,9 +823,11 @@ _swrast_CreateContext(GLcontext *ctx)
         const char *queue = getenv("OSMESA_RASTER_QUEUE");
         const char *workers = getenv("OSMESA_RASTER_WORKERS");
         const char *bounds = getenv("OSMESA_DISABLE_CAPTURE_BOUNDS_PACKETS");
+        const char *owned = getenv("OSMESA_DISABLE_OWNED_RASTER_VERTICES");
         const char *snapshots = getenv("OSMESA_RASTER_SNAPSHOTS");
         swrast->RasterQueueEnabled = queue && queue[0] && queue[0] != '0';
         swrast->CaptureBoundsPacketsDisabled = bounds && bounds[0] && bounds[0] != '0';
+        swrast->OwnedRasterVerticesDisabled = owned && owned[0] && owned[0] != '0';
         if (workers && workers[0] >= '2' && workers[0] <= '8' && !workers[1]) {
             swrast->RasterWorkers = workers[0] - '0';
             if (!queue || !queue[0]) swrast->RasterQueueEnabled = GL_TRUE;

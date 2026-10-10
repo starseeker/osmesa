@@ -9,10 +9,13 @@
 #include "s_context.h"
 #include "s_compact.h"
 #include "OSMesa/osmesa.h"
+#include "vbo/vbo_context.h"
+#include "tnl/t_context.h"
 
 static unsigned long long queued_batches;
 static unsigned peak_batches;
 static unsigned long long parallel_drains, parallel_jobs;
+static unsigned long long owned_vertex_batches;
 #ifndef RASTER_REQUIRE_WORKERS
 #define RASTER_REQUIRE_WORKERS 0
 #endif
@@ -24,6 +27,8 @@ static void checked_destroy(OSMesaContext osmesa)
     queued_batches += sw->RasterQueuedBatches;
     parallel_drains += sw->RasterParallelDrains;
     parallel_jobs += sw->RasterParallelJobs;
+    owned_vertex_batches += sw->RasterOwnedVertexBatches;
+    if (sw->RasterVertexStorage) abort();
     if (sw->RasterQueuePeak > peak_batches) peak_batches = sw->RasterQueuePeak;
     OSMesaDestroyContext(osmesa);
 }
@@ -318,6 +323,112 @@ static int depth_alias_run(int queued, int yup, void *raw, GLuint *samples)
     return failed;
 }
 
+static vbo_draw_func saved_draw_prims;
+
+/* Exercise the existing driver's multi-group contract through the real TNL
+ * pipeline. The public multi-draw entry currently submits each group alone,
+ * so use its internal representation to keep 300 groups in one vertex buffer.
+ * A queue drain at group 256 must not release the producer's storage. */
+static void shared_draw_prims(GLcontext *ctx, const struct gl_client_array **arrays,
+    const struct _mesa_prim *prims, GLuint nr, const struct _mesa_index_buffer *ib,
+    GLuint first, GLuint last)
+{
+    struct _mesa_prim groups[300];
+    GLuint i;
+    if (nr != 1 || prims[0].count % 300) abort();
+    for (i = 0; i < 300; ++i) {
+        groups[i] = prims[0];
+        groups[i].count = prims[0].count / 300;
+        groups[i].start += i * groups[i].count;
+    }
+    saved_draw_prims(ctx, arrays, groups, 300, ib, first, last);
+}
+
+static int shared_vertices_run(int floating, int queued, int large, struct snapshot *result)
+{
+    const GLuint records = large ? 60000 : 9, perGroup = large ? 600 : 6;
+    const size_t bytes = PIXELS * 4 * (floating ? sizeof(GLfloat) : 1);
+    GLfloat (*xy)[4] = calloc(records, sizeof(*xy)), (*input)[4] = calloc(records, sizeof(*input));
+    GLuint *indices = malloc(300 * perGroup * sizeof(*indices));
+    void *pixels = calloc(1, bytes);
+    OSMesaContext osmesa;
+    GLcontext *ctx;
+    SWcontext *sw;
+    GLubyte *original;
+    GLuint p, query, i, c;
+    queue_option(queued);
+#ifdef _WIN32
+    _putenv_s("OSMESA_VERTEX_BATCH_SIZE", "65536");
+#else
+    setenv("OSMESA_VERTEX_BATCH_SIZE", "65536", 1);
+#endif
+    osmesa = OSMesaCreateContextExt(OSMESA_RGBA, 24, 8, 0, NULL);
+#ifdef _WIN32
+    _putenv_s("OSMESA_VERTEX_BATCH_SIZE", "");
+#else
+    unsetenv("OSMESA_VERTEX_BATCH_SIZE");
+#endif
+    if (!xy || !input || !indices || !pixels || !osmesa ||
+        !OSMesaMakeCurrent(osmesa, pixels, floating ? GL_FLOAT : GL_UNSIGNED_BYTE, WIDTH, HEIGHT))
+        return 1;
+    ctx = (GLcontext *) osmesa;
+    sw = SWRAST_CONTEXT(ctx);
+    original = TNL_CONTEXT(ctx)->clipspace.vertex_buf;
+    for (i = 0; i < records; ++i) {
+        xy[i][3] = 1;
+        for (c = 0; c < 4; ++c) input[i][c] = .25f + .125f * c;
+    }
+    for (i = 0; i < 300; ++i) {
+        const GLuint base = i % 3 == 0 ? 0 : i % 3 == 1 ? records / 2 : records - 3;
+        const GLfloat triangle[3][4] = {{-.9f,-.8f,0,1},{.85f,-.7f,0,1},{-.6f,.9f,0,1}};
+        for (c = 0; c < 3; ++c) {
+            memcpy(xy[base+c], triangle[c], sizeof(triangle[c]));
+            xy[base+c][2] = -.1f * (i % 3);
+            input[base+c][i%3] = .875f;
+        }
+        for (c = 0; c < perGroup; ++c) indices[i*perGroup+c] = base + c % 3;
+    }
+    p = queue_program();
+    if (!p) return 1;
+    glUseProgram(p);
+    glUniform1f(glGetUniformLocation(p,"gain"),.75f);
+    glViewport(0,0,WIDTH,HEIGHT);
+    glPixelStorei(GL_PACK_ALIGNMENT,1);
+    glClearColor(.1f,.2f,.3f,1);
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT|GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST); glScissor(WIDTH/2-3,HEIGHT/2-3,5,7);
+    glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS);
+    glEnable(GL_STENCIL_TEST); glStencilOp(GL_KEEP,GL_KEEP,GL_INCR);
+    glEnable(GL_BLEND); glBlendFunc(GL_SRC_ALPHA,GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_POLYGON_OFFSET_FILL); glPolygonOffset(.4f,.7f);
+    glVertexPointer(4,GL_FLOAT,0,xy); glEnableClientState(GL_VERTEX_ARRAY);
+    glTexCoordPointer(4,GL_FLOAT,0,input); glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glGenQueries(1,&query); glBeginQuery(GL_SAMPLES_PASSED,query);
+    saved_draw_prims = vbo_context(ctx)->draw_prims;
+    vbo_context(ctx)->draw_prims = shared_draw_prims;
+    glDrawElements(GL_TRIANGLES,300*perGroup,GL_UNSIGNED_INT,indices);
+    vbo_context(ctx)->draw_prims = saved_draw_prims;
+    /* A large sparsely referenced buffer is charged once, rather than once
+     * per group. Only the batch-count limit should have drained this queue. */
+    if (queued && SWRAST_PREPARED_COMPACT_COORDS &&
+        (sw->RasterQueueCount != 44 || sw->RasterQueueDrains != 1 ||
+         sw->RasterQueueBytes > 16u*1024u*1024u ||
+         (!sw->OwnedRasterVerticesDisabled && sw->RasterOwnedVertexBatches != 300))) return 1;
+    if (sw->RasterVertexStorage || TNL_CONTEXT(ctx)->clipspace.vertex_buf != original) return 1;
+    memset(xy,0xff,records*sizeof(*xy)); memset(input,0xff,records*sizeof(*input));
+    memset(indices,0xff,300*perGroup*sizeof(*indices));
+    free(xy); free(input); free(indices);
+    glEndQuery(GL_SAMPLES_PASSED);
+    glGetQueryObjectuiv(query,GL_QUERY_RESULT,&result->samples);
+    glReadPixels(0,0,WIDTH,HEIGHT,GL_RGBA,GL_FLOAT,result->rgba);
+    glReadPixels(0,0,WIDTH,HEIGHT,GL_DEPTH_COMPONENT,GL_UNSIGNED_INT,result->depth);
+    glReadPixels(0,0,WIDTH,HEIGHT,GL_STENCIL_INDEX,GL_UNSIGNED_BYTE,result->stencil);
+    if (!result->samples || glGetError() != GL_NO_ERROR) return 1;
+    glDeleteQueries(1,&query); glUseProgram(0); glDeleteProgram(p);
+    checked_destroy(osmesa); free(pixels);
+    return 0;
+}
+
 int main(void)
 {
     char name[] = "raster_queue_test", mode[] = "--fragment-packets";
@@ -347,6 +458,14 @@ int main(void)
             return 1;
         }
     }
+    for (floating=0; floating<2; ++floating) for (test=0; test<2; ++test) {
+        memset(reference,0,sizeof(*reference)); memset(actual,0,sizeof(*actual));
+        if (shared_vertices_run(floating,0,test,reference) ||
+            shared_vertices_run(floating,1,test,actual) || memcmp(reference,actual,sizeof(*actual))) {
+            fprintf(stderr,"Shared vertex buffer mismatch, large %u float %u\n",test,floating);
+            return 1;
+        }
+    }
     if (SWRAST_PREPARED_COMPACT_COORDS && (!queued_batches || peak_batches < 2)) return 1;
 #if defined(PTHREADS) || defined(WIN32_THREADS)
     if (RASTER_REQUIRE_WORKERS && SWRAST_PREPARED_COMPACT_COORDS &&
@@ -355,6 +474,7 @@ int main(void)
     printf("Queued %llu batches; peak %u; %u barrier comparisons passed\n",
            queued_batches,peak_batches,2*BARRIER_COUNT+2);
     printf("Parallel drains %llu; band jobs %llu\n",parallel_drains,parallel_jobs);
+    printf("Queued batches using emitted vertex storage: %llu\n",owned_vertex_batches);
     free(reference); free(actual); free(a); free(b);
     return 0;
 }

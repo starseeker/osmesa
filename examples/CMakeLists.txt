@@ -378,6 +378,9 @@ set_tests_properties(osmesa_raster_workers_sse2 PROPERTIES
 add_test(NAME osmesa_raster_workers_scalar_bounds COMMAND raster_workers_test)
 set_tests_properties(osmesa_raster_workers_scalar_bounds PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1;OSMESA_DISABLE_CAPTURE_BOUNDS_PACKETS=1")
+add_test(NAME osmesa_raster_workers_copied_vertices COMMAND raster_workers_test)
+set_tests_properties(osmesa_raster_workers_copied_vertices PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1;OSMESA_DISABLE_OWNED_RASTER_VERTICES=1")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_raster_snapshots_native COMMAND raster_snapshot_test)
   set_tests_properties(osmesa_raster_snapshots_native PROPERTIES

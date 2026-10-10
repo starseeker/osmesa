@@ -47,6 +47,7 @@ typedef struct {
     GLboolean PreparedVerticesDisabled;
     GLboolean PreparedVertices;
     GLboolean OffsetTrianglesDisabled;
+    GLubyte *SavedVertexBuffer;
 } SScontext;
 
 #define SWSETUP_CONTEXT(ctx) ((SScontext *)ctx->swsetup_context)

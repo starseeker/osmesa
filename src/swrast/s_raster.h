@@ -8,6 +8,16 @@ struct gl_fragment_snapshot;
 struct sw_raster_batch;
 struct sw_raster_worker;
 struct sw_raster_pool;
+struct sw_raster_vertices;
+
+/* Allocate count records with a byte stride, replacing the setup emitter's
+ * destination for a validated prepared compact buffer. The producer owns one
+ * reference through render finish; queued groups retain it independently.
+ * Neither the emitter nor a captured consumer may modify it after submission.
+ * A failed allocation leaves the ordinary emitter/copy path available. */
+extern GLfloat *
+_swrast_alloc_raster_vertices(GLcontext *ctx, GLuint count, GLuint stride);
+extern void _swrast_release_raster_vertices(GLcontext *ctx);
 
 /* Capture prepared compact triangles after draw validation. Vertices,
  * indices, scalar raster state and shader state become independently owned.

@@ -6535,6 +6535,119 @@ median. These results support less capture work and a modest dense gain,
 with uncertainty in its magnitude. Geometry copying and serial vertex work
 remain larger architectural opportunities.
 
+Owned compact vertex emission
+
+Eligible queued draws now emit prepared compact vertices directly into
+independently owned, 32-byte-aligned storage. The allocation holds the
+current vertex buffer's actual compact records, rather than retaining its
+large reusable SWvertex allocation. Render finish restores that reusable
+buffer and releases the producer's reference. Captured primitive groups
+retain their own references, so a capacity drain during the same draw and
+later source-array reuse cannot invalidate the emitted records. Workers
+only borrow immutable storage; all reference changes stay on the caller.
+
+The queue charges each shared vertex allocation once against its 16 MiB
+limit, including its header and conservative alignment overhead. A drain
+starts that accounting again if a later group retains the same allocation.
+The 256-batch limit, ordered fallback, shader snapshots and owned index
+copies remain in place. Sparse groups can retain more unused vertex records
+than their separate copied ranges would have required. Oversized allocations
+and allocation failures retain ordinary emission and copying; unsupported
+captures retain ordered ordinary rasterization. Client conversion and
+vertex-shader work still run normally; application arrays never become
+borrowed storage.
+
+OSMESA_DISABLE_OWNED_RASTER_VERTICES=1 selects the copied reference path.
+Ownership applies only within the experimental queue, which remains off
+by default. Direct fragment/raster snapshot captures retain their existing
+copy semantics. No public API or external dependency is added.
+
+The queue fixture now submits 300 primitive groups through one TNL buffer,
+with 9 or 60,000 sparsely referenced vertices. It checks restoration of the
+ordinary emitter buffer, actual ownership dispatch, a mid-draw capacity
+drain, bounded accounting, poisoned client arrays and exact byte/float
+colors, depth, stencil and queries. A separate fixture retains copied
+vertices. All 247 JIT-build and 185 non-JIT-build tests pass; all five worker
+fixtures pass ASan/UBSan, including both ownership and copying.
+
+Validation also found two existing float-blending defects, fixed separately:
+blending selected the packed channel array instead of float fragment colors,
+and general float blending used unused integer-conversion scratch. A new
+known-value test checks transparency, separate alpha and color masks for
+points and triangles, through ordinary, serial-queue and worker rendering.
+It fails against the saved pre-ownership library and passes with the fixes.
+Comparing optimized and reference paths alone had missed the common error.
+
+Supplemental probes pass 128 submitting-draw allocation failure/recovery
+cases, 408 worker allocation/thread-creation cases after producer release,
+and 96 capture failure/recovery cases while earlier groups share the same
+producer. Eight quota cases use two 10 MiB owners to require a byte-limit
+drain after the producer and original arrays have been released. These
+checks also pass ASan/UBSan. Memcheck reports no errors or leaks for the
+submission-failure probe and the known-value float-blending fixture.
+All eight rounding/flush-to-zero configurations pass. Clang compiles the
+changed C implementations and fixture independently of unity builds, and
+its normal and scalar-bounds adapters pass the released
+producer/worker-failure probe. All 168 CAD and 80 scene-graph images match
+saved references. Obol passes 474 render tests with six existing skips;
+exports remain at 1,007. Windows execution is untested here.
+
+Two controlled comparisons switch only the ownership flag in one context.
+Every frame checks context identity and selection; every timed GLSL frame
+requires the ownership counter to increase only when ownership is enabled.
+Each series uses nine configurations, 64 alternating-order pairs, three warmups
+per half, native kernels and 512x512 output. All 576 pairs and 1,152 timed
+images per series match saved hashes. Wall and total process CPU include
+all workers; the instruction counter measures only the calling thread.
+Builds, tests and profiling finish before timing.
+
+The first series permits all render threads to move among CPUs 1-4.
+Dense four-worker wall medians range from a 1.25% regression to a 3.12%
+improvement, and all wall/CPU interquartile ranges cross zero. That series
+does not establish a consistent frame-time benefit.
+
+The second series pins the caller and three persistent workers to separate
+physical cores 1-4 after warmup; serial cases and classic use CPU 2. Dense
+524,288-triangle paired reductions versus copied vertices:
+
+Normals / updates                  Wall time    Process CPU
+--------------------------------- ----------- -------------
+Authored / static                       3.21%         1.86%
+Authored / material                     2.54%         2.81%
+Derivative / static                     3.47%         1.61%
+Derivative / material                   4.05%         1.76%
+
+Both pair orders improve all four dense wall/CPU medians. Three dense wall
+interquartile ranges are positive; only authored/material has a positive
+CPU range. Serial-queue authored/derivative medians improve 1.28%/2.01%,
+but their ranges cross zero. Small-scene wall medians are +0.46%/-0.30%
+with ranges crossing zero; no small-scene benefit is established. Caller
+instruction changes remain below 0.005%, and the unchanged classic control
+has a 0.40% timing median with ranges crossing zero. These results support
+a modest dense benefit under controlled thread placement, with substantial
+scheduling sensitivity. Ownership alone does not deliver a broad pipeline
+speedup; vertex preparation and raster setup remain larger opportunities.
+
+Separate 120-frame four-worker profiles put memory copying at 3.33%/4.12%
+of authored/derivative sampled cycles with copied vertices, versus
+0.36%/0.29% with ownership. The copy stack leads back to raster capture.
+Viewport emission rises from 2.29%/2.69% to 4.73%/5.78%: much of the memory
+cost moves into writing the new destination. Coordinate preparation still
+costs 3.46%/3.73%, and rasterization retains 43.78%/45.23%. These profiles
+include startup, audits and warmups and are separate from timing. They
+motivate combining emission/preparation and reducing triangle setup rather
+than expecting the removed copy's whole sampled cost as a frame-time gain.
+
+Four alternating parent/current pairs also check ordinary authored GLSL,
+derivative GLSL and classic rendering with the queue disabled, native kernels
+and CPU 2. All 24 runs and 384 timed images match saved hashes. Whole-process
+instructions, including startup and audits, differ by less than 0.001%.
+Median CPU changes remain within 0.3%, with ranges crossing zero. These
+controls show no measured default-path regression in the tested cases.
+These timing and profile binaries precede the separate float-blending fixes;
+the Obol consumer uses byte color buffers. The corrected build passes the
+same saved-image comparisons.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -6542,13 +6655,16 @@ The next stages should address the costs the measurements leave exposed:
   Larger dynamic loops and varying array addresses still retain the VM.
 * Extend the CAD consumer to imported models, moving views and other render
   tiers; keep active execution checks and image comparisons.
-* Reduce vertex copying and triangle setup further. Linked pairs now omit
+* Reduce vertex preparation and triangle setup further. Linked pairs now omit
   unused generic exports, and proven constant outputs retain zero stride.
   Indexed splitting now retains more nearby vertices and mixes index bits
   to avoid repeated copies/transforms on regular mesh strides.
   Constant attributes and common viewport transforms are prepared once
   per emitter call. Eligible shader triangle lists now use packed vertex
-  records. Component-level liveness and extending that contract to other
+  records, and eligible queued records are emitted into independently owned
+  storage. Evaluate combining viewport emission and coordinate preparation
+  before adding more passes. Component-level liveness and extending that
+  contract to other
   raster/setup paths remain opportunities. Preserve
   built-in outputs and potentially read inputs when relative addressing is
   present.

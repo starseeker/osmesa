@@ -32,6 +32,7 @@
 #include "ss_triangle.h"
 #include "swrast_setup.h"
 #include "swrast/s_context.h"
+#include "swrast/s_raster.h"
 #include "tnl/tnl.h"
 #include "tnl/t_context.h"
 #include "tnl/t_pipeline.h"
@@ -313,6 +314,20 @@ _swsetup_RenderStart(GLcontext *ctx)
     tnl->Driver.Render.BuildVertices = _tnl_build_vertices;
     if (swsetup->CompactVertices && prepare)
         tnl->Driver.Render.BuildVertices = build_prepared_vertices;
+
+    /* Only the proven compact adapter can consume this exact-size buffer.
+     * Keep the reusable SWvertex allocation for every fallback and restore
+     * it at render finish. All groups emit before any group is submitted. */
+    ASSERT(!swsetup->SavedVertexBuffer);
+    if (swsetup->CompactVertices && prepare && !tnl->Driver.Render.Multipass &&
+        SWRAST_CONTEXT(ctx)->RasterQueueEnabled) {
+        GLfloat *vertices = _swrast_alloc_raster_vertices(ctx, VB->Count,
+                                                        tnl->clipspace.vertex_size);
+        if (vertices) {
+            swsetup->SavedVertexBuffer = tnl->clipspace.vertex_buf;
+            tnl->clipspace.vertex_buf = (GLubyte *) vertices;
+        }
+    }
 }
 
 
@@ -323,7 +338,13 @@ _swsetup_RenderStart(GLcontext *ctx)
 static void
 _swsetup_RenderFinish(GLcontext *ctx)
 {
+    SScontext *swsetup = SWSETUP_CONTEXT(ctx);
     _swrast_render_finish(ctx);
+    if (swsetup->SavedVertexBuffer) {
+        TNL_CONTEXT(ctx)->clipspace.vertex_buf = swsetup->SavedVertexBuffer;
+        swsetup->SavedVertexBuffer = NULL;
+        _swrast_release_raster_vertices(ctx);
+    }
 }
 
 void

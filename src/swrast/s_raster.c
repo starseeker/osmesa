@@ -5,6 +5,7 @@
  */
 #include "glheader.h"
 #include "context.h"
+#include "imports.h"
 #include "macros.h"
 #include "s_raster.h"
 #include "s_context.h"
@@ -23,6 +24,20 @@
 #include <emmintrin.h>
 #define RASTER_BOUNDS_PACKETS 1
 #endif
+
+/* Bounds cover retained batches and their shader scratch. An oversized draw
+ * executes immediately after earlier work. Include each vertex allocation
+ * once, even when several primitive groups share it. The producer may retain
+ * the current allocation while a full queue drains; capture still permits
+ * one transient additional draw. */
+#define RASTER_QUEUE_BYTES (16u * 1024u * 1024u)
+#define RASTER_QUEUE_BATCHES 256u
+
+struct sw_raster_vertices {
+    GLuint references, queuedReferences, count, stride;
+    size_t bytes;
+    GLfloat *data;
+};
 
 struct sw_raster_batch {
     struct sw_raster_batch *next;
@@ -46,6 +61,7 @@ struct sw_raster_batch {
     struct gl_renderbuffer *colorBuffer, *depthBuffer, *stencilBuffer;
     struct gl_fragment_snapshot *shader;
     GLfloat *vertices;
+    struct sw_raster_vertices *storage;
     GLuint *elements, count;
     GLint firstRow, lastRow;
     GLboolean parallelRows;
@@ -61,6 +77,57 @@ struct sw_raster_worker {
     struct gl_framebuffer framebuffer;
     struct gl_query_object query;
 };
+
+static void
+release_raster_vertices(struct sw_raster_vertices *storage)
+{
+    /* Workers only borrow immutable records. Reference changes and the last
+     * release occur on the submitting thread after all workers have joined. */
+    if (!storage) return;
+    ASSERT(storage->references);
+    if (!--storage->references) {
+        ASSERT(!storage->queuedReferences);
+        ALIGN_FREE(storage);
+    }
+}
+
+GLfloat *
+_swrast_alloc_raster_vertices(GLcontext *ctx, GLuint count, GLuint stride)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct sw_raster_vertices *storage;
+    const size_t header = (sizeof(*storage) + 31) & ~(size_t) 31;
+    size_t bytes;
+    ASSERT(!swrast->RasterVertexStorage);
+    if (!swrast->RasterQueueEnabled || swrast->OwnedRasterVerticesDisabled ||
+        !swrast->Driver.IndependentSpanCallbacks ||
+        swrast->Driver.SpanRenderStart || swrast->Driver.SpanRenderFinish ||
+        swrast->FragProgStatsEnabled || !ctx->Visual.rgbMode ||
+        !count || !stride || count > ((size_t) -1 - header - 32 - sizeof(void *)) / stride)
+        return NULL;
+    bytes = header + (size_t) count * stride;
+    /* Avoid replacing the emitter with a giant allocation for a draw that
+     * cannot remain queued. Account for the portable aligned allocator too. */
+    if (bytes > RASTER_QUEUE_BYTES - 32 - sizeof(void *)) return NULL;
+    storage = (struct sw_raster_vertices *) ALIGN_MALLOC(bytes, 32);
+    if (!storage) return NULL;
+    storage->references = 1;
+    storage->queuedReferences = 0;
+    storage->count = count;
+    storage->stride = stride;
+    storage->bytes = bytes + 32 + sizeof(void *);
+    storage->data = (GLfloat *) ((GLubyte *) storage + header);
+    swrast->RasterVertexStorage = storage;
+    return storage->data;
+}
+
+void
+_swrast_release_raster_vertices(GLcontext *ctx)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    release_raster_vertices(swrast->RasterVertexStorage);
+    swrast->RasterVertexStorage = NULL;
+}
 
 #ifdef RASTER_BOUNDS_PACKETS
 /* Reduce referenced index/Y bounds together. Compact emitter indices fit
@@ -119,14 +186,16 @@ _swrast_destroy_raster_batch(struct sw_raster_batch *batch)
     _mesa_reference_renderbuffer(&batch->depthBuffer, NULL);
     _mesa_reference_renderbuffer(&batch->stencilBuffer, NULL);
     _mesa_unreference_framebuffer(&batch->framebuffer);
-    free(batch->vertices);
+    if (batch->storage) release_raster_vertices(batch->storage);
+    else free(batch->vertices);
     free(batch->elements);
     free(batch);
 }
 
-struct sw_raster_batch *
-_swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
-                            const GLuint *elements, GLuint count)
+static struct sw_raster_batch *
+capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
+                    const GLuint *elements, GLuint count,
+                    struct sw_raster_vertices *storage)
 {
     const SWcontext *swrast = SWRAST_CONTEXT(ctx);
     const struct gl_framebuffer *fb = ctx->DrawBuffer;
@@ -196,11 +265,24 @@ bounds_done:
     if (last - first == UINT_MAX) goto fail;
     records = (size_t) (last - first) + 1;
     if (records > (size_t) -1 / (stride * sizeof(*vertices))) goto fail;
-    batch->vertices = (GLfloat *) malloc(records * stride * sizeof(*vertices));
-    if (!batch->vertices) goto fail;
-    memcpy(batch->vertices, vertices + (size_t) first * stride,
-           records * stride * sizeof(*vertices));
-    batch->bytes = sizeof(*batch) + records * stride * sizeof(*vertices) +
+    if (storage) {
+        const uintptr_t base = (uintptr_t) storage->data, address = (uintptr_t) vertices;
+        const size_t size = stride * sizeof(*vertices);
+        size_t offset;
+        if (storage->stride != size || address < base || (address - base) % size)
+            goto fail;
+        offset = (address - base) / size;
+        if (offset >= storage->count || last >= storage->count - offset) goto fail;
+        batch->vertices = storage->data + (offset + first) * stride;
+        batch->storage = storage;
+        ++storage->references;
+    } else {
+        batch->vertices = (GLfloat *) malloc(records * stride * sizeof(*vertices));
+        if (!batch->vertices) goto fail;
+        memcpy(batch->vertices, vertices + (size_t) first * stride,
+               records * stride * sizeof(*vertices));
+    }
+    batch->bytes = sizeof(*batch) + (storage ? 0 : records * stride * sizeof(*vertices)) +
         (elements ? (size_t) count * sizeof(*elements) : 0) +
         _mesa_fragment_snapshot_size(batch->shader);
     batch->count = count;
@@ -246,6 +328,15 @@ bounds_done:
 fail:
     _swrast_destroy_raster_batch(batch);
     return NULL;
+}
+
+struct sw_raster_batch *
+_swrast_capture_raster_batch(GLcontext *ctx, const GLfloat *vertices,
+                            const GLuint *elements, GLuint count)
+{
+    /* Direct snapshot callers supply borrowed arrays and retain copy
+     * semantics, independently of the setup emitter's current destination. */
+    return capture_raster_batch(ctx, vertices, elements, count, NULL);
 }
 
 struct sw_raster_worker *
@@ -383,12 +474,6 @@ _swrast_replay_raster_batch(GLcontext *ctx, const GLfloat *vertices,
     return executed;
 }
 
-/* Bounds apply to retained batches, including their shader scratch. One
- * oversized draw executes immediately after earlier work has completed.
- * Limiting both bytes and records also bounds many tiny/empty submissions. */
-#define RASTER_QUEUE_BYTES (16u * 1024u * 1024u)
-#define RASTER_QUEUE_BATCHES 256u
-
 #include "s_raster_workers.h"
 
 void
@@ -421,6 +506,10 @@ _swrast_flush_raster_queue(GLcontext *ctx)
             _mesa_error(ctx, GL_INVALID_OPERATION, "raster queue FP environment");
             swrast->RasterQueueEnabled = GL_FALSE;
         }
+        if (batch->storage) {
+            ASSERT(batch->storage->queuedReferences);
+            --batch->storage->queuedReferences;
+        }
         _swrast_destroy_raster_batch(batch);
         batch = next;
     }
@@ -432,22 +521,33 @@ _swrast_queue_raster_batch(GLcontext *ctx, const GLfloat *vertices,
 {
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     struct sw_raster_batch *batch;
+    size_t bytes;
     if (!swrast->RasterWorker) swrast->RasterWorker = _swrast_create_raster_worker();
     if (!swrast->RasterWorker) return GL_FALSE;
-    batch = _swrast_capture_raster_batch(ctx, vertices, elements, count);
+    batch = capture_raster_batch(ctx, vertices, elements, count, swrast->RasterVertexStorage);
     if (!batch) return GL_FALSE;
-    if (batch->bytes > RASTER_QUEUE_BYTES ||
-        swrast->RasterQueueBytes > RASTER_QUEUE_BYTES - batch->bytes ||
-        swrast->RasterQueueCount == RASTER_QUEUE_BATCHES)
+    bytes = batch->bytes;
+    if (batch->storage && !batch->storage->queuedReferences) bytes += batch->storage->bytes;
+    if (bytes > RASTER_QUEUE_BYTES ||
+        swrast->RasterQueueBytes > RASTER_QUEUE_BYTES - bytes ||
+        swrast->RasterQueueCount == RASTER_QUEUE_BATCHES) {
         _swrast_flush_raster_queue(ctx);
+        /* A preceding group could have paid for this allocation in the
+         * old queue. The new queue must now account for the whole storage. */
+        bytes = batch->bytes + (batch->storage ? batch->storage->bytes : 0);
+    }
     if (swrast->RasterQueueTail) swrast->RasterQueueTail->next = batch;
     else swrast->RasterQueueHead = batch;
     swrast->RasterQueueTail = batch;
-    swrast->RasterQueueBytes += batch->bytes;
+    swrast->RasterQueueBytes += bytes;
+    if (batch->storage) {
+        ++batch->storage->queuedReferences;
+        ++swrast->RasterOwnedVertexBatches;
+    }
     ++swrast->RasterQueuedBatches;
     ++swrast->RasterQueueCount;
     swrast->RasterQueuePeak = MAX2(swrast->RasterQueuePeak, swrast->RasterQueueCount);
-    if (batch->bytes > RASTER_QUEUE_BYTES) _swrast_flush_raster_queue(ctx);
+    if (bytes > RASTER_QUEUE_BYTES) _swrast_flush_raster_queue(ctx);
     return GL_TRUE;
 }
 
