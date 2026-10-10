@@ -1,0 +1,204 @@
+/* SPDX-License-Identifier: MIT
+ * Compare actual edge-walker spans and interpolation bits with final-row
+ * stepping enabled and disabled. In particular, the major edge must carry
+ * its state across a bottom/top transition even when the left edge changes.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "main/glheader.h"
+#include "main/imports.h"
+#include "main/macros.h"
+#include "swrast/s_context.h"
+
+static GLuint reference[64][80];
+static GLuint rows, referenceRows, setups, cleanups;
+static GLboolean checking, failed;
+
+static void
+record_span(GLcontext *ctx, const SWspan *span)
+{
+    const SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    GLuint values[80], used = 0, a, c;
+    if (rows == 64) {
+        fprintf(stderr, "step fixture exceeded its row bound\n");
+        exit(1);
+    }
+    /* Float fields are copied as bits, including signs of zero. Do not
+     * compare unused span fields or structure padding. */
+#define SAVE(field) do { memcpy(values + used++, &span->field, sizeof(GLuint)); } while (0)
+    SAVE(x); SAVE(y); SAVE(end); SAVE(facing); SAVE(interpMask);
+    SAVE(z); SAVE(zStep); SAVE(index); SAVE(indexStep);
+    SAVE(red); SAVE(redStep); SAVE(green); SAVE(greenStep);
+    SAVE(blue); SAVE(blueStep); SAVE(alpha); SAVE(alphaStep);
+    SAVE(specRed); SAVE(specRedStep); SAVE(specGreen); SAVE(specGreenStep);
+    SAVE(specBlue); SAVE(specBlueStep);
+    SAVE(attrStart[FRAG_ATTRIB_WPOS][3]);
+    SAVE(attrStepX[FRAG_ATTRIB_WPOS][3]);
+    SAVE(attrStepY[FRAG_ATTRIB_WPOS][3]);
+    SAVE(attrStepX[FRAG_ATTRIB_WPOS][2]);
+    SAVE(attrStepY[FRAG_ATTRIB_WPOS][2]);
+    SAVE(attrStart[FRAG_ATTRIB_FOGC][0]);
+    SAVE(attrStepX[FRAG_ATTRIB_FOGC][0]);
+    SAVE(attrStepY[FRAG_ATTRIB_FOGC][0]);
+    for (a = 0; a < swrast->_NumActiveAttribs; ++a) {
+        const GLuint attr = swrast->_ActiveAttribs[a];
+        for (c = 0; c < 4; ++c) {
+            SAVE(attrStart[attr][c]);
+            SAVE(attrStepX[attr][c]);
+            SAVE(attrStepY[attr][c]);
+        }
+    }
+#undef SAVE
+    if (checking) {
+        if (rows >= referenceRows || memcmp(reference[rows], values, used * sizeof(GLuint)))
+            failed = GL_TRUE;
+    } else memcpy(reference[rows], values, used * sizeof(GLuint));
+    ++rows;
+}
+
+#define NAME fixed_triangle
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_FOG 1
+#define INTERP_RGB 1
+#define INTERP_ALPHA 1
+#define INTERP_SPEC 1
+#define INTERP_INDEX 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
+#undef TRIANGLE_WALK_DOUBLE
+#define TRIANGLE_WALK_DOUBLE 1
+#define NAME double_triangle
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_FOG 1
+#define INTERP_RGB 1
+#define INTERP_ALPHA 1
+#define INTERP_SPEC 1
+#define INTERP_INDEX 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
+static int
+compare(GLcontext *ctx, swrast_tri_func triangle, const GLfloat xy[6],
+        GLuint permutation, GLuint variant)
+{
+    static const GLuint order[6][3] = {
+        {0, 1, 2}, {1, 2, 0}, {2, 0, 1},
+        {0, 2, 1}, {2, 1, 0}, {1, 0, 2}
+    };
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    SWvertex vertices[3];
+    GLuint i, a, c, side, referenceSetups = 0;
+    memset(vertices, 0, sizeof(vertices));
+    ctx->Light.ShadeModel = variant & 1 ? GL_FLAT : GL_SMOOTH;
+    ctx->DrawBuffer->Visual.depthBits = variant & 2 ? 16 : 24;
+    ctx->DrawBuffer->_DepthMaxF = variant & 2 ? 65535.0f : 16777215.0f;
+    swrast->_NumActiveAttribs = (variant >> 3) & 3;
+    for (i = 0; i < 3; ++i) {
+        const GLuint v = order[permutation][i];
+        vertices[i].win[0] = xy[2*v];
+        vertices[i].win[1] = xy[2*v+1];
+        vertices[i].win[2] = (0.2f + xy[2*v] / 512.0f + xy[2*v+1] / 1024.0f) *
+                            ctx->DrawBuffer->_DepthMaxF;
+        vertices[i].win[3] = variant & 4 ? 1.0f : .25f + v * .125f;
+        vertices[i].index = 1 + v;
+        vertices[i].attrib[FRAG_ATTRIB_FOGC][0] = v * .25f;
+        for (c = 0; c < 4; ++c) {
+            /* Keep fixed-point color gradients representable in slivers;
+             * the test targets row transitions, not conversion overflow. */
+            const GLfloat scale = CHAN_BITS == 32 ? .125f : 1.0f;
+            vertices[i].color[c] = (GLchan) ((v + c + 1) * scale);
+            vertices[i].specular[c] = (GLchan) ((3 - v + c) * scale);
+        }
+        for (a = 0; a < swrast->_NumActiveAttribs; ++a)
+            for (c = 0; c < 4; ++c)
+                vertices[i].attrib[swrast->_ActiveAttribs[a]][c] =
+                    ((GLint) (v * 7 + c * 3 + a) - 9) / 16.0f;
+    }
+    failed = GL_FALSE;
+    for (side = 0; side < 2; ++side) {
+        swrast->FinalRowSkipDisabled = !side;
+        checking = side;
+        rows = setups = cleanups = 0;
+        triangle(ctx, vertices, vertices + 1, vertices + 2);
+        if (setups != cleanups) failed = GL_TRUE;
+        if (!side) {
+            referenceRows = rows;
+            referenceSetups = setups;
+        } else if (rows != referenceRows || setups != referenceSetups) failed = GL_TRUE;
+    }
+    if (failed)
+        fprintf(stderr, "span/interpolation changed, permutation=%u variant=%u: "
+                "(%g,%g) (%g,%g) (%g,%g)\n", permutation, variant,
+                xy[0], xy[1], xy[2], xy[3], xy[4], xy[5]);
+    return failed;
+}
+
+int main(void)
+{
+    static GLcontext ctx;
+    static SWcontext swrast;
+    static struct gl_framebuffer fb;
+    static const GLfloat shapes[][6] = {
+        {.9f, .3f, 1.2f, .3f, .9f, .8f},
+        {.2f, .2f, .9f, .2f, .2f, .9f},
+        {0, 0, 1, .125f, .125f, 1},
+        {0, 0, 1, .875f, 0, 1},
+        {0, 0, 1, 1, 0, 1},
+        {0, 0, 8, .5f, .125f, .875f},
+        {0, 0, .25f, 8, .5f, 0},
+        {0, 0, 4, 2, 1, 8},
+        {0, 0, 1, 1, 2, 2}
+    };
+    static const swrast_tri_func triangles[] = {fixed_triangle, double_triangle};
+    uint32_t state = UINT32_C(0x14ac9563);
+    GLuint mode, shape, x, y, permutation, i;
+    ctx.swrast_context = &swrast;
+    ctx.DrawBuffer = &fb;
+    swrast._BackfaceSign = 1.0f;
+    swrast._ActiveAttribs[0] = FRAG_ATTRIB_TEX0;
+    swrast._ActiveAttribs[1] = FRAG_ATTRIB_VAR0;
+    swrast._ActiveAttribs[2] = FRAG_ATTRIB_VAR0 + 3;
+    for (mode = 0; mode < 2; ++mode) {
+        GLuint cases = 0;
+        /* Boundary translations and all windings include empty bottom or
+         * top halves, single rows, and both major-edge carry directions. */
+        for (shape = 0; shape < sizeof(shapes)/sizeof(shapes[0]); ++shape)
+            for (y = 0; y < 32; ++y)
+                for (x = 0; x < 32; ++x)
+                    for (permutation = 0; permutation < 6; ++permutation) {
+                        GLfloat xy[6];
+                        for (i = 0; i < 3; ++i) {
+                            xy[2*i] = shapes[shape][2*i] + x/16.0f - .75f;
+                            xy[2*i+1] = shapes[shape][2*i+1] + y/16.0f - .75f;
+                        }
+                        if (compare(&ctx, triangles[mode], xy, permutation, cases % 32)) return 1;
+                        ++cases;
+                    }
+        for (i = 0; i < 50000; ++i) {
+            GLfloat xy[6];
+            GLuint c;
+            for (c = 0; c < 6; ++c) {
+                state = state * UINT32_C(1664525) + UINT32_C(1013904223);
+                xy[c] = (GLfloat) ((state >> 8) & 1023) / 64.0f - 2.0f;
+            }
+            swrast._BackfaceCullSign = (GLfloat) ((GLint) (i % 3) - 1);
+            if (compare(&ctx, triangles[mode], xy, i % 6, i % 32)) return 1;
+            ++cases;
+        }
+        swrast._BackfaceCullSign = 0.0f;
+        printf("%s: %u exact interpolated span streams matched\n",
+               mode ? "double" : "fixed", cases);
+    }
+    return 0;
+}

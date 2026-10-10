@@ -90,6 +90,12 @@ interpolation setup, using its existing rounded endpoints to preserve
 coverage. OSMESA_DISABLE_EMPTY_TRIANGLE_CULL=1 restores full setup for
 comparison. This also applies to classic rendering through that walker.
 
+Walkers that interpolate attribute vectors omit edge/interpolant advances
+after the triangle's final row, and avoid preparing inner steps for a
+single final row. The bottom/top transition still advances the shared
+major edge, and buffered shader rows still run their cleanup.
+OSMESA_DISABLE_FINAL_ROW_SKIP=1 restores the final-row stepping work.
+
 Useful diagnostic controls are:
 
 * `OSMESA_DISABLE_FAST_PROGRAM_VM=1`
@@ -4522,6 +4528,85 @@ in the small scenes and 3.3% in the dense scenes, so those timing changes
 must not be attributed to this optimization. The improvement targets
 mixed/large float layouts; native Obol normal already uses a compact
 unrolled viewport emitter.
+
+Unused final-row triangle steps
+
+Attribute-vector triangle walkers now leave the scan loop after the last
+row of the triangle, before advancing edges and interpolants that will
+never be consumed. A single final row also needs no inner-step setup.
+The bottom half still performs its last advance whenever the top half
+has rows: either side may retain the major edge across that transition.
+The exit reaches the existing cleanup, including buffered spatial shader
+quads. Coverage, live interpolation expressions and framebuffer operations
+keep their original behavior. This is shared C code with no new ISA,
+allocation or shader compiler dependency.
+
+An initial prototype also changed scalar/color-only walkers. Its extra
+branches outweighed their smaller stepping cost, so those walkers retain
+their original loop. The context-local diagnostic
+OSMESA_DISABLE_FINAL_ROW_SKIP=1 retains all stepping in attribute walkers
+for comparisons.
+
+A new direct fixture compares span coordinates, coverage, facing, depth,
+colors, specular, fog, index, W and active attribute interpolation bits
+with the optimization enabled and disabled. It exercises both fixed and
+double edge coordinates, all vertex permutations, translated boundaries,
+slivers, empty halves and randomized triangles. Thirty-two state
+combinations vary flat/smooth shading, 16/24-bit depth, constant/varying W
+and zero through three active attributes. Each coordinate format passes
+105,296 paired span streams in each of the 8-, 16- and 32-bit color builds:
+631,776 comparisons total. Setup and cleanup counts match too. Separate
+negative checks reject both an early bottom-half exit and omission of a
+live interpolant update that leaves coverage unchanged.
+
+All 177 JIT and 132 non-JIT tests pass, together with 25 targeted
+ASan/UBSan checks, including the span, quad and direct step fixtures.
+Valgrind reports no errors or leaks for the step fixture. Clang compiles
+the context, triangle rasterizers and fixture; the rasterizers also
+compile without SSE2. All 1,007 exports remain unchanged. All 96 Obol
+consumer images match the parent, and its rendering suite passes 474
+tests with six skips under both automatic and native settings. Four
+parent/current span trace pairs match 149,760 draw hashes and 624 sample
+counts across reference, decoded scalar/packet and native execution,
+including byte and float framebuffers.
+
+Two six-repetition series compare d2c4337 with this change on the
+i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed frames.
+They use CPU 6 and then CPU 2, alternating parent/current order. All
+other build, test, debugger and measurement processes finish before
+timing. All 384 render hashes and 32 saved image pairs match. The matrix
+includes default/native normal shading with final-row skipping disabled,
+plus default/native unlit and classic controls. Small/dense scenes have
+2,048/524,288 triangles. Process instruction medians from CPU 2:
+
+Normal shading / executor       Before (billions)  After (billions)  Reduction
+------------------------------ ------------------ ---------------- ----------
+Small / default                            2.9404           2.9380      0.08%
+Small / native                             1.1256           1.1226      0.26%
+Dense / default                           14.6588          14.4947      1.12%
+Dense / native                            10.6883          10.5242      1.54%
+
+Both series show these instruction savings. Counters include startup,
+probes and warmups. Restoring stepping with the diagnostic retains the
+new loop guards: dense normal instruction counts then rise by 0.60% for
+default execution and 0.37% for native execution relative to the parent.
+Dense unlit/classic instruction counts remain within 0.01% of the parent.
+
+Whole-frame timing remains inconclusive. A load sample after the first
+series found CPU 6's hardware-thread sibling fully busy. CPU 2 initially
+had a quiet sibling, but its repeat still showed substantial variation:
+unchanged dense default unlit moved from 65.20 to 57.71 ms despite stable
+instruction counts. Normal/native frame times also vary inconsistently
+between series; no frame-time speedup is claimed from these runs.
+
+A separate microbenchmark compiles the actual parent and current
+templates into one executable, with the same indirect span recorder and
+three active attributes. It alternates 100,000-triangle batches over eight
+pairs on CPU 2, using thread CPU time to exclude descheduling. Recorded
+span bits match before timing. Median paired time reductions are 4.6% for
+a one-row triangle, 2.7% for a triangle with two nonempty halves and 3.6%
+for a 24-row triangle. Individual timings still vary; this measures the
+local rasterizer change and does not establish an end-to-end speedup.
 
 The next stages should address the costs the measurements leave exposed:
 

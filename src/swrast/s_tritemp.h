@@ -784,6 +784,18 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 		EdgeT *eLeft, *eRight;
 		int setupLeft, setupRight;
 		int lines;
+		/* The major edge carries state between the two halves. Only
+		 * the final nonempty half may omit its last advance, even when
+		 * the other half will replace the left edge: it can still reuse
+		 * the right edge. Cleanup remains outside the scan loop. */
+#ifdef INTERP_ATTRIBS
+		const GLboolean finishHere = !swrast->FinalRowSkipDisabled &&
+		    (subTriangle == 1 || eTop.lines == 0);
+#else
+		/* Scalar/color-only walkers have too little stepping work to
+		 * amortize an extra loop exit. Keep their original loop. */
+		const GLboolean finishHere = GL_FALSE;
+#endif
 
 		if (subTriangle==0) {
 		    /* bottom half */
@@ -1073,50 +1085,52 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 		}
 
 
-		/* Rasterize setup */
+		/* A single final row never consumes the inner step values. */
+		if (lines > 1 || !finishHere) {
 #ifdef PIXEL_ADDRESS
-		dPRowInner = dPRowOuter + sizeof(PIXEL_TYPE);
+		    dPRowInner = dPRowOuter + sizeof(PIXEL_TYPE);
 #endif
 #ifdef INTERP_Z
 #  ifdef DEPTH_TYPE
-		dZRowInner = dZRowOuter + sizeof(DEPTH_TYPE);
+		    dZRowInner = dZRowOuter + sizeof(DEPTH_TYPE);
 #  endif
-		fdzInner = fdzOuter + span.zStep;
+		    fdzInner = fdzOuter + span.zStep;
 #endif
 #ifdef INTERP_W
-		dwInner = dwOuter + span.attrStepX[FRAG_ATTRIB_WPOS][3];
+		    dwInner = dwOuter + span.attrStepX[FRAG_ATTRIB_WPOS][3];
 #endif
 #ifdef INTERP_FOG
-		dfogInner = dfogOuter + span.attrStepX[FRAG_ATTRIB_FOGC][0];
+		    dfogInner = dfogOuter + span.attrStepX[FRAG_ATTRIB_FOGC][0];
 #endif
 #ifdef INTERP_RGB
-		fdrInner = fdrOuter + span.redStep;
-		fdgInner = fdgOuter + span.greenStep;
-		fdbInner = fdbOuter + span.blueStep;
+		    fdrInner = fdrOuter + span.redStep;
+		    fdgInner = fdgOuter + span.greenStep;
+		    fdbInner = fdbOuter + span.blueStep;
 #endif
 #ifdef INTERP_ALPHA
-		fdaInner = fdaOuter + span.alphaStep;
+		    fdaInner = fdaOuter + span.alphaStep;
 #endif
 #ifdef INTERP_SPEC
-		dsrInner = dsrOuter + span.specRedStep;
-		dsgInner = dsgOuter + span.specGreenStep;
-		dsbInner = dsbOuter + span.specBlueStep;
+		    dsrInner = dsrOuter + span.specRedStep;
+		    dsgInner = dsgOuter + span.specGreenStep;
+		    dsbInner = dsbOuter + span.specBlueStep;
 #endif
 #ifdef INTERP_INDEX
-		diInner = diOuter + span.indexStep;
+		    diInner = diOuter + span.indexStep;
 #endif
 #ifdef INTERP_INT_TEX
-		dsInner = dsOuter + span.intTexStep[0];
-		dtInner = dtOuter + span.intTexStep[1];
+		    dsInner = dsOuter + span.intTexStep[0];
+		    dtInner = dtOuter + span.intTexStep[1];
 #endif
 #ifdef INTERP_ATTRIBS
-		ATTRIB_LOOP_BEGIN
-		attrInner[a][0] = attrOuter[a][0] + span.attrStepX[attr][0];
-		attrInner[a][1] = attrOuter[a][1] + span.attrStepX[attr][1];
-		attrInner[a][2] = attrOuter[a][2] + span.attrStepX[attr][2];
-		attrInner[a][3] = attrOuter[a][3] + span.attrStepX[attr][3];
-		ATTRIB_LOOP_END
+		    ATTRIB_LOOP_BEGIN
+		    attrInner[a][0] = attrOuter[a][0] + span.attrStepX[attr][0];
+		    attrInner[a][1] = attrOuter[a][1] + span.attrStepX[attr][1];
+		    attrInner[a][2] = attrOuter[a][2] + span.attrStepX[attr][2];
+		    attrInner[a][3] = attrOuter[a][3] + span.attrStepX[attr][3];
+		    ATTRIB_LOOP_END
 #endif
+		}
 
 		while (lines > 0) {
 		    /* initialize the span interpolants to the leftmost value */
@@ -1201,8 +1215,10 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 		     * pixel-center x coordinate so that it stays
 		     * on or inside the major edge.
 		     */
-		    span.y++;
 		    lines--;
+		    if (!lines && finishHere)
+			goto triangle_done;
+		    span.y++;
 
 		    fxLeftEdge += fdxLeftEdge;
 		    fxRightEdge += fdxRightEdge;
@@ -1308,6 +1324,8 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	    } /* for subTriangle */
 
 	}
+triangle_done:
+	;
 #ifdef CLEANUP_CODE
 	CLEANUP_CODE
 #endif

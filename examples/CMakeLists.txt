@@ -77,6 +77,15 @@ target_include_directories(triangle_coverage_test PRIVATE
 target_link_libraries(triangle_coverage_test ${M_LIBRARY})
 add_test(NAME osmesa_triangle_coverage COMMAND triangle_coverage_test)
 
+foreach (bits 8 16 32)
+  add_executable(triangle_step_test_${bits} triangle_step_test.c)
+  target_include_directories(triangle_step_test_${bits} PRIVATE
+    ../src/main ../src/glapi ../src/shader)
+  target_compile_definitions(triangle_step_test_${bits} PRIVATE CHAN_BITS=${bits})
+  target_link_libraries(triangle_step_test_${bits} ${M_LIBRARY})
+  add_test(NAME osmesa_triangle_steps_${bits} COMMAND triangle_step_test_${bits})
+endforeach ()
+
 add_executable(shader_loop_test shader_loop_test.c)
 target_link_libraries(shader_loop_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_loop_test PRIVATE GL_DLL_IMPORTS)

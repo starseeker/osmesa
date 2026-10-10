@@ -153,6 +153,7 @@ typedef struct {
     GLboolean _FragmentInputsPruned;
     GLboolean FragProgVaryingPlanDisabled;
     GLboolean EmptyTriangleCullDisabled;
+    GLboolean FinalRowSkipDisabled;
 
 
     /* Accum buffer temporaries.

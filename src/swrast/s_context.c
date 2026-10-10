@@ -784,6 +784,7 @@ _swrast_CreateContext(GLcontext *ctx)
 	const char *tiles = getenv("OSMESA_DISABLE_SHADER_TILES");
         const char *varyingPlan = getenv("OSMESA_DISABLE_VARYING_PLANS");
         const char *emptyTriangles = getenv("OSMESA_DISABLE_EMPTY_TRIANGLE_CULL");
+        const char *finalRow = getenv("OSMESA_DISABLE_FINAL_ROW_SKIP");
 	const char *constant = getenv("OSMESA_DISABLE_CONSTANT_SPANS");
         const char *colorPassthrough = getenv("OSMESA_DISABLE_COLOR_PASSTHROUGH");
         const char *colorBatch = getenv("OSMESA_DISABLE_COLOR_BATCH");
@@ -800,6 +801,8 @@ _swrast_CreateContext(GLcontext *ctx)
             varyingPlan && varyingPlan[0] && varyingPlan[0] != '0';
         swrast->EmptyTriangleCullDisabled =
             emptyTriangles && emptyTriangles[0] && emptyTriangles[0] != '0';
+        swrast->FinalRowSkipDisabled =
+            finalRow && finalRow[0] && finalRow[0] != '0';
 	swrast->FragProgTilesDisabled =
 	    tiles && tiles[0] != '\0' && tiles[0] != '0';
 	swrast->FragProgConstantDisabled =
