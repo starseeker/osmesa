@@ -5688,6 +5688,70 @@ ranged from -3.40% to +1.07%. These results justify retaining the stronger
 regression fixture, but not claiming a renderer speedup from this experiment.
 Production edge initialization and delta evaluation remain unchanged.
 
+
+Packed clip testing and projection
+
+The C clip table now processes four contiguous interior vertices together
+on SSE2 targets with standard float evaluation. It retains the original
+rounded plane sums and divides by each vertex's W with packed division.
+Only groups with positive finite W and six ordered, nonnegative plane
+sums enter this path. Projected coordinate bits and clip-mask reductions
+match the original scalar routine.
+
+The first mixed group and the remaining vertices use the scalar routine,
+bounding the cost of an unsuccessful SIMD probe to one per buffer. Short
+tails, noncontiguous inputs and partially overlapping streams also retain
+scalar handling. Exact in-place projection is supported. Extended float
+evaluation, unsupported ISAs and the distinct PowerPC/macintosh clip rules
+keep their original implementation. No allocation, dependency, public
+entry point or JIT requirement is added.
+
+The new clip_test fixture compares the selected routine with the original
+scalar implementation, including all output bits, masks, vector metadata
+and untouched storage. Its 524,288 SSE cases cover four rounding modes,
+flush-to-zero enabled/disabled, varying and extreme W, subnormals, signed
+zeros, infinities, NaN payloads, clip boundaries, short buffers, zero and
+padded strides, unaligned rows and overlapping buffers. GCC and Clang pass;
+ASan/UBSan and Valgrind are clean. The x87 fixture passes 262,144 cases and
+the production x87 translation unit has byte-identical machine code to
+the saved parent. All 1,007 exported symbols are retained.
+
+All 208 JIT and 156 non-JIT tests pass, together with 17 focused sanitizer
+tests and eight sanitized CAD tests. Across 84 CAD runs all 168 images
+match the saved baseline, as do all 96 scene-graph images. Obol passes
+474 tests with six existing skips both automatically and with native
+fragment fusion disabled.
+
+The temporary CAD benchmark switches the private clip dispatch entry
+between the original and packed functions in one process and verifies the
+selection around each draw. Each of 16 configurations uses 64 alternating
+pairs, three warmups per half, native kernels and 512x512 output. Material
+pairs perform the same actual palette transition in both halves. Thread
+CPU time and unmultiplexed per-thread instruction counts exclude image
+checks and audits. Builds, tests and debuggers finish before measurement.
+Two complete runs, on physical cores 2 and 1 of the i7-8700K, preserve all
+4,096 timed images and both saved reference hashes per configuration.
+
+Dense 524,288-triangle GLSL reductions (CPU columns are medians of pair
+reductions; instruction reductions agree between the two runs):
+
+Normals / updates                  CPU 2       CPU 1    Instructions
+------------------------------ ----------- ----------- ------------
+Authored / static                    3.92%       3.00%          3.61%
+Authored / material                  2.92%       3.00%          3.61%
+Derivative / static                  4.09%       5.19%          3.24%
+Derivative / material                0.33%       2.84%          3.24%
+
+Timing is less stable than instruction counts. The derivative/material
+CPU 2 interquartile range spans -41.44% to +30.26%; the authored/static
+CPU 1 order medians disagree at +5.86% and -4.06%. Small GLSL cases retire
+0.32-0.44% fewer instructions, but their CPU medians range from -8.51% to
++6.33% across runs and all their interquartile ranges cross zero. No
+small-scene speedup is established. Classic uses the same clip path:
+dense instruction counts fall 2.80-3.01%, with CPU medians of 2.01-4.27%
+on core 2 and 2.50-3.10% on core 1. The evidence supports a modest dense
+workload benefit, with considerable uncertainty in its timing magnitude.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

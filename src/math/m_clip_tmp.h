@@ -26,6 +26,20 @@
  * New (3.1) transformation code written by Keith Whitwell.
  */
 
+#include <float.h>
+#include <stdint.h>
+
+/* Preserve extended-evaluation and non-SSE targets' scalar clip tests. */
+#if !defined(macintosh) && !defined(__powerpc__) && \
+    defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && \
+    (defined(__SSE2__) || defined(_M_X64) || \
+     (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define MESA_CLIP_SIMD 1
+#else
+#define MESA_CLIP_SIMD 0
+#endif
+
 
 /* KW: a clever asm implementation would nestle integer versions
  * of the outcode calculation underneath the division.  Gcc won't
@@ -108,6 +122,73 @@ static GLvector4f * _XFORMAPI TAG(cliptest_points4)(GLvector4f *clip_vec,
 }
 
 
+
+#if MESA_CLIP_SIMD
+/* Four interior vertices share one packed divide. The comparison keeps the
+ * original rounded plane sums; replacing them with coordinate comparisons
+ * would change subnormal/rounding behavior. Reject nonpositive/infinite W
+ * and unordered sums from this fast path. The original function handles
+ * the first mixed group and everything after it, including partial tails.
+ * This bounds extra work on clipped buffers to one unsuccessful probe. */
+static GLvector4f * _XFORMAPI TAG(cliptest_points4_simd)(GLvector4f *clip_vec,
+        GLvector4f *proj_vec, GLubyte clipMask[],
+        GLubyte *orMask, GLubyte *andMask)
+{
+    const GLuint count = clip_vec->count;
+    const GLfloat *from = clip_vec->start;
+    GLfloat *to = proj_vec->start;
+    const uintptr_t source = (uintptr_t) from, dest = (uintptr_t) to;
+    const size_t bytes = (size_t) count * 4 * sizeof(GLfloat);
+    GLuint i = 0;
+    const __m128 zero = _mm_setzero_ps(), one = _mm_set1_ps(1.0f);
+    const __m128 largest = _mm_set1_ps(FLT_MAX);
+
+    /* Contiguous input permits safe four-row loads. Exact in-place use is
+     * safe too; partially overlapping streams retain sequential semantics. */
+    if (clip_vec->stride != 4 * sizeof(GLfloat) ||
+        (source != dest && (source < dest ? dest - source : source - dest) < bytes))
+        return TAG(cliptest_points4)(clip_vec, proj_vec, clipMask, orMask, andMask);
+
+    for (; count - i >= 4; i += 4, from += 16, to += 16) {
+        __m128 x = _mm_loadu_ps(from), y = _mm_loadu_ps(from + 4);
+        __m128 z = _mm_loadu_ps(from + 8), w = _mm_loadu_ps(from + 12);
+        __m128 inside, inverse;
+        _MM_TRANSPOSE4_PS(x, y, z, w);
+        inside = _mm_and_ps(_mm_cmpgt_ps(w, zero), _mm_cmple_ps(w, largest));
+        inside = _mm_and_ps(inside, _mm_cmpge_ps(_mm_sub_ps(w, x), zero));
+        inside = _mm_and_ps(inside, _mm_cmpge_ps(_mm_add_ps(x, w), zero));
+        inside = _mm_and_ps(inside, _mm_cmpge_ps(_mm_sub_ps(w, y), zero));
+        inside = _mm_and_ps(inside, _mm_cmpge_ps(_mm_add_ps(y, w), zero));
+        inside = _mm_and_ps(inside, _mm_cmpge_ps(_mm_sub_ps(w, z), zero));
+        inside = _mm_and_ps(inside, _mm_cmpge_ps(_mm_add_ps(z, w), zero));
+        if (_mm_movemask_ps(inside) != 15) break;
+        inverse = _mm_div_ps(one, w);
+        x = _mm_mul_ps(x, inverse);
+        y = _mm_mul_ps(y, inverse);
+        z = _mm_mul_ps(z, inverse);
+        _MM_TRANSPOSE4_PS(x, y, z, inverse);
+        _mm_storeu_ps(to, x);
+        _mm_storeu_ps(to + 4, y);
+        _mm_storeu_ps(to + 8, z);
+        _mm_storeu_ps(to + 12, inverse);
+        clipMask[i] = clipMask[i + 1] = clipMask[i + 2] = clipMask[i + 3] = 0;
+    }
+    if (!i)
+        return TAG(cliptest_points4)(clip_vec, proj_vec, clipMask, orMask, andMask);
+    *andMask = 0;
+    if (i < count) {
+        GLvector4f remaining = *clip_vec, projected = *proj_vec;
+        remaining.start = (GLfloat *) from;
+        remaining.count = count - i;
+        projected.start = to;
+        TAG(cliptest_points4)(&remaining, &projected, clipMask + i, orMask, andMask);
+    }
+    proj_vec->flags |= VEC_SIZE_4;
+    proj_vec->size = 4;
+    proj_vec->count = count;
+    return proj_vec;
+}
+#endif
 
 /*
  * \param clip_vec vector of incoming clip-space coords
@@ -237,6 +318,9 @@ static GLvector4f * _XFORMAPI TAG(cliptest_points2)(GLvector4f *clip_vec,
 static void TAG(init_c_cliptest)(void)
 {
     _mesa_clip_tab[4] = TAG(cliptest_points4);
+#if MESA_CLIP_SIMD
+    _mesa_clip_tab[4] = TAG(cliptest_points4_simd);
+#endif
     _mesa_clip_tab[3] = TAG(cliptest_points3);
     _mesa_clip_tab[2] = TAG(cliptest_points2);
 

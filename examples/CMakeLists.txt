@@ -100,6 +100,11 @@ target_include_directories(triangle_coverage_test PRIVATE
 target_link_libraries(triangle_coverage_test ${M_LIBRARY})
 add_test(NAME osmesa_triangle_coverage COMMAND triangle_coverage_test)
 
+add_executable(clip_test clip_test.c)
+target_include_directories(clip_test PRIVATE ../src/main ../src/glapi)
+target_link_libraries(clip_test ${M_LIBRARY})
+add_test(NAME osmesa_clip COMMAND clip_test)
+
 foreach (bits 8 16 32)
   add_executable(triangle_step_test_${bits} triangle_step_test.c)
   target_include_directories(triangle_step_test_${bits} PRIVATE
