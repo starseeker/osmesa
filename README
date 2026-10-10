@@ -5004,6 +5004,73 @@ fewer cycles. The counter reductions and isolated empty-row result support
 this bounded optimization; the frame medians do not establish a universal
 gain or justify projecting the microbenchmark's improvement onto a frame.
 
+Cheaper replay of indexed vertices
+
+A cycle profile after early empty-row rejection attributes 35.6% of the
+dense Obol normal scene to shader triangle setup and 11.1% to indexed
+lookup. Assembly inspection shows the lookup saving five registers and
+checking buffer limits on every index, including vertex-cache hits.
+
+Attribute copying now has a separate helper, leaving a small inline
+lookup/append operation. The replay loop checks limits once after each
+complete primitive instead of accumulating the same condition after every
+index. Counts only increase within that group, and triangle strips still
+advance one index and retain their parity check. GCC inlines the append
+operation into replay, eliminating the old per-index call frame. This is
+portable C shared by classic and GLSL rendering.
+
+The direct splitter fixture expands to 24,301 cases: all ten primitive
+modes, three index widths, repeated/unique/mixed indices, independent
+vertex/index/byte limits and a padded byte attribute that leaves packed
+positions unaligned. Two executables using the actual parent/current
+splitters capture 101,010 draw callbacks each. All 18,536,248 trace bytes
+match, including batch boundaries, indices and packed vertex payloads.
+The regular mesh still copies 17,296 vertices in six draws.
+
+All 181 JIT and 135 non-JIT tests pass, along with 15 targeted ASan/UBSan
+checks. Valgrind finds no errors or leaks in the expanded splitter fixture.
+Clang compiles both changed C files; all 1,007 exports remain unchanged.
+Six parent/current shader trace pairs preserve 224,640 draw hashes and
+936 sample counts. All 96 Obol consumer images match; Obol passes 474
+tests with six skips under automatic and fragment-fusion-disabled modes.
+
+An isolated harness links the actual parent/current splitter sources at
+-O3 into one executable. It replays the captured 98,304-index Obol mesh
+with two three-float attributes and its 3,000-vertex limit. Eight
+alternating pairs of 200-call batches use thread CPU time on CPU 2.
+The median paired CPU-time reduction is 30.1% for that mesh, 42.2% when
+indices repeat three vertices and 9.3% with entirely unique vertices.
+All pairs improve, and both implementations copy identical vertex counts
+in identical numbers of batches. These timings include allocation and
+copying, with a minimal draw callback, rather than shading/rasterization.
+
+Six alternating whole-frame repetitions compare 84fadfb with this change
+on CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven
+timed frames. All builds, tests and other measurements finish first.
+All 192 render hashes and sixteen saved image pairs match. The dense
+128 grid with 4x4 instances has these warm-frame medians:
+
+Workload                    Before ms  After ms  Time reduction  Instruction reduction
+--------------------------- ---------- --------- --------------- ---------------------
+GLSL normal / native             44.73     41.67           6.9%                  6.31%
+GLSL face / native               51.82     49.55           4.4%                  5.32%
+GLSL unlit / native              32.03     29.58           7.7%                  8.37%
+GLSL normal / SSE2               78.25     76.10           2.8%                  3.35%
+Classic unlit                    31.89     29.26           8.2%                  8.76%
+
+Process counters include startup, probes and warmups. Native normal/face
+cycles fall 6.40%/5.34%; unlit/classic cycles fall 7.18%/7.36%. Small
+32-grid scenes bypass the splitter and their instruction counts change
+by less than 0.01%; elapsed medians range from 1.9% slower to 2.5% faster.
+Those controls do not establish an improvement.
+
+At grid 256 with 2x2 instances and grid 512 with one instance, normal
+shading changes from 52.18 to 48.36 ms and from 52.87 to 51.74 ms, with
+5.10%/4.66% fewer instructions and 5.46%/4.37% fewer cycles. These scenes
+also contain 524,288 triangles. Their unlit/classic instruction reductions
+are 6.26-7.34%. Gains depend on how much time the draw spends splitting
+indices; this change does not accelerate triangle setup or shader math.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

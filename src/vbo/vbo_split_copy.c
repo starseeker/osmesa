@@ -198,10 +198,32 @@ static void begin(struct copy_context *copy, GLenum mode, GLboolean begin_flag)
 }
 
 
-/* Use a hashtable to attempt to identify recently-emitted vertices
- * and avoid re-emitting them.
+/* Keep attribute copying on the cache-miss path. A cache hit only needs
+ * to append the previously emitted index, without a memcpy call frame.
  */
-static GLboolean elt(struct copy_context *copy, GLuint elt_idx)
+static GLuint emit_vertex(struct copy_context *copy, GLuint elt, GLuint slot)
+{
+    GLubyte *csr = copy->dstptr;
+    GLuint i, out = copy->dstbuf_nr++;
+
+    for (i = 0; i < copy->nr_varying; i++) {
+	const struct gl_client_array *srcarray = copy->varying[i].array;
+	const GLubyte *srcptr = copy->varying[i].src_ptr + elt * srcarray->StrideB;
+
+	memcpy(csr, srcptr, copy->varying[i].size);
+	csr += copy->varying[i].size;
+    }
+
+    copy->vert_cache[slot].in = elt;
+    copy->vert_cache[slot].out = out;
+    copy->dstptr += copy->vertex_size;
+
+    assert(csr == copy->dstptr);
+    assert(copy->dstptr == (copy->dstbuf + copy->dstbuf_nr * copy->vertex_size));
+    return out;
+}
+
+static INLINE void emit_elt(struct copy_context *copy, GLuint elt_idx)
 {
     GLuint elt = copy->srcelt[elt_idx];
     /* Multiplicative hashing mixes the whole index before taking the high
@@ -209,50 +231,15 @@ static GLboolean elt(struct copy_context *copy, GLuint elt_idx)
      * adjacent vertices repeatedly, even with a larger table. Full index
      * comparisons below keep collisions harmless to primitive ordering. */
     GLuint slot = (elt * 2654435761u) >> (32 - ELT_TABLE_BITS);
+    GLuint out = copy->vert_cache[slot].in == elt ?
+	copy->vert_cache[slot].out : emit_vertex(copy, elt, slot);
 
-    /*    _mesa_printf("elt %d\n", elt); */
+    copy->dstelt[copy->dstelt_nr++] = out;
+}
 
-    /* Look up the incoming element in the vertex cache.  Re-emit if
-     * necessary.
-     */
-    if (copy->vert_cache[slot].in != elt) {
-	GLubyte *csr = copy->dstptr;
-	GLuint i;
-
-	/*       _mesa_printf("  --> emit to dstelt %d\n", copy->dstbuf_nr); */
-
-	for (i = 0; i < copy->nr_varying; i++) {
-	    const struct gl_client_array *srcarray = copy->varying[i].array;
-	    const GLubyte *srcptr = copy->varying[i].src_ptr + elt * srcarray->StrideB;
-
-	    memcpy(csr, srcptr, copy->varying[i].size);
-	    csr += copy->varying[i].size;
-
-	    if (0) {
-		const GLuint *f = (const GLuint *)srcptr;
-		GLuint j;
-		_mesa_printf("  varying %d: ", i);
-		for (j = 0; j < copy->varying[i].size / 4; j++)
-		    _mesa_printf("%x ", f[j]);
-		_mesa_printf("\n");
-	    }
-
-	}
-
-	copy->vert_cache[slot].in = elt;
-	copy->vert_cache[slot].out = copy->dstbuf_nr++;
-	copy->dstptr += copy->vertex_size;
-
-	assert(csr == copy->dstptr);
-	assert(copy->dstptr == (copy->dstbuf +
-				copy->dstbuf_nr *
-				copy->vertex_size));
-    }
-    /*    else */
-    /*       _mesa_printf("  --> reuse vertex\n"); */
-
-    /*    _mesa_printf("  --> emit %d\n", copy->vert_cache[slot].out); */
-    copy->dstelt[copy->dstelt_nr++] = copy->vert_cache[slot].out;
+static GLboolean elt(struct copy_context *copy, GLuint elt_idx)
+{
+    emit_elt(copy, elt_idx);
     return check_flush(copy);
 }
 
@@ -351,9 +338,15 @@ static void replay_elts(struct copy_context *copy)
 
 		    assert(!split);
 
-		    for (; j != prim->count && !split;)
+		    /* No flush can occur inside one complete primitive. Counts
+		     * only grow, so checking after its last index preserves the
+		     * existing split boundary and four-vertex reserve. Triangle
+		     * strips advance one index here and retain their parity test. */
+		    for (; j != prim->count && !split;) {
 			for (k = 0; k < incr; k++, j++)
-			    split |= elt(copy, start+j);
+			    emit_elt(copy, start+j);
+			split = check_flush(copy);
+		    }
 
 		    end(copy, prim->end && j == prim->count);
 

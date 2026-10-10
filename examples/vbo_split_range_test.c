@@ -12,7 +12,8 @@
 #define GRID 128
 #define SOURCE_CAPACITY (GRID * GRID * 6)
 static GLuint source[SOURCE_CAPACITY], source_count, emitted, calls, vertex_limit;
-static GLuint copied, closed;
+static GLuint copied, closed, index_limit;
+static GLubyte tags[(GRID + 1) * (GRID + 1)][5];
 static GLenum mode;
 
 static void
@@ -31,7 +32,8 @@ check_draw(GLcontext *ctx, const struct gl_client_array **arrays,
     const GLuint *indices = ib->ptr;
     GLuint i, j, largest = 0;
     (void) ctx;
-    if (!nr_prims || !ib->count || ib->type != GL_UNSIGNED_INT)
+    if (!nr_prims || !ib->count || ib->count > index_limit ||
+        ib->type != GL_UNSIGNED_INT)
         fail("missing emitted primitive or index data");
     for (i = 0; i < ib->count; ++i)
         if (indices[i] > largest) largest = indices[i];
@@ -60,8 +62,12 @@ check_draw(GLcontext *ctx, const struct gl_client_array **arrays,
         for (j = 0; j < p->count; ++j) {
             const GLuint index = indices[p->start + j];
             GLuint expected;
-            const GLfloat *v = (const GLfloat *)
-                ((const GLubyte *) arrays[0]->Ptr + index * arrays[0]->StrideB);
+            GLfloat v[4];
+            const GLubyte *tag = (const GLubyte *) arrays[1]->Ptr +
+                index * arrays[1]->StrideB;
+            /* Packing the byte attribute leaves later positions unaligned. */
+            memcpy(v, (const GLubyte *) arrays[0]->Ptr +
+                   index * arrays[0]->StrideB, sizeof(v));
             if (j < prefix) {
                 expected = (mode == GL_TRIANGLE_FAN || mode == GL_POLYGON) ?
                     (j ? source[previous - 1] : source[0]) :
@@ -76,6 +82,8 @@ check_draw(GLcontext *ctx, const struct gl_client_array **arrays,
             if (v[0] != (GLfloat) expected ||
                 v[1] != -(GLfloat) expected || v[2] != .5f || v[3] != 1)
                 fail("split changed an indexed vertex payload");
+            if (memcmp(tag, tags[expected] + 1, 3))
+                fail("split changed a padded byte attribute");
         }
         if (p->end != (emitted == source_count))
             fail("split lost the primitive's end flag");
@@ -88,6 +96,7 @@ int main(void)
     static const GLuint counts[] = {0, 1, 2, 3, 4, 5, 6, 7, 15, 16, 17,
                                     63, 64, 65, 129};
     static const GLuint limits[] = {8, 17, 64};
+    static const GLuint index_limits[] = {8, 17, 32};
     static const GLenum types[] = {GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT, GL_UNSIGNED_INT};
     static const GLenum modes[] = {
         GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_LINE_LOOP, GL_TRIANGLES,
@@ -95,13 +104,13 @@ int main(void)
     };
     GLcontext *ctx = calloc(1, sizeof(*ctx));
     struct gl_buffer_object buffer = {0};
-    struct gl_client_array position = {0}, constant = {0};
+    struct gl_client_array position = {0}, tag = {0}, constant = {0};
     const struct gl_client_array *arrays[VERT_ATTRIB_MAX];
     GLfloat (*vertices)[4] = malloc((GRID + 1) * (GRID + 1) * sizeof(*vertices));
     GLfloat current[4] = {0, 0, 0, 1};
     GLubyte bytes[129];
     GLushort shorts[129];
-    GLuint i, l, t, c, primitive, cases = 0;
+    GLuint i, l, t, c, primitive, pattern, e, v, cases = 0;
     if (!ctx || !vertices) return 1;
     ctx->Array.NullBufferObj = &buffer;
     constant.Size = 4;
@@ -114,49 +123,70 @@ int main(void)
     position.StrideB = position.Stride = sizeof(vertices[0]);
     position.Enabled = GL_TRUE;
     arrays[0] = &position;
+    tag = constant;
+    tag.Size = 3;
+    tag.Type = GL_UNSIGNED_BYTE;
+    tag.Ptr = tags[0] + 1;
+    tag.StrideB = tag.Stride = sizeof(tags[0]);
+    tag.Enabled = GL_TRUE;
+    tag.Normalized = GL_TRUE;
+    arrays[1] = &tag;
     for (i = 0; i < (GRID + 1) * (GRID + 1); ++i) {
         vertices[i][0] = (GLfloat) i;
         vertices[i][1] = -(GLfloat) i;
         vertices[i][2] = .5f;
         vertices[i][3] = 1;
+        tags[i][0] = tags[i][4] = 0xcd;
+        tags[i][1] = (GLubyte) i;
+        tags[i][2] = (GLubyte) (i >> 8);
+        tags[i][3] = (GLubyte) (i ^ 0xa5);
     }
-    for (i = 0; i < 129; ++i) {
-        source[i] = i % 5 == 0 ? 7 : (i * 13 + 7) % 37;
-        bytes[i] = (GLubyte) source[i];
-        shorts[i] = (GLushort) source[i];
-    }
-    for (primitive = 0; primitive < sizeof(modes)/sizeof(modes[0]); ++primitive)
+    /* Cover cache hits, misses and mixed reuse with independent limits. */
+    for (pattern = 0; pattern < 3; ++pattern) {
+        for (i = 0; i < 129; ++i) {
+            source[i] = pattern == 0 ? i % 3 : pattern == 1 ? i :
+                (i % 5 == 0 ? 7 : (i * 13 + 7) % 37);
+            bytes[i] = (GLubyte) source[i];
+            shorts[i] = (GLushort) source[i];
+        }
+        for (primitive = 0; primitive < sizeof(modes)/sizeof(modes[0]); ++primitive)
+        for (e = 0; e < sizeof(index_limits)/sizeof(index_limits[0]); ++e)
+        for (v = 0; v < 2; ++v)
         for (l = 0; l < sizeof(limits)/sizeof(limits[0]); ++l)
-            for (t = 0; t < sizeof(types)/sizeof(types[0]); ++t)
-                for (c = 0; c < sizeof(counts)/sizeof(counts[0]); ++c) {
-                    struct _mesa_prim prim = {0};
-                    struct _mesa_index_buffer ib = {0};
-                    struct split_limits limit = {0};
-                    GLuint first, increment;
-                    mode = modes[primitive];
-                    prim.mode = mode;
-                    prim.begin = prim.end = prim.indexed = GL_TRUE;
-                    (void) split_prim_inplace(mode, &first, &increment);
-                    if (mode == GL_LINE_LOOP) first = 2;
-                    prim.count = counts[c] >= first ? counts[c] - counts[c] % increment : 0;
-                    source_count = (mode == GL_TRIANGLE_FAN || mode == GL_POLYGON) &&
-                        prim.count < 3 ? 0 : prim.count;
-                    ib.type = types[t];
-                    ib.count = prim.count;
-                    ib.obj = &buffer;
-                    ib.ptr = t == 0 ? (const void *) bytes :
-                             t == 1 ? (const void *) shorts : (const void *) source;
-                    vertex_limit = limit.max_verts = limits[l];
-                    limit.max_indices = 32;
-                    limit.max_vb_size = ~0u;
-                    emitted = calls = copied = closed = 0;
-                    vbo_split_copy(ctx, arrays, &prim, 1, &ib, check_draw, &limit);
-                    if (emitted != source_count || (!calls != !source_count))
-                        fail("missing vertices or unexpected empty draw");
-                    if (closed != (mode == GL_LINE_LOOP && prim.count != 0))
-                        fail("missing line-loop closing edge");
-                    ++cases;
-                }
+        for (t = 0; t < sizeof(types)/sizeof(types[0]); ++t)
+        for (c = 0; c < sizeof(counts)/sizeof(counts[0]); ++c) {
+            struct _mesa_prim prim = {0};
+            struct _mesa_index_buffer ib = {0};
+            struct split_limits limit = {0};
+            GLuint first, increment;
+            mode = modes[primitive];
+            prim.mode = mode;
+            prim.begin = prim.end = prim.indexed = GL_TRUE;
+            (void) split_prim_inplace(mode, &first, &increment);
+            if (mode == GL_LINE_LOOP) first = 2;
+            prim.count = counts[c] >= first ? counts[c] - counts[c] % increment : 0;
+            source_count = (mode == GL_TRIANGLE_FAN || mode == GL_POLYGON) &&
+                prim.count < 3 ? 0 : prim.count;
+            ib.type = types[t];
+            ib.count = prim.count;
+            ib.obj = &buffer;
+            ib.ptr = t == 0 ? (const void *) bytes :
+                     t == 1 ? (const void *) shorts : (const void *) source;
+            vertex_limit = limit.max_verts = limits[l];
+            index_limit = limit.max_indices = index_limits[e];
+            /* Independently limit the packed vertex bytes, including
+             * the second attribute, as well as vertex/index counts. */
+            limit.max_vb_size = v ? 12 * (sizeof(vertices[0]) + 3) : ~0u;
+            if (v && vertex_limit > 12) vertex_limit = 12;
+            emitted = calls = copied = closed = 0;
+            vbo_split_copy(ctx, arrays, &prim, 1, &ib, check_draw, &limit);
+            if (emitted != source_count || (!calls != !source_count))
+                fail("missing vertices or unexpected empty draw");
+            if (closed != (mode == GL_LINE_LOOP && prim.count != 0))
+                fail("missing line-loop closing edge");
+            ++cases;
+        }
+    }
 
     /* A regular indexed mesh should reuse nearby rows instead of copying
      * each shared vertex several times because its index shares low bits
@@ -184,7 +214,7 @@ int main(void)
         ib.obj = &buffer;
         ib.ptr = source;
         vertex_limit = limit.max_verts = 3000;
-        limit.max_indices = 65536;
+        index_limit = limit.max_indices = 65536;
         limit.max_vb_size = ~0u;
         emitted = calls = copied = closed = 0;
         vbo_split_copy(ctx, arrays, &prim, 1, &ib, check_draw, &limit);
