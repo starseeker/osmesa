@@ -5071,6 +5071,44 @@ also contain 524,288 triangles. Their unlit/classic instruction reductions
 are 6.26-7.34%. Gains depend on how much time the draw spends splitting
 indices; this change does not accelerate triangle setup or shader math.
 
+Prepared window-coordinate experiment (not retained)
+
+A cycle profile of 098a357 on the dense Obol normal scene attributes
+37.6% to shader_triangle and 9.3% to vbo_split_copy. An experiment moved
+fixed-point window-coordinate snapping from each triangle to the vertex
+emitter, allowing indexed triangles to reuse the snapped coordinates.
+It added sixteen bytes per SWvertex and checked a prepared vertex range
+in each triangle. Clipped batches, extended-precision evaluation and
+draws without sufficient vertex reuse retained the existing conversion.
+
+The prototype passed all 181 JIT and 135 non-JIT tests, 25 targeted
+ASan/UBSan checks, Valgrind and Clang compilation. Expanded triangle
+fixtures preserved span and interpolation bits, including fallback
+ranges and all four floating-point rounding modes. Consumer images and
+draw traces matched; Obol passed 474 tests with six skips under both
+automatic selection and disabled native fragment fusion.
+
+Six alternating repetitions compared the prototype with 098a357 on
+CPU 2 of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven
+timed frames. Builds and correctness checks finished before timing.
+All 216 hashes and eighteen saved image pairs matched. For grid 128
+with 4x4 instances, native normal changed from 41.71 to 41.30 ms,
+native face from 50.32 to 48.65 ms, GLSL unlit from 29.76 to 28.49 ms,
+and classic unlit from 28.74 to 27.84 ms. These are roughly 1-4% frame
+gains; normal/face process cycles fell 1.2%/2.1%. Larger 256/512 grids
+showed smaller or mixed changes, without a consistent normal-cycle gain.
+
+Four alternating repetitions of nonindexed fragment_bench controls
+preserved all 48 hashes. The dense unlit control took 5.4% more elapsed
+time and 1.25% more process cycles despite skipping coordinate
+preparation. The reuse gate avoided unnecessary preprocessing but could
+not remove the larger vertex stride and triangle fallback checks.
+
+The prototype was therefore not retained. Future preparation should use
+an explicit batch interface and compact storage, avoiding added work in
+ordinary fallback paths. These results support investigating that
+architecture; they do not establish a gain for an unimplemented design.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
