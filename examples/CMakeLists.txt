@@ -312,10 +312,11 @@ foreach (variant default kernel portable)
   add_test(NAME osmesa_prepared_offset_${variant} COMMAND shader_span_test --prepared-offset)
   add_test(NAME osmesa_fragment_packets_${variant} COMMAND shader_span_test --fragment-packets)
   add_test(NAME osmesa_geometry_packets_${variant} COMMAND shader_span_test --geometry-packets)
+  add_test(NAME osmesa_single_row_${variant} COMMAND shader_span_test --single-row)
 endforeach ()
-set_tests_properties(osmesa_triangle_batch_kernel osmesa_compact_vertices_kernel osmesa_prepared_vertices_kernel osmesa_offset_triangles_kernel osmesa_prepared_offset_kernel osmesa_fragment_packets_kernel osmesa_geometry_packets_kernel PROPERTIES
+set_tests_properties(osmesa_triangle_batch_kernel osmesa_compact_vertices_kernel osmesa_prepared_vertices_kernel osmesa_offset_triangles_kernel osmesa_prepared_offset_kernel osmesa_fragment_packets_kernel osmesa_geometry_packets_kernel osmesa_single_row_kernel PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
-set_tests_properties(osmesa_triangle_batch_portable osmesa_compact_vertices_portable osmesa_prepared_vertices_portable osmesa_offset_triangles_portable osmesa_prepared_offset_portable osmesa_fragment_packets_portable osmesa_geometry_packets_portable PROPERTIES
+set_tests_properties(osmesa_triangle_batch_portable osmesa_compact_vertices_portable osmesa_prepared_vertices_portable osmesa_offset_triangles_portable osmesa_prepared_offset_portable osmesa_fragment_packets_portable osmesa_geometry_packets_portable osmesa_single_row_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 # Exercise the public automatic policy, including its VM fallback when
 # native code is disabled. Keep explicit kernel tests on their old executor.
@@ -371,7 +372,8 @@ if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_prepared_offset_native COMMAND shader_span_test --prepared-offset)
   add_test(NAME osmesa_fragment_packets_native COMMAND shader_span_test --fragment-packets)
   add_test(NAME osmesa_geometry_packets_native COMMAND shader_span_test --geometry-packets)
-  set_tests_properties(osmesa_triangle_batch_native osmesa_compact_vertices_native osmesa_prepared_vertices_native osmesa_offset_triangles_native osmesa_prepared_offset_native osmesa_fragment_packets_native osmesa_geometry_packets_native PROPERTIES
+  add_test(NAME osmesa_single_row_native COMMAND shader_span_test --single-row)
+  set_tests_properties(osmesa_triangle_batch_native osmesa_compact_vertices_native osmesa_prepared_vertices_native osmesa_offset_triangles_native osmesa_prepared_offset_native osmesa_fragment_packets_native osmesa_geometry_packets_native osmesa_single_row_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 
@@ -388,6 +390,13 @@ set_tests_properties(osmesa_shader_emit_portable PROPERTIES
 add_executable(shader_texture_test shader_texture_test.c)
 target_link_libraries(shader_texture_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_texture_test PRIVATE GL_DLL_IMPORTS)
+foreach (variant default kernel portable)
+  add_test(NAME osmesa_single_row_texture_${variant} COMMAND shader_texture_test --single-row)
+endforeach ()
+set_tests_properties(osmesa_single_row_texture_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+set_tests_properties(osmesa_single_row_texture_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_texture COMMAND shader_texture_test)
 add_test(NAME osmesa_shader_texture_scalar COMMAND shader_texture_test --scalar)
 add_test(NAME osmesa_shader_texture_portable COMMAND shader_texture_test)
@@ -449,6 +458,9 @@ add_test(NAME osmesa_texture_lod_unbatched COMMAND shader_texture_test --lod)
 set_tests_properties(osmesa_texture_lod_unbatched PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0;OSMESA_DISABLE_TEXTURE_BATCH=1")
 if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_single_row_texture_native COMMAND shader_texture_test --single-row)
+  set_tests_properties(osmesa_single_row_texture_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_texture_native COMMAND shader_texture_test)
   set_tests_properties(osmesa_shader_texture_native PROPERTIES
     ENVIRONMENT "OSMESA_KERNEL_JIT=1")

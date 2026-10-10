@@ -787,6 +787,7 @@ _swrast_CreateContext(GLcontext *ctx)
         const char *finalRow = getenv("OSMESA_DISABLE_FINAL_ROW_SKIP");
         const char *packets = getenv("OSMESA_DISABLE_FRAGMENT_PACKETS");
         const char *geometryPackets = getenv("OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS");
+        const char *singleRowTriangles = getenv("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES");
 	const char *constant = getenv("OSMESA_DISABLE_CONSTANT_SPANS");
         const char *colorPassthrough = getenv("OSMESA_DISABLE_COLOR_PASSTHROUGH");
         const char *colorBatch = getenv("OSMESA_DISABLE_COLOR_BATCH");
@@ -807,6 +808,8 @@ _swrast_CreateContext(GLcontext *ctx)
             finalRow && finalRow[0] && finalRow[0] != '0';
         swrast->FragProgPacketsDisabled =
             packets && packets[0] && packets[0] != '0';
+        swrast->SingleRowTrianglesDisabled =
+            singleRowTriangles && singleRowTriangles[0] && singleRowTriangles[0] != '0';
         swrast->TriangleGeometryPacketsDisabled =
             geometryPackets && geometryPackets[0] && geometryPackets[0] != '0';
 	swrast->FragProgTilesDisabled =

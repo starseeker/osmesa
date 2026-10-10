@@ -15,12 +15,35 @@
 #include "main/macros.h"
 #include "swrast/s_context.h"
 #include "swrast/s_compact.h"
+#include "swrast/s_fragprog.h"
 #include "swrast_setup/ss_context.h"
 #include "main/colormac.h"
 
 static GLuint reference[64][80];
 static GLuint rows, referenceRows, setups, cleanups;
+static GLuint singleRowSpans;
 static GLboolean checking, failed, shaderOnly, offsetMode;
+
+/* Mock the packet lifetime only, with no eligible packet shader. Record
+ * raw spans before framebuffer operations so the ordinary walker provides
+ * an independent interpolation oracle. Public cases cover real shading. */
+static void
+begin_test_packets(GLcontext *ctx, struct sw_fragment_packet *packet)
+{
+    (void) ctx;
+    packet->program = NULL;
+    packet->count = 0;
+}
+
+static void
+end_test_packets(GLcontext *ctx, struct sw_fragment_packet *packet)
+{
+    (void) ctx;
+    (void) packet;
+}
+
+#define _swrast_begin_fragment_packets begin_test_packets
+#define _swrast_end_fragment_packets end_test_packets
 
 static void
 record_span(GLcontext *ctx, const SWspan *span)
@@ -100,6 +123,7 @@ record_span(GLcontext *ctx, const SWspan *span)
 #include "swrast/s_tritemp.h"
 #define NAME fixed_prepared_offset_batch
 #define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
 #define TRIANGLE_PREPARED 1
 #define TRIANGLE_OFFSET 1
@@ -108,7 +132,10 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define INTERP_ATTRIBS 1
 #define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
 #define CLEANUP_CODE ++cleanups;
-#define RENDER_SPAN(span) record_span(ctx, &span);
+#define RENDER_SPAN(span) \
+    if (!swrast->SingleRowTrianglesDisabled && eMaj.lines == 1) \
+        ++singleRowSpans; \
+    record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 #endif
 
@@ -188,6 +215,7 @@ record_span(GLcontext *ctx, const SWspan *span)
 #if SWRAST_PREPARED_COMPACT_COORDS
 #define NAME fixed_prepared_batch
 #define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
 #define TRIANGLE_PREPARED 1
 #define INTERP_Z 1
@@ -195,7 +223,10 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define INTERP_ATTRIBS 1
 #define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
 #define CLEANUP_CODE ++cleanups;
-#define RENDER_SPAN(span) record_span(ctx, &span);
+#define RENDER_SPAN(span) \
+    if (!swrast->SingleRowTrianglesDisabled && eMaj.lines == 1) \
+        ++singleRowSpans; \
+    record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 #endif
 
@@ -418,6 +449,7 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
     failed = GL_FALSE;
     for (side = 0; side < (prepared ? 10u : batch || compact ? 6u : 2u); ++side) {
         swrast->FinalRowSkipDisabled = !(side & 1);
+        swrast->SingleRowTrianglesDisabled = !(side & 1);
         checking = side;
         rows = setups = cleanups = 0;
         if (side < 2) {
@@ -562,5 +594,9 @@ int main(void)
         printf("%s%s%s: %u exact interpolated span streams matched\n",
                offsetMode ? "offset " : "", shaderOnly ? "shader " : "", mode & 1 ? "double" : "fixed", cases);
     }
+#if SWRAST_PREPARED_GEOMETRY_PACKETS
+    if (!singleRowSpans) return 1;
+    printf("%u one-row span streams exercised the direct path\n", singleRowSpans);
+#endif
     return 0;
 }

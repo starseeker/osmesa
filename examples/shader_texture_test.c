@@ -249,7 +249,7 @@ vertex(GLfloat x, GLfloat y, int perspective)
 
 static int
 render(GLuint p, const GLuint objects[2], GLenum target, int shadow,
-       int draw, int arb, struct snapshot *out)
+       int draw, int arb, int singleRow, struct snapshot *out)
 {
     GLuint query, i;
     GLubyte stipple[128];
@@ -268,6 +268,17 @@ render(GLuint p, const GLuint objects[2], GLenum target, int shadow,
         {.16f,.31f, .18f,.34f, .19f,.31f},
         {.32f,.51f, .39f,.58f, .38f,.5f}
     };
+    /* Keep this batch inside clip space so even legacy texture inputs
+     * reach the batch walker. A one-pixel viewport makes the surviving
+     * triangles exercise initial interpolation without any row steps. */
+    static const GLfloat rowShapes[][6] = {
+        {0,0, 1,0, 1,1}, {0,0, 1,1, 0,1},
+        {.05f,.05f, .9f,.1f, .6f,.95f},
+        {.16f,.31f, .18f,.34f, .19f,.31f},
+        {.32f,.45f, .39f,.75f, .38f,.1f}
+    };
+    const GLfloat (*drawShapes)[6] = singleRow ? rowShapes : shapes;
+    glViewport(0, 0, WIDTH, singleRow ? 1 : HEIGHT);
     glDisable(GL_ALPHA_TEST);
     glDisable(GL_BLEND);
     glDisable(GL_STENCIL_TEST);
@@ -325,19 +336,21 @@ render(GLuint p, const GLuint objects[2], GLenum target, int shadow,
         glEnable(GL_POLYGON_STIPPLE);
         glPolygonStipple(stipple);
         glEnable(GL_SCISSOR_TEST);
-        glScissor(3, 2, WIDTH-7, HEIGHT-5);
+        glScissor(3, singleRow ? 0 : 2, WIDTH-7, singleRow ? 1 : HEIGHT-5);
         glEnable(GL_STENCIL_TEST);
         glStencilFunc(GL_NOTEQUAL, 1, ~0u);
         glStencilOp(GL_ZERO, GL_INCR, GL_REPLACE);
     }
     glGenQueries(1, &query);
     glBeginQuery(GL_SAMPLES_PASSED, query);
+    if (singleRow) glBegin(GL_TRIANGLES);
     for (i = 0; i < sizeof(shapes)/sizeof(shapes[0]); ++i) {
         GLuint j;
-        glBegin(GL_TRIANGLES);
-        for (j = 0; j < 3; ++j) vertex(shapes[i][2*j], shapes[i][2*j+1], draw & 1);
-        glEnd();
+        if (!singleRow) glBegin(GL_TRIANGLES);
+        for (j = 0; j < 3; ++j) vertex(drawShapes[i][2*j], drawShapes[i][2*j+1], draw & 1);
+        if (!singleRow) glEnd();
     }
+    if (singleRow) glEnd();
     /* Exercise the single-invocation adapters as well as triangle packets. */
     glBegin(GL_POINTS);
     vertex(.27f,.43f,0); vertex(.78f,.23f,1);
@@ -450,8 +463,9 @@ int main(int argc, char **argv)
     int filter = argc == 2 && !strcmp(argv[1], "--filter");
     int repeat = argc == 2 && !strcmp(argv[1], "--repeat");
     int lod = argc == 2 && !strcmp(argv[1], "--lod");
-    if (argc != 1 && !scalar && !direct && !span && !blocks && !plan && !gather && !emit && !prune && !sampler && !filter && !lod && !repeat) {
-        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--blocks|--plan|--gather|--emit|--varyings|--sampler|--filter|--lod|--repeat]\n", argv[0]);
+    int singleRow = argc == 2 && !strcmp(argv[1], "--single-row");
+    if (argc != 1 && !scalar && !direct && !span && !blocks && !plan && !gather && !emit && !prune && !sampler && !filter && !lod && !repeat && !singleRow) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--blocks|--plan|--gather|--emit|--varyings|--sampler|--filter|--lod|--repeat|--single-row]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -477,7 +491,8 @@ int main(int argc, char **argv)
             GLuint objects[5][2];
             unsigned target;
 #ifdef _WIN32
-            if (!sampler && !filter && !lod && !repeat && !emit && !prune) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan || gather ? "1" : "0");
+            if (!sampler && !filter && !lod && !repeat && !emit && !prune && !singleRow) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan || gather ? "1" : "0");
+            if (singleRow) _putenv_s("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
             if (direct) _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1");
@@ -490,7 +505,8 @@ int main(int argc, char **argv)
             if (repeat) _putenv_s("OSMESA_DISABLE_REPEAT_SAMPLER", enabled ? "0" : "1");
             if (lod) _putenv_s("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1");
 #else
-            if (!sampler && !filter && !lod && !repeat && !emit && !prune) setenv("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan || gather ? "1" : "0", 1);
+            if (!sampler && !filter && !lod && !repeat && !emit && !prune && !singleRow) setenv("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan || gather ? "1" : "0", 1);
+            if (singleRow) setenv("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
             if (direct) setenv("OSMESA_DISABLE_DIRECT_SPANS", enabled ? "0" : "1", 1);
@@ -510,7 +526,7 @@ int main(int argc, char **argv)
             glDisable(GL_DITHER);
             for (target = 0; target < 5; ++target)
                 textures(objects[target], floating, targets[target], target == 4);
-            for (test = 0; test < CASES + (lod || gather || emit || prune ? ARB_CASES : 0); ++test) {
+            for (test = 0; test < CASES + (lod || gather || emit || prune || singleRow ? ARB_CASES : 0); ++test) {
                 GLuint p = test < CASES ? program(test) : analytic_program(test-CASES);
                 target = texture_target(test);
                 if (!p) return 1;
@@ -518,11 +534,11 @@ int main(int argc, char **argv)
                     struct snapshot *r = reference + test*DRAWS + draw;
                     unsigned i, c, colors = 0, depths = 0, stencils = 0;
                     failures += render(p, objects[target], targets[target], target == 4,
-                                       draw, test >= CASES, enabled ? actual : r);
+                                       draw, test >= CASES, singleRow, enabled ? actual : r);
                     if (!enabled) continue;
                     for (i = 0; i < PIXELS; ++i) {
                         for (c = 0; c < 4; ++c)
-                            if (span || blocks || plan || gather || emit || prune ? memcmp(&r->rgba[i][c], &actual->rgba[i][c], sizeof(GLfloat)) != 0 :
+                            if (span || blocks || plan || gather || emit || prune || singleRow ? memcmp(&r->rgba[i][c], &actual->rgba[i][c], sizeof(GLfloat)) != 0 :
                                 !(fabsf(r->rgba[i][c]-actual->rgba[i][c]) <= (floating ? 2e-6f : 0.0f))) {
                                 if (colors < 4)
                                     fprintf(stderr, "pixel (%u,%u) channel %u: %g/%g\n",
@@ -548,6 +564,7 @@ int main(int argc, char **argv)
             }
             if (floating && enabled && !scalar) {
                 const char *kernel = getenv("OSMESA_SHADER_KERNEL");
+                glViewport(0, 0, WIDTH, HEIGHT);
                 /* The ordinary VM's sampler comparison does not opt into
                  * spatial derivatives; those belong to the kernel executor. */
                 if (kernel && kernel[0] && kernel[0] != '0')

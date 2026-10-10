@@ -5919,6 +5919,104 @@ counts and made the dense GLSL cases 2.30-2.59% slower, despite rejecting
 25.46% of triangles. That implementation was discarded: surviving lanes
 need to reuse the packed setup results to repay the gathering cost.
 
+One-row shader triangles
+
+Shader batches now reuse the exact empty-row classification to identify
+triangles that emit one raster row. These triangles initialize depth,
+reciprocal W and varying values at the existing walker's sample position,
+then submit that span directly. They need no outer/inner row increments,
+edge-error accumulator or bottom/top loop. The same lower vertex, edge
+biases and float operation grouping supply the initial interpolants.
+Cleanup still runs once per accepted triangle.
+
+Ordinary span submission handles coverage, shader execution and framebuffer
+effects. The shortcut works with both packet shaders and the existing
+fallbacks, including textures, discard and shader depth outputs. It adds
+no allocation, dependency or public entry point. Set
+OSMESA_DISABLE_SINGLE_ROW_TRIANGLES=1 to select the general walker.
+The path uses the packed-geometry float restrictions and needs the existing
+empty-row classification enabled; extended evaluation, FMA, relaxed math
+and non-SSE2 builds retain their previous walker.
+
+The low-level span fixture compares actual interpolant bits, row streams,
+input preservation and cleanup counts with the ordinary walker. Each of
+its 8-, 16- and 32-bit color builds exercises 117,834 direct one-row spans,
+including offset, indexed and consecutive layouts, vertex orders, culling,
+empty triangle halves, short tails and nonconsecutive attributes.
+The public --single-row fixture toggles only this shortcut, comparing
+colors, depth, stencil, query counts and per-draw fingerprints.
+The texture fixture's --single-row mode draws an unclipped triangle batch
+through a one-pixel-high viewport. It compares exact colors, depth, stencil
+and queries across sampler/filter changes, perspective inputs and legacy
+texture programs. A separate debugger check confirms direct span submission.
+
+All 225 JIT and 169 non-JIT tests pass, including four/three new texture
+cases after the respective full suites. All 34 focused sanitizer cases and
+eight sanitized CAD cases pass. The public span fixture is clean under
+Valgrind; it and the low-level fixture pass all eight rounding/flush-to-zero
+configurations. Clang compilation and its span/low-level fixtures pass.
+The x87 and FMA production translation units have identical machine code
+to their saved-parent builds. All 1,007 exported symbols remain unchanged.
+
+All 168 CAD images and 96 scene-graph images match their saved baselines.
+Obol passes 474 tests with six existing skips both automatically and with
+native fragment fusion disabled. Fourteen saved-parent/current trace pairs
+match 524,160 per-draw hashes and 2,184 sample counts, including six executor
+settings for the one-row fixture and the existing setup/prepared controls.
+
+The temporary CAD benchmark switches only the private one-row-disable flag
+within one context and checks it around every measured draw. Each of 16
+configurations uses 64 alternating-order pairs, three warmups per half,
+native kernels and 512x512 output on CPU 2 of the i7-8700K. Both material
+halves make the same actual palette transition. Thread CPU time and
+unmultiplexed instruction counts exclude image checks and audits. Builds,
+tests and debuggers finish before timing. All 2,048 timed images and the
+saved reference hashes match.
+
+Dense 524,288-triangle GLSL reductions (medians of pair reductions):
+
+Normals / updates                       CPU time    Instructions
+------------------------------------ ------------ --------------
+Authored / static                           2.54%          1.60%
+Authored / material                         1.42%          1.60%
+Derivative / static                         3.13%          1.67%
+Derivative / material                       3.20%          1.67%
+
+Both pair orders have positive medians in all four dense GLSL cases.
+Only derivative/static has a positive CPU interquartile range, at
+1.30-5.60%; the other three ranges cross zero. Small 8,192-triangle GLSL
+instruction counts fall 0.07-0.09%, with CPU medians of -1.29% to +2.09%
+and all interquartile ranges crossing zero. Classic instruction counts
+are essentially unchanged; its CPU medians range from -1.49% to +2.27%,
+with all interquartile ranges crossing zero. No small-scene improvement
+is established.
+
+An initial saved-parent/current comparison used four alternating run
+pairs and 16 frames per run. Dense authored/static and derivative/static
+CPU medians improved 1.22% and 1.40%, with 1.70% and 1.80% fewer
+instructions. Its classic control was -0.39%, with unchanged instructions;
+all 384 timed images matched. These comparisons support a small dense
+workload benefit, with uncertainty in its exact timing magnitude.
+
+Rejected eager perspective weighting
+
+Preparing attribute-times-reciprocal-W products once per reused vertex did
+not improve the dense CAD cases. A runtime format choice disrupted
+vectorization and added 4.47-6.71% to instruction counts. Selecting a
+separate rasterizer at batch entry reduced that overhead, but still added
+2.94-3.90%. Combining weighting with the existing coordinate-preparation
+pass added 3.26-4.22%; none established a consistent CPU-time benefit.
+Each variant passed the focused checks and all 384 timed image comparisons.
+The prototypes were removed.
+
+Separate instrumentation explains the tradeoff. The authored-normal run
+would prepare 9,510,912 four-component products, versus 8,611,506 actually
+needed for triangle planes and initial row values. Eager preparation does
+10.44% more products because rejected triangles need no interpolants.
+The derivative-normal run has the same ratio. Counting runs were separate
+from timing, and the temporary counters were removed. Vertex reuse alone
+does not justify moving this work ahead of coverage rejection.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

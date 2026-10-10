@@ -262,6 +262,7 @@ typedef struct {
     GLboolean FragProgTextureLodForced;
     GLboolean FragProgPacketsDisabled;
     GLboolean TriangleGeometryPacketsDisabled;
+    GLboolean SingleRowTrianglesDisabled;
     unsigned long long FragProgSimdGroups;
     unsigned long long FragProgSimdFragments;
     unsigned long long FragProgSimdEligibleSpans;

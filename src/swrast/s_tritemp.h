@@ -180,6 +180,11 @@ do {								\
 #define TRI_RAW_XY(v) ((v)->win)
 #endif
 
+/* Keep the same strict float contract as packed geometry preparation. */
+#if defined(TRIANGLE_FRAGMENT_PACKETS) && SWRAST_PREPARED_GEOMETRY_PACKETS && !TRIANGLE_WALK_DOUBLE
+#define TRIANGLE_SINGLE_ROW 1
+#endif
+
 #ifdef TRIANGLE_OFFSET
 #define TRI_DEPTH(v) (TRI_WIN(v)[2] + depthOffset)
 #else
@@ -248,6 +253,9 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #ifdef TRIANGLE_FRAGMENT_PACKETS
     struct sw_fragment_packet fragments;
     _swrast_begin_fragment_packets(ctx, &fragments);
+#ifdef TRIANGLE_SINGLE_ROW
+    const GLboolean singleRowTriangles = !swrast->SingleRowTrianglesDisabled;
+#endif
 #endif
     GLuint triangle;
     count -= count % 3;
@@ -295,6 +303,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
     }
 #endif
     EdgeT eMaj = EDGET_INIT_ZERO, eTop = EDGET_INIT_ZERO, eBot = EDGET_INIT_ZERO;
+#ifdef TRIANGLE_SINGLE_ROW
+    const EdgeT *singleRowEdge = NULL;
+    GLint singleRowEnd = 0;
+#endif
     GLfloat oneOverArea = 0.0;
     const TRI_VERTEX *vMin = NULL, *vMid = NULL, *vMax = NULL;  /* Y(vMin)<=Y(vMid)<=Y(vMax) */
 #ifdef TRIANGLE_BATCH
@@ -599,6 +611,15 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #endif
         if (InterpToInt(right) <= InterpToInt(left))
             REJECT_TRIANGLE;
+#ifdef TRIANGLE_SINGLE_ROW
+        if (singleRowTriangles) {
+            const EdgeT *edge = majorLeft ? &eMaj : other;
+            if (FixedToInt(edge->fsy) >= 0) {
+                singleRowEdge = edge;
+                singleRowEnd = InterpToInt(right);
+            }
+        }
+#endif
     }
 
     /*
@@ -877,6 +898,50 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 	    span.attrStepY[attr][3] = oneOverArea * (eMaj.dx * eBot_dv - eMaj_dv * eBot.dx);
 	    ATTRIB_LOOP_END
 	}
+#endif
+
+#ifdef TRIANGLE_SINGLE_ROW
+        /* A one-row shader triangle needs the same initial interpolants
+         * but no row-to-row stepping state. Reuse the walker's exact endpoints,
+         * lower vertex and arithmetic grouping. Ordinary span submission
+         * still handles all fragment-program and framebuffer effects. */
+        if (singleRowEdge) {
+            const TRI_VERTEX *lower = singleRowEdge->v0;
+            const GLfixed adjx = FixedCeil(singleRowEdge->fsx) - singleRowEdge->fx0;
+            const GLfixed adjy = (GLfixed) singleRowEdge->adjy;
+            const GLfloat z0 = TRI_DEPTH(lower);
+            const GLfloat invW = TRI_WIN(lower)[3];
+            GLuint z;
+            if (depthBits <= 16) {
+                const GLfloat tmp = (z0 * FIXED_SCALE
+                    + span.attrStepX[FRAG_ATTRIB_WPOS][2] * adjx
+                    + span.attrStepY[FRAG_ATTRIB_WPOS][2] * adjy) + FIXED_HALF;
+                const GLuint hmax = MAX_GLUINT / 2;
+                z = tmp < (GLfloat) hmax ? (GLuint) (GLfixed) tmp : hmax;
+            } else {
+                z = (GLuint) (z0 + span.attrStepX[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjx)
+                               + span.attrStepY[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjy));
+            }
+            span.x = FixedToInt(singleRowEdge->fsx - FIXED_EPSILON);
+            span.y = FixedToInt(singleRowEdge->fsy);
+            span.end = singleRowEnd - span.x;
+            span.z = z;
+            span.attrStart[FRAG_ATTRIB_WPOS][3] = invW +
+                (span.attrStepX[FRAG_ATTRIB_WPOS][3] * adjx +
+                 span.attrStepY[FRAG_ATTRIB_WPOS][3] * adjy) * (1.0F/FIXED_SCALE);
+            ATTRIB_LOOP_BEGIN
+            const GLfloat s0 = TRI_ATTRIB(lower, attr, a)[0] * invW;
+            const GLfloat t0 = TRI_ATTRIB(lower, attr, a)[1] * invW;
+            const GLfloat u0 = TRI_ATTRIB(lower, attr, a)[2] * invW;
+            const GLfloat v0 = TRI_ATTRIB(lower, attr, a)[3] * invW;
+            span.attrStart[attr][0] = s0 + (span.attrStepX[attr][0] * adjx + span.attrStepY[attr][0] * adjy) * (1.0F/FIXED_SCALE);
+            span.attrStart[attr][1] = t0 + (span.attrStepX[attr][1] * adjx + span.attrStepY[attr][1] * adjy) * (1.0F/FIXED_SCALE);
+            span.attrStart[attr][2] = u0 + (span.attrStepX[attr][2] * adjx + span.attrStepY[attr][2] * adjy) * (1.0F/FIXED_SCALE);
+            span.attrStart[attr][3] = v0 + (span.attrStepX[attr][3] * adjx + span.attrStepY[attr][3] * adjy) * (1.0F/FIXED_SCALE);
+            ATTRIB_LOOP_END
+            RENDER_SPAN(span);
+            goto triangle_done;
+        }
 #endif
 
 	/*
@@ -1545,6 +1610,7 @@ next_triangle:
 #endif
 }
 
+#undef TRIANGLE_SINGLE_ROW
 #undef TRIANGLE_FRAGMENT_PACKETS
 #undef TRIANGLE_BATCH
 #undef TRIANGLE_COMPACT

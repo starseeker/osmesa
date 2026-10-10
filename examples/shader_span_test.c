@@ -10,6 +10,7 @@
  * --offset-triangles compares deferred compact offset with ordinary setup.
  * --prepared-offset compares offset records with/without prepared X/Y.
  * --geometry-packets compares packed sorting/area with scalar setup.
+ * --single-row compares direct one-row triangles with the edge walker.
  * --fragment-packets compares cross-triangle shading with ordinary spans.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -559,10 +560,11 @@ int main(int argc, char **argv)
     const int prepared = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--prepared-vertices"));
     const int offset = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--offset-triangles"));
     const int geometry = nargs == 2 && !strcmp(argv[1], "--geometry-packets");
-    const int packets = nargs == 2 && !strcmp(argv[1], "--fragment-packets");
+    const int singleRow = nargs == 2 && !strcmp(argv[1], "--single-row");
+    const int packets = singleRow || (nargs == 2 && !strcmp(argv[1], "--fragment-packets"));
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
     if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset|--fragment-packets|--geometry-packets] [--snapshot FILE]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset|--fragment-packets|--geometry-packets|--single-row] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -576,7 +578,8 @@ int main(int argc, char **argv)
             OSMesaContext ctx;
 #ifdef _WIN32
             if (geometry) _putenv_s("OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS", enabled ? "0" : "1");
-            if (packets) _putenv_s("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1");
+            if (singleRow) _putenv_s("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1");
+            if (packets && !singleRow) _putenv_s("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1");
             if (offset) _putenv_s("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1");
             if (prepared) _putenv_s("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1");
             if (compact) _putenv_s("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1");
@@ -598,7 +601,8 @@ int main(int argc, char **argv)
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
             if (geometry) setenv("OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS", enabled ? "0" : "1", 1);
-            if (packets) setenv("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1", 1);
+            if (singleRow) setenv("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1", 1);
+            if (packets && !singleRow) setenv("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1", 1);
             if (offset) setenv("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1", 1);
             if (prepared) setenv("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1", 1);
             if (compact) setenv("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1", 1);
