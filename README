@@ -5651,6 +5651,43 @@ Separate 120-frame profiles on CPU 2 put the prepared offset rasterizer at
 They include initialization, source audits and warmups. Triangle setup,
 edge walking and interpolation remain the leading costs after this change.
 
+
+Mixed-geometry batches and an edge-setup experiment
+
+The exact span fixture now prefixes each tested shape with different
+geometry in the same batch. It alternates flat-bottom, flat-top and
+two-half seed triangles, then interleaves degenerates with both windings
+of the tested shape. Ordinary calls supply the reference with fresh local
+scratch. Indexed, consecutive, compact and prepared batches must reproduce
+that stream without consuming stale fields or poisoned incomplete tails.
+The fixture retains its 1,895,328 geometry cases across six raster modes
+and all three color widths, with the additional geometry in each case.
+
+This exposed the contract needed to experiment with initializing edge
+scratch once per batch and delaying top-edge deltas until that edge has
+rows. The combined candidate passed all 207 JIT and 155 non-JIT tests,
+24 focused ASan/UBSan tests, eight sanitized CAD cases, Clang, x87 and
+rounding-mode checks. CAD images, draw traces and scene-graph images stayed
+exact, and Obol passed 474 tests with six skips in both executor settings.
+The production changes were nevertheless not retained: reduced instruction
+work did not establish a frame-time improvement.
+
+The comparison used saved-parent/current libraries with the same temporary
+CAD benchmark executable, pinned to CPU 2 of the i7-8700K. Each of 16 cases
+had six alternating-order run pairs, three warmups and 24 timed frames at
+512x512. Per-thread hardware instruction counts rejected multiplexed
+samples; thread CPU time excluded image checks and audits. Builds, tests
+and debuggers finished before measurement. All 4,608 timed images matched.
+
+Dense GLSL retired instructions fell 2.40-2.67%, while the paired CPU-time
+reductions ranged from -0.33% to +0.55%; every dense GLSL interquartile
+range crossed zero. Dense classic controls ranged from -1.42% to +1.50%
+with unchanged instruction counts. Small GLSL instruction reductions were
+0.26-0.36%, with CPU medians from -0.80% to +0.65%; small classic controls
+ranged from -3.40% to +1.07%. These results justify retaining the stronger
+regression fixture, but not claiming a renderer speedup from this experiment.
+Production edge initialization and delta evaluation remain unchanged.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

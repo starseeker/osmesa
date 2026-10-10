@@ -303,12 +303,12 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
         {0, 2, 1}, {2, 1, 0}, {1, 0, 2}
     };
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
-    static const GLuint elements[14] = {0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 99, 99};
-    SWvertex vertices[3], consecutive[14];
-    GLfloat packed[3 * 16], consecutivePacked[14 * 16];
-    GLfloat savedPacked[3 * 16], savedConsecutivePacked[14 * 16];
-    GLfloat preparedPacked[3 * 18], preparedConsecutive[14 * 18];
-    GLfloat savedPrepared[3 * 18], savedPreparedConsecutive[14 * 18];
+    static const GLuint elements[17] = {3, 4, 5, 0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 99, 99};
+    SWvertex vertices[6], consecutive[17];
+    GLfloat packed[6 * 16], consecutivePacked[17 * 16];
+    GLfloat savedPacked[6 * 16], savedConsecutivePacked[17 * 16];
+    GLfloat preparedPacked[6 * 18], preparedConsecutive[17 * 18];
+    GLfloat savedPrepared[6 * 18], savedPreparedConsecutive[17 * 18];
     GLuint stride;
     GLuint preparedStride = 0;
     GLuint i, a, c, side, referenceSetups = 0;
@@ -346,37 +346,52 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
                 vertices[i].attrib[swrast->_ActiveAttribs[a]][c] =
                     ((GLint) (v * 7 + c * 3 + a) - 9) / 16.0f;
     }
-    /* Alternate rejected and covered triangles, including reversed winding.
-     * Poisoned trailing indices must not be consumed. The batch uses the
-     * same span scratch for both covered triangles, exposing stale fields. */
-    for (i = 0; i < 12; ++i) consecutive[i] = vertices[elements[i]];
-    memset(consecutive + 12, 0xff, 2 * sizeof(SWvertex));
-    if (compact) {
+    /* Seed edge scratch with different geometry before the tested triangle.
+     * Alternate empty top/bottom halves and two nonempty halves, then pass
+     * through degenerate triangles before both windings of the main shape.
+     * A batch must not consume fields left by a preceding nonempty edge. */
+    {
+        static const GLfloat seed[][6] = {
+            {.25f, .25f, 2.25f, .25f, .25f, 2.25f},
+            {.25f, .25f, 2.25f, 2.25f, .25f, 2.25f},
+            {.25f, .25f, 2.25f, 1.25f, .25f, 2.25f}
+        };
         for (i = 0; i < 3; ++i) {
+            const GLuint v = order[(permutation + variant) % 6][i];
+            vertices[3 + i] = vertices[v];
+            vertices[3 + i].win[0] = seed[variant % 3][2 * v];
+            vertices[3 + i].win[1] = seed[variant % 3][2 * v + 1];
+        }
+    }
+    /* Poisoned incomplete tails must remain unread and unchanged. */
+    for (i = 0; i < 15; ++i) consecutive[i] = vertices[elements[i]];
+    memset(consecutive + 15, 0xff, 2 * sizeof(SWvertex));
+    if (compact) {
+        for (i = 0; i < 6; ++i) {
             memcpy(packed + i * stride, vertices[i].win, 4 * sizeof(GLfloat));
             for (a = 0; a < swrast->_NumActiveAttribs; ++a)
                 memcpy(packed + i * stride + 4 * (a + 1),
                        vertices[i].attrib[swrast->_ActiveAttribs[a]],
                        4 * sizeof(GLfloat));
         }
-        for (i = 0; i < 12; ++i)
+        for (i = 0; i < 15; ++i)
             memcpy(consecutivePacked + i * stride, packed + elements[i] * stride,
                    stride * sizeof(GLfloat));
-        memset(consecutivePacked + 12 * stride, 0xff, 2 * stride * sizeof(GLfloat));
-        memcpy(savedPacked, packed, 3 * stride * sizeof(GLfloat));
-        memcpy(savedConsecutivePacked, consecutivePacked, 14 * stride * sizeof(GLfloat));
+        memset(consecutivePacked + 15 * stride, 0xff, 2 * stride * sizeof(GLfloat));
+        memcpy(savedPacked, packed, 6 * stride * sizeof(GLfloat));
+        memcpy(savedConsecutivePacked, consecutivePacked, 17 * stride * sizeof(GLfloat));
     }
     if (prepared) {
         const GLuint extra = offsetMode ? 2 : 0;
         preparedStride = stride + extra;
         memset(preparedPacked, 0xff, sizeof(preparedPacked));
         memset(preparedConsecutive, 0xff, sizeof(preparedConsecutive));
-        for (i = 0; i < 12; ++i) {
+        for (i = 0; i < 15; ++i) {
             memcpy(preparedConsecutive + i * preparedStride,
                    consecutivePacked + i * stride, 4 * sizeof(GLfloat));
             memcpy(preparedConsecutive + i * preparedStride + 4 + extra,
                    consecutivePacked + i * stride + 4, (stride - 4) * sizeof(GLfloat));
-            if (i < 3) {
+            if (i < 6) {
                 memcpy(preparedPacked + i * preparedStride,
                        packed + i * stride, 4 * sizeof(GLfloat));
                 memcpy(preparedPacked + i * preparedStride + 4 + extra,
@@ -384,9 +399,9 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
             }
         }
         memcpy(savedPreparedConsecutive, preparedConsecutive, sizeof(preparedConsecutive));
-        if (!sw_prepare_compact_coordinates(preparedPacked, preparedStride, 3, offsetMode) ||
-            !sw_prepare_compact_coordinates(preparedConsecutive, preparedStride, 12, offsetMode)) return 1;
-        for (i = 0; i < 12; ++i) {
+        if (!sw_prepare_compact_coordinates(preparedPacked, preparedStride, 6, offsetMode) ||
+            !sw_prepare_compact_coordinates(preparedConsecutive, preparedStride, 15, offsetMode)) return 1;
+        for (i = 0; i < 15; ++i) {
             if (memcmp(preparedConsecutive + i * preparedStride + 2,
                        consecutivePacked + i * stride + 2, 2 * sizeof(GLfloat)) ||
                 memcmp(preparedConsecutive + i * preparedStride + 4 + extra,
@@ -394,8 +409,8 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
             if (offsetMode && memcmp(preparedConsecutive + i * preparedStride + 4,
                                      consecutivePacked + i * stride, 2 * sizeof(GLfloat))) return 1;
         }
-        if (memcmp(preparedConsecutive + 12 * preparedStride,
-                   savedPreparedConsecutive + 12 * preparedStride,
+        if (memcmp(preparedConsecutive + 15 * preparedStride,
+                   savedPreparedConsecutive + 15 * preparedStride,
                    2 * preparedStride * sizeof(GLfloat))) return 1;
         memcpy(savedPrepared, preparedPacked, sizeof(preparedPacked));
         memcpy(savedPreparedConsecutive, preparedConsecutive, sizeof(preparedConsecutive));
@@ -406,23 +421,24 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
         checking = side;
         rows = setups = cleanups = 0;
         if (side < 2) {
+            triangle(ctx, vertices + 3, vertices + 4, vertices + 5);
             triangle(ctx, vertices, vertices + 1, vertices + 2);
             triangle(ctx, vertices + 2, vertices + 1, vertices);
         } else if (side >= 6) {
             prepared(ctx, side < 8 ? preparedPacked : preparedConsecutive,
-                     side < 8 ? elements : NULL, 12 + variant % 3);
+                     side < 8 ? elements : NULL, 15 + variant % 3);
         } else if (compact) {
             compact(ctx, side < 4 ? packed : consecutivePacked,
-                    side < 4 ? elements : NULL, 12 + variant % 3);
+                    side < 4 ? elements : NULL, 15 + variant % 3);
         } else if (side < 4) {
-            batch(ctx, vertices, elements, 12 + variant % 3);
+            batch(ctx, vertices, elements, 15 + variant % 3);
         } else {
-            batch(ctx, consecutive, NULL, 12 + variant % 3);
+            batch(ctx, consecutive, NULL, 15 + variant % 3);
         }
         if (setups != cleanups) failed = GL_TRUE;
         if (compact &&
-            (memcmp(savedPacked, packed, 3 * stride * sizeof(GLfloat)) ||
-             memcmp(savedConsecutivePacked, consecutivePacked, 14 * stride * sizeof(GLfloat))))
+            (memcmp(savedPacked, packed, 6 * stride * sizeof(GLfloat)) ||
+             memcmp(savedConsecutivePacked, consecutivePacked, 17 * stride * sizeof(GLfloat))))
             failed = GL_TRUE;
         if (prepared &&
             (memcmp(savedPrepared, preparedPacked, sizeof(preparedPacked)) ||
