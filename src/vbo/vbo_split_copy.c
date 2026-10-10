@@ -39,7 +39,8 @@
 #include "vbo.h"
 
 
-#define ELT_TABLE_SIZE 16
+#define ELT_TABLE_BITS 8
+#define ELT_TABLE_SIZE (1u << ELT_TABLE_BITS)
 
 /* Used for vertex-level splitting of indexed buffers.  Note that
  * non-indexed primitives may be converted to indexed in some cases
@@ -73,8 +74,9 @@ struct copy_context {
     GLuint *translated_elt_buf;
     const GLuint *srcelt;
 
-    /* A baby hash table to avoid re-emitting (some) duplicate
-     * vertices when splitting indexed primitives.
+    /* A bounded cache avoids copying and transforming recently emitted
+     * vertices again, without allocating storage proportional to the
+     * application's index range.
      */
     struct {
 	GLuint in;
@@ -202,7 +204,11 @@ static void begin(struct copy_context *copy, GLenum mode, GLboolean begin_flag)
 static GLboolean elt(struct copy_context *copy, GLuint elt_idx)
 {
     GLuint elt = copy->srcelt[elt_idx];
-    GLuint slot = elt & (ELT_TABLE_SIZE-1);
+    /* Multiplicative hashing mixes the whole index before taking the high
+     * bits. Masking only low bits makes power-of-two mesh strides evict
+     * adjacent vertices repeatedly, even with a larger table. Full index
+     * comparisons below keep collisions harmless to primitive ordering. */
+    GLuint slot = (elt * 2654435761u) >> (32 - ELT_TABLE_BITS);
 
     /*    _mesa_printf("elt %d\n", elt); */
 

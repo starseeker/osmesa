@@ -4886,6 +4886,69 @@ line-loop closure, begin/end flags and inclusive draw ranges. All 1,350
 cases pass in ordinary and ASan/UBSan builds; Valgrind reports no errors
 or leaks. This correction is separate from the subsequent cache tuning.
 
+Reuse of indexed vertices across nearby primitives
+
+A cycle profile after native operand reuse attributes 30.1% of the dense
+Obol normal scene to shader triangle setup, 10.8% to indexed-copy lookup,
+8.1% to viewport emission and 4.1% to libc memory copying. The splitter's
+16-entry cache used only the low index bits, causing regular mesh strides
+to evict nearby vertices repeatedly. Those misses also repeated vertex
+shading, clipping and viewport work after the copy.
+
+The splitter now uses a fixed 256-entry cache and multiplicative hashing
+of the full 32-bit index. Full-key comparisons preserve collision safety;
+the cache still resets after each emitted batch. Primitive/index order,
+vertex payloads and draw limits are unchanged. Storage grows from 128 to
+2,048 bytes in the private per-call context, with no new allocation or
+storage proportional to the application's index range. This is portable
+C shared by classic and GLSL rendering, independent of the JIT option.
+
+Debugger inspection captures the real Obol index stream and confirms two
+three-float varying arrays and a 3,000-vertex batch limit. A direct fixture
+replays the same 128x128 mesh: 98,304 indices referencing 16,641 distinct
+vertices. Linking that fixture with each actual splitter gives 65,578
+copied vertices in 22 batches before, and 17,296 in six batches after.
+The 73.6% reduction includes batch seams and hash collisions. The regression
+checks every ordered payload and bounds repeated copies without requiring
+the exact current hash or table size. Together with the primitive cases
+from the preceding fan correction, all 1,351 direct cases pass.
+
+All 181 JIT and 135 non-JIT tests pass, along with 44 targeted ASan/UBSan
+checks. Valgrind finds no errors or leaks in the splitter fixture. Clang
+compilation passes and all 1,007 exports are unchanged. Six parent/current
+trace pairs preserve 224,640 draw hashes and 936 sample counts. All 96
+Obol consumer images match the saved preceding stages across reference,
+decoded, portable, SSE2 and native execution. Obol passes 474 tests with
+six skips under both automatic and native-fragment-fusion-disabled modes.
+
+Six alternating repetitions compare 9038a87 with this change on CPU 2 of
+the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed frames.
+Builds, tests, debuggers and other measurements finish before timing.
+All 192 render hashes and sixteen saved image pairs match. For the dense
+128 grid with 4x4 instances (524,288 triangles), warm-frame medians are:
+
+Workload                    Before ms  After ms  Time reduction  Instruction reduction
+--------------------------- ---------- --------- --------------- ---------------------
+GLSL normal / native             63.45     46.24          27.1%                 26.17%
+GLSL face / native               69.68     53.80          22.8%                 20.85%
+GLSL unlit / native              43.75     34.90          20.2%                 22.15%
+GLSL normal / SSE2              123.37     81.06          34.3%                 34.13%
+Classic unlit                    41.32     33.17          19.7%                 19.67%
+
+Process instruction counts include startup, probes and warmups. Native
+normal/face process cycles fall 26.4%/20.9%, supporting the frame-time
+improvements. Small 32-grid scenes bypass this splitter and have unchanged
+instruction counts; their elapsed medians move between 1.9% slower and
+2.7% faster. No improvement is attributed to this change in those controls.
+
+Larger grid dimensions also benefit. Grid 256 with 2x2 instances and
+grid 512 with one instance each retain 524,288 triangles. Native normal
+shading changes from 64.20 to 52.94 ms and from 66.32 to 54.66 ms, about
+17.5%/17.6% less time with 17.44%/16.25% fewer process instructions.
+Native unlit improves 14.2%/15.2%, and classic unlit 16.6%/10.9%.
+These gains depend on index reuse; the larger bounded cache does not make
+every index stream collision-free or remove triangle rasterization costs.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -4895,6 +4958,8 @@ The next stages should address the costs the measurements leave exposed:
   changes; keep active execution checks and image comparisons.
 * Reduce vertex copying and triangle setup further. Linked pairs now omit
   unused generic exports, and proven constant outputs retain zero stride.
+  Indexed splitting now retains more nearby vertices and mixes index bits
+  to avoid repeated copies/transforms on regular mesh strides.
   Constant attributes and common viewport transforms are prepared once
   per emitter call. Component-level liveness and more compact vertex
   layouts remain opportunities. Preserve

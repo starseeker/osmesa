@@ -9,7 +9,9 @@
 #include "main/mtypes.h"
 #include "vbo/vbo_split.h"
 
-static GLuint source[129], source_count, emitted, calls, vertex_limit;
+#define GRID 128
+#define SOURCE_CAPACITY (GRID * GRID * 6)
+static GLuint source[SOURCE_CAPACITY], source_count, emitted, calls, vertex_limit;
 static GLuint copied, closed;
 static GLenum mode;
 
@@ -95,12 +97,12 @@ int main(void)
     struct gl_buffer_object buffer = {0};
     struct gl_client_array position = {0}, constant = {0};
     const struct gl_client_array *arrays[VERT_ATTRIB_MAX];
-    GLfloat vertices[37][4];
+    GLfloat (*vertices)[4] = malloc((GRID + 1) * (GRID + 1) * sizeof(*vertices));
     GLfloat current[4] = {0, 0, 0, 1};
     GLubyte bytes[129];
     GLushort shorts[129];
     GLuint i, l, t, c, primitive, cases = 0;
-    if (!ctx) return 1;
+    if (!ctx || !vertices) return 1;
     ctx->Array.NullBufferObj = &buffer;
     constant.Size = 4;
     constant.Type = GL_FLOAT;
@@ -112,7 +114,7 @@ int main(void)
     position.StrideB = position.Stride = sizeof(vertices[0]);
     position.Enabled = GL_TRUE;
     arrays[0] = &position;
-    for (i = 0; i < 37; ++i) {
+    for (i = 0; i < (GRID + 1) * (GRID + 1); ++i) {
         vertices[i][0] = (GLfloat) i;
         vertices[i][1] = -(GLfloat) i;
         vertices[i][2] = .5f;
@@ -156,6 +158,42 @@ int main(void)
                     ++cases;
                 }
 
+    /* A regular indexed mesh should reuse nearby rows instead of copying
+     * each shared vertex several times because its index shares low bits
+     * with a neighbor. The bound permits batch seams and hash collisions;
+     * it does not prescribe a cache size or a particular hash function. */
+    {
+        struct _mesa_prim prim = {0};
+        struct _mesa_index_buffer ib = {0};
+        struct split_limits limit = {0};
+        GLuint x, y, n = 0;
+        for (y = 0; y < GRID; ++y)
+            for (x = 0; x < GRID; ++x) {
+                const GLuint a = y * (GRID + 1) + x;
+                source[n++] = a;
+                source[n++] = a + 1;
+                source[n++] = a + GRID + 2;
+                source[n++] = a;
+                source[n++] = a + GRID + 2;
+                source[n++] = a + GRID + 1;
+            }
+        source_count = prim.count = ib.count = n;
+        mode = prim.mode = GL_TRIANGLES;
+        prim.begin = prim.end = prim.indexed = GL_TRUE;
+        ib.type = GL_UNSIGNED_INT;
+        ib.obj = &buffer;
+        ib.ptr = source;
+        vertex_limit = limit.max_verts = 3000;
+        limit.max_indices = 65536;
+        limit.max_vb_size = ~0u;
+        emitted = calls = copied = closed = 0;
+        vbo_split_copy(ctx, arrays, &prim, 1, &ib, check_draw, &limit);
+        if (emitted != n || copied > 20000 || calls > 8)
+            fail("indexed mesh lost vertices or repeatedly copied nearby rows");
+        printf("Split mesh: %u indices, %u copied vertices, %u draws\n", n, copied, calls);
+        ++cases;
+    }
+    free(vertices);
     free(ctx);
     printf("Split ranges: %u cases passed\n", cases);
     return 0;
