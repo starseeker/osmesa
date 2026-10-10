@@ -162,6 +162,13 @@ extern void
 _swrast_Triangle(GLcontext *ctx, const SWvertex *v0,
 		 const SWvertex *v1, const SWvertex *v2);
 
+/* Filled triangles whose vertices need no polygon offset or two-sided
+ * color substitution. Elements may be NULL for consecutive vertices.
+ * Count is a vertex/index count; incomplete trailing triangles are ignored. */
+extern void
+_swrast_TriangleBatch(GLcontext *ctx, const SWvertex *vertices,
+                      const GLuint *elements, GLuint count);
+
 extern void
 _swrast_Quad(GLcontext *ctx,
 	     const SWvertex *v0, const SWvertex *v1,

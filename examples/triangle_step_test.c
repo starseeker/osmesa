@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: MIT
  * Compare actual edge-walker spans and interpolation bits with final-row
- * stepping enabled and disabled. In particular, the major edge must carry
- * its state across a bottom/top transition even when the left edge changes.
+ * stepping enabled and disabled, individually and in ordered batches.
+ * The major edge must carry its state across a bottom/top transition even
+ * when the left edge changes; a new triangle must reset that state.
  */
+#include <float.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -72,6 +74,23 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME fixed_triangle_batch
+#define TRIANGLE_BATCH 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_FOG 1
+#define INTERP_RGB 1
+#define INTERP_ALPHA 1
+#define INTERP_SPEC 1
+#define INTERP_INDEX 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+#endif
+
 #undef TRIANGLE_WALK_DOUBLE
 #define TRIANGLE_WALK_DOUBLE 1
 #define NAME double_triangle
@@ -88,8 +107,27 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME double_triangle_batch
+#define TRIANGLE_BATCH 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_FOG 1
+#define INTERP_RGB 1
+#define INTERP_ALPHA 1
+#define INTERP_SPEC 1
+#define INTERP_INDEX 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+#endif
+
+typedef void (*batch_func)(GLcontext *, const SWvertex *, const GLuint *, GLuint);
+
 static int
-compare(GLcontext *ctx, swrast_tri_func triangle, const GLfloat xy[6],
+compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch, const GLfloat xy[6],
         GLuint permutation, GLuint variant)
 {
     static const GLuint order[6][3] = {
@@ -97,7 +135,8 @@ compare(GLcontext *ctx, swrast_tri_func triangle, const GLfloat xy[6],
         {0, 2, 1}, {2, 1, 0}, {1, 0, 2}
     };
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
-    SWvertex vertices[3];
+    static const GLuint elements[14] = {0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 99, 99};
+    SWvertex vertices[3], consecutive[14];
     GLuint i, a, c, side, referenceSetups = 0;
     memset(vertices, 0, sizeof(vertices));
     ctx->Light.ShadeModel = variant & 1 ? GL_FLAT : GL_SMOOTH;
@@ -125,12 +164,24 @@ compare(GLcontext *ctx, swrast_tri_func triangle, const GLfloat xy[6],
                 vertices[i].attrib[swrast->_ActiveAttribs[a]][c] =
                     ((GLint) (v * 7 + c * 3 + a) - 9) / 16.0f;
     }
+    /* Alternate rejected and covered triangles, including reversed winding.
+     * Poisoned trailing indices must not be consumed. The batch uses the
+     * same span scratch for both covered triangles, exposing stale fields. */
+    for (i = 0; i < 12; ++i) consecutive[i] = vertices[elements[i]];
+    memset(consecutive + 12, 0xff, 2 * sizeof(SWvertex));
     failed = GL_FALSE;
-    for (side = 0; side < 2; ++side) {
-        swrast->FinalRowSkipDisabled = !side;
+    for (side = 0; side < (batch ? 6u : 2u); ++side) {
+        swrast->FinalRowSkipDisabled = !(side & 1);
         checking = side;
         rows = setups = cleanups = 0;
-        triangle(ctx, vertices, vertices + 1, vertices + 2);
+        if (side < 2) {
+            triangle(ctx, vertices, vertices + 1, vertices + 2);
+            triangle(ctx, vertices + 2, vertices + 1, vertices);
+        } else if (side < 4) {
+            batch(ctx, vertices, elements, 12 + variant % 3);
+        } else {
+            batch(ctx, consecutive, NULL, 12 + variant % 3);
+        }
         if (setups != cleanups) failed = GL_TRUE;
         if (!side) {
             referenceRows = rows;
@@ -161,6 +212,11 @@ int main(void)
         {0, 0, 1, 1, 2, 2}
     };
     static const swrast_tri_func triangles[] = {fixed_triangle, double_triangle};
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    static const batch_func batches[] = {fixed_triangle_batch, double_triangle_batch};
+#else
+    static const batch_func batches[] = {NULL, NULL};
+#endif
     uint32_t state = UINT32_C(0x14ac9563);
     GLuint mode, shape, x, y, permutation, i;
     ctx.swrast_context = &swrast;
@@ -171,6 +227,11 @@ int main(void)
     swrast._ActiveAttribs[2] = FRAG_ATTRIB_VAR0 + 3;
     for (mode = 0; mode < 2; ++mode) {
         GLuint cases = 0;
+        for (i = 0; i < 3; ++i) {
+            rows = setups = cleanups = 0;
+            if (batches[mode]) batches[mode](&ctx, NULL, NULL, i);
+            if (rows || setups || cleanups) return 1;
+        }
         /* Boundary translations and all windings include empty bottom or
          * top halves, single rows, and both major-edge carry directions. */
         for (shape = 0; shape < sizeof(shapes)/sizeof(shapes[0]); ++shape)
@@ -182,7 +243,7 @@ int main(void)
                             xy[2*i] = shapes[shape][2*i] + x/16.0f - .75f;
                             xy[2*i+1] = shapes[shape][2*i+1] + y/16.0f - .75f;
                         }
-                        if (compare(&ctx, triangles[mode], xy, permutation, cases % 32)) return 1;
+                        if (compare(&ctx, triangles[mode], batches[mode], xy, permutation, cases % 32)) return 1;
                         ++cases;
                     }
         for (i = 0; i < 50000; ++i) {
@@ -193,7 +254,7 @@ int main(void)
                 xy[c] = (GLfloat) ((state >> 8) & 1023) / 64.0f - 2.0f;
             }
             swrast._BackfaceCullSign = (GLfloat) ((GLint) (i % 3) - 1);
-            if (compare(&ctx, triangles[mode], xy, i % 6, i % 32)) return 1;
+            if (compare(&ctx, triangles[mode], batches[mode], xy, i % 6, i % 32)) return 1;
             ++cases;
         }
         swrast._BackfaceCullSign = 0.0f;

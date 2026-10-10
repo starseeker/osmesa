@@ -39,6 +39,9 @@ typedef struct {
     GLenum render_prim;
     DECLARE_RENDERINPUTS(last_index_bitset);
     SWvertex *verts;
+    tnl_render_func prim_tab_verts[GL_POLYGON + 1];
+    tnl_render_func prim_tab_elts[GL_POLYGON + 1];
+    GLboolean TriangleBatchDisabled;
 } SScontext;
 
 #define SWSETUP_CONTEXT(ctx) ((SScontext *)ctx->swsetup_context)

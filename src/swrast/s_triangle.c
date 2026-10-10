@@ -33,6 +33,7 @@
 #include "context.h"
 #include "colormac.h"
 #include "imports.h"
+#include <float.h>
 #include "macros.h"
 #include "prog_instruction.h"
 #include "texformat.h"
@@ -877,6 +878,55 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #define SETUP_CODE span.interpMask |= SPAN_RGBA;
 #define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
+
+/* Batch counterpart of shader_triangle. Both instantiate the same coverage
+ * and interpolation code; only draw-invariant setup and dispatch differ.
+ * A longer-lived frame can change excess-precision spills on x87. Those
+ * builds retain the ordinary per-triangle arithmetic through the batch
+ * entry's fallback loop, as do compilers with unknown evaluation rules. */
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME shader_triangle_batch
+#define TRIANGLE_BATCH 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE span.interpMask |= SPAN_RGBA;
+#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#include "s_tritemp.h"
+#endif
+
+void
+_swrast_TriangleBatch(GLcontext *ctx, const SWvertex *vertices,
+                      const GLuint *elements, GLuint count)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    GLuint i;
+    count -= count % 3;
+    if (!count)
+        return;
+    /* Submit the first triangle through the ordinary entry, including its
+     * lazy validation and secondary-color wrapper. This also preserves
+     * custom rasterizer selection without duplicating that contract. */
+    _swrast_Triangle(ctx, vertices + (elements ? elements[0] : 0),
+                     vertices + (elements ? elements[1] : 1),
+                     vertices + (elements ? elements[2] : 2));
+    if (count == 3)
+        return;
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    if (swrast->Triangle == shader_triangle) {
+        shader_triangle_batch(ctx, elements ? vertices : vertices + 3,
+                              elements ? elements + 3 : NULL, count - 3);
+        return;
+    }
+#endif
+    /* Other rasterizers retain their per-triangle entry and ordering. */
+    for (i = 3; i < count; i += 3) {
+        const GLuint e0 = elements ? elements[i] : i;
+        const GLuint e1 = elements ? elements[i + 1] : i + 1;
+        const GLuint e2 = elements ? elements[i + 2] : i + 2;
+        swrast->Triangle(ctx, vertices + e0, vertices + e1, vertices + e2);
+    }
+}
 
 
 /* A proven primary-color result needs no specular or generic planes.

@@ -4,6 +4,7 @@
  * framebuffer quantization cannot hide errors. --scalar compares decoded
  * scalar fragment execution with the reference interpreter. --native-fragment
  * compares fused native gathering/output with the ordinary packet adapter.
+ * --triangle-batch compares ordered batches with individual raster calls.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -267,7 +268,7 @@ record_draw(FILE *trace, struct snapshot *result)
 
 static int
 render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
-       FILE *trace)
+       FILE *trace, int triangle_batch)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
@@ -359,10 +360,17 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
                     shape % 3 == 0 ? -0.0f : shape % 3 == 1 ? 1.0f : -1.0f,
                     shape & 1 ? 1.0f : 0.0f);
         glBegin(test == 34 ? GL_LINE_STRIP : test == 35 ? GL_POINTS : GL_TRIANGLES);
-        /* Six vertices exercise a four-lane vertex packet plus its tail. */
-        for (j = 0; j < (test == 31 ? 6u : 3u); ++j) {
-            const unsigned v = order[permutation][j % 3];
-            vertex(test, xy[2*v], xy[2*v+1], shape);
+        /* Batch comparisons keep several different triangles in one draw,
+         * with overlapping coverage and alternating winding. The first
+         * triangle validates state; later triangles must reset span state
+         * while preserving depth, stencil and blending order. */
+        for (j = 0; j < (triangle_batch && test != 34 && test != 35 ? 15u :
+                         test == 31 ? 6u : 3u); ++j) {
+            const unsigned t = triangle_batch ? j / 3 : 0;
+            const unsigned v = order[permutation][t & 1 ? 2 - j % 3 : j % 3];
+            GLfloat x = xy[2*v], y = xy[2*v+1];
+            if (t) { x += t * .125f; y -= t * .25f; }
+            vertex(test, x, y, shape);
         }
         glEnd();
         /* A per-draw trace catches changes that later overdraw would hide.
@@ -416,9 +424,10 @@ int main(int argc, char **argv)
     const int varyingPlans = nargs == 2 && !strcmp(argv[1], "--varying-plans");
     const int setup = nargs == 2 && !strcmp(argv[1], "--setup");
     const int scalar = nargs == 2 && !strcmp(argv[1], "--scalar");
+    const int triangleBatch = nargs == 2 && !strcmp(argv[1], "--triangle-batch");
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment] [--snapshot FILE]\n", argv[0]);
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -431,6 +440,7 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
+            if (triangleBatch) _putenv_s("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1");
             if (nativeFragment) _putenv_s("OSMESA_DISABLE_NATIVE_FRAGMENT", enabled ? "0" : "1");
             if (scalar) {
                 _putenv_s("OSMESA_SHADER_KERNEL", "0");
@@ -439,7 +449,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) _putenv_s("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1");
             if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
@@ -447,6 +457,7 @@ int main(int argc, char **argv)
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
+            if (triangleBatch) setenv("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1", 1);
             if (nativeFragment) setenv("OSMESA_DISABLE_NATIVE_FRAGMENT", enabled ? "0" : "1", 1);
             if (scalar) {
                 setenv("OSMESA_SHADER_KERNEL", "0", 1);
@@ -455,7 +466,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) setenv("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1", 1);
             if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
@@ -477,7 +488,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment, trace);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch, trace, triangleBatch);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -489,7 +500,7 @@ int main(int argc, char **argv)
                          * gather, emit, pruning, input plans, scalar decoding and native
                          * packet fusion keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

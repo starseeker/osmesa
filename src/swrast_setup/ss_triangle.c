@@ -26,11 +26,13 @@
  */
 
 #include "glheader.h"
+#include "imports.h"
 #include "colormac.h"
 #include "macros.h"
 #include "mtypes.h"
 
 #include "tnl/t_context.h"
+#include "tnl/t_pipeline.h"
 
 #include "ss_triangle.h"
 #include "ss_context.h"
@@ -234,9 +236,36 @@ static void _swsetup_render_point_tri(GLcontext *ctx,
 #include "ss_tritmp.h"
 
 
+static void
+render_triangle_batch(GLcontext *ctx, GLuint start, GLuint end, GLuint flags)
+{
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+    const GLuint *elements = tnl->vb.Elts;
+    const SWvertex *vertices = SWSETUP_CONTEXT(ctx)->verts;
+    (void) flags;
+    tnl->Driver.Render.PrimitiveNotify(ctx, GL_TRIANGLES);
+    if (elements)
+        elements += start;
+    else
+        vertices += start;
+    _swrast_TriangleBatch(ctx, vertices, elements, end - start);
+}
+
 void _swsetup_trifuncs_init(GLcontext *ctx)
 {
-    (void) ctx;
+    SScontext *swsetup = SWSETUP_CONTEXT(ctx);
+    const char *disabled = getenv("OSMESA_DISABLE_TRIANGLE_BATCH");
+    GLuint i;
+
+    swsetup->TriangleBatchDisabled = disabled && disabled[0] && disabled[0] != '0';
+    /* Context-local tables leave all other primitive assembly unchanged.
+     * The TNL clipper also submits ordered runs of unclipped triangles. */
+    for (i = 0; i <= GL_POLYGON; ++i) {
+        swsetup->prim_tab_verts[i] = _tnl_render_tab_verts[i];
+        swsetup->prim_tab_elts[i] = _tnl_render_tab_elts[i];
+    }
+    swsetup->prim_tab_verts[GL_TRIANGLES] = render_triangle_batch;
+    swsetup->prim_tab_elts[GL_TRIANGLES] = render_triangle_batch;
 
     init();
     init_offset();
@@ -312,6 +341,17 @@ void _swsetup_choose_trifuncs(GLcontext *ctx)
     tnl->Driver.Render.Quad = quad_tab[ind];
     tnl->Driver.Render.Line = swsetup_line;
     tnl->Driver.Render.Points = swsetup_points;
+
+    /* Offset, two-sided color replacement and unfilled primitives modify
+     * vertices or edge flags in the ordinary setup callbacks. Batch only
+     * the case where those callbacks simply forward the three vertices. */
+    if (ind == SS_RGBA_BIT && !SWSETUP_CONTEXT(ctx)->TriangleBatchDisabled) {
+        tnl->Driver.Render.PrimTabVerts = SWSETUP_CONTEXT(ctx)->prim_tab_verts;
+        tnl->Driver.Render.PrimTabElts = SWSETUP_CONTEXT(ctx)->prim_tab_elts;
+    } else {
+        tnl->Driver.Render.PrimTabVerts = _tnl_render_tab_verts;
+        tnl->Driver.Render.PrimTabElts = _tnl_render_tab_elts;
+    }
 }
 
 /*

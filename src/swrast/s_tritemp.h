@@ -57,6 +57,9 @@
  * Optionally, one may provide one-time setup code per triangle:
  *    SETUP_CODE    - code which is to be executed once per triangle
  *    CLEANUP_CODE    - code to execute at end of triangle
+ *    TRIANGLE_BATCH  - accept a vertex array, optional index array and
+ *                      vertex/index count instead of three vertex pointers
+ *                      (requires FLT_EVAL_METHOD == 0)
  *
  * The following macro MUST be defined:
  *    RENDER_SPAN(span) - code to write a span of pixels.
@@ -146,9 +149,19 @@ do {								\
 #endif
 
 
+#ifdef TRIANGLE_BATCH
+/* The caller supplies ordered, independently filled triangles.
+ * Keep draw invariants and the rasterizer's stack frame outside the loop.
+ * Rejections advance to the next triangle, never past a pending cleanup. */
+static void NAME(GLcontext *ctx, const SWvertex *vertices,
+                 const GLuint *elements, GLuint count)
+#define REJECT_TRIANGLE goto next_triangle
+#else
 static void NAME(GLcontext *ctx, const SWvertex *v0,
 		 const SWvertex *v1,
 		 const SWvertex *v2)
+#define REJECT_TRIANGLE return
+#endif
 {
     typedef struct {
 	const SWvertex *v0, *v1;   /* Y(v0) < Y(v1) */
@@ -181,10 +194,23 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
     const GLfloat maxDepth = ctx->DrawBuffer->_DepthMaxF;
 #define FixedToDepth(F)  ((F) >> fixedToDepthShift)
 #endif
+#ifdef TRIANGLE_BATCH
+    const GLfloat backfaceSign = swrast->_BackfaceSign;
+    GLuint triangle;
+    count -= count % 3;
+    for (triangle = 0; triangle < count; triangle += 3) {
+    const SWvertex *v0 = vertices + (elements ? elements[triangle] : triangle);
+    const SWvertex *v1 = vertices + (elements ? elements[triangle + 1] : triangle + 1);
+    const SWvertex *v2 = vertices + (elements ? elements[triangle + 2] : triangle + 2);
+#endif
     EdgeT eMaj = EDGET_INIT_ZERO, eTop = EDGET_INIT_ZERO, eBot = EDGET_INIT_ZERO;
     GLfloat oneOverArea = 0.0;
     const SWvertex *vMin = NULL, *vMid = NULL, *vMax = NULL;  /* Y(vMin)<=Y(vMid)<=Y(vMax) */
+#ifdef TRIANGLE_BATCH
+    GLfloat bf = backfaceSign;
+#else
     GLfloat bf = SWRAST_CONTEXT(ctx)->_BackfaceSign;
+#endif
 #if !TRIANGLE_WALK_DOUBLE
     const GLint snapMask = ~((FIXED_ONE / (1 << SUB_PIXEL_BITS)) - 1); /* for x/y coord snapping */
 #endif
@@ -287,12 +313,12 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	if (!swrast->EmptyTriangleCullDisabled) {
 #if TRIANGLE_WALK_DOUBLE
 	    if (vMax_fy <= CEILF(vMin_fy))
-		return;
+		REJECT_TRIANGLE;
 #else
 	    const GLuint height = (GLuint) vMax_fy - (GLuint) vMin_fy;
 	    const GLuint firstRow = (0u - (GLuint) vMin_fy) & FIXED_FRAC_MASK;
 	    if (height <= firstRow)
-		return;
+		REJECT_TRIANGLE;
 #endif
 	}
 
@@ -344,10 +370,10 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	const GLfloat area = eMaj.dx * eBot.dy - eBot.dx * eMaj.dy;
 #endif
 	if (IS_INF_OR_NAN(area) || area == 0.0F)
-	    return;
+	    REJECT_TRIANGLE;
 
 	if (area * bf * swrast->_BackfaceCullSign < 0.0)
-	    return;
+	    REJECT_TRIANGLE;
 
 	oneOverArea = 1.0F / area;
 
@@ -377,7 +403,7 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	    eMaj.fsx = eMaj.fx0 + (GLfixed)(eMaj.adjy * eMaj.dxdy);
 #endif
 	} else {
-	    return;  /*CULLED*/
+	    REJECT_TRIANGLE;  /*CULLED*/
 	}
 
 #if TRIANGLE_WALK_DOUBLE
@@ -438,7 +464,7 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
         right -= FIXED_EPSILON;
 #endif
         if (InterpToInt(right) <= InterpToInt(left))
-            return;
+            REJECT_TRIANGLE;
     }
 
     /*
@@ -1347,8 +1373,15 @@ triangle_done:
 	CLEANUP_CODE
 #endif
     }
+#ifdef TRIANGLE_BATCH
+next_triangle:
+    ;
+    }
+#endif
 }
 
+#undef TRIANGLE_BATCH
+#undef REJECT_TRIANGLE
 #undef SETUP_CODE
 #undef CLEANUP_CODE
 #undef RENDER_SPAN

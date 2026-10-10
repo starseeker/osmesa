@@ -270,6 +270,13 @@ add_test(NAME osmesa_shader_span_gather_portable COMMAND shader_span_test --gath
 set_tests_properties(osmesa_shader_span_gather_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_setup COMMAND shader_span_test --setup)
+foreach (variant default kernel portable)
+  add_test(NAME osmesa_triangle_batch_${variant} COMMAND shader_span_test --triangle-batch)
+endforeach ()
+set_tests_properties(osmesa_triangle_batch_kernel PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+set_tests_properties(osmesa_triangle_batch_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 # Exercise the public automatic policy, including its VM fallback when
 # native code is disabled. Keep explicit kernel tests on their old executor.
 foreach (variant default disabled portable)
@@ -316,6 +323,9 @@ if (OSMESA_ENABLE_SHADER_JIT)
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
   add_test(NAME osmesa_shader_setup_native COMMAND shader_span_test --setup)
   set_tests_properties(osmesa_shader_setup_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_triangle_batch_native COMMAND shader_span_test --triangle-batch)
+  set_tests_properties(osmesa_triangle_batch_native PROPERTIES
     ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
 endif ()
 

@@ -98,6 +98,15 @@ single final row. The bottom/top transition still advances the shared
 major edge, and buffered shader rows still run their cleanup.
 OSMESA_DISABLE_FINAL_ROW_SKIP=1 restores the final-row stepping work.
 
+Filled triangle lists without polygon offset or two-sided color changes
+use ordered batch submission. Eligible GLSL triangles reuse one rasterizer
+stack frame and draw-invariant depth/facing setup across the batch; other
+rasterizers retain individual calls. Vertex storage and edge rules are
+unchanged. OSMESA_DISABLE_TRIANGLE_BATCH=1 restores the original submission
+path for comparison.
+Extended or unknown floating-point evaluation methods retain individual
+rasterizer calls within the batch, preserving their intermediate rounding.
+
 Useful diagnostic controls are:
 
 * `OSMESA_DISABLE_FAST_PROGRAM_VM=1`
@@ -5108,6 +5117,94 @@ The prototype was therefore not retained. Future preparation should use
 an explicit batch interface and compact storage, avoiding added work in
 ordinary fallback paths. These results support investigating that
 architecture; they do not establish a gain for an unimplemented design.
+
+Ordered triangle batch submission
+
+Filled GL_TRIANGLES lists now pass an ordered vertex/index range from
+swrast_setup to swrast. Context-local primitive tables retain the existing
+assembly for all other modes. Polygon offset, two-sided color changes and
+unfilled setup retain their original callbacks. The indexed clipper can
+also submit its existing runs of unclipped triangles through this entry;
+clipped polygons still use the original assembly and interpolation.
+
+The first triangle uses the ordinary entry, including lazy validation and
+the secondary-color wrapper. Eligible shader_triangle draws submit the
+remaining triangles through a batch instance of the existing template,
+keeping depth constants, backface sign and one stack frame across that
+range. Rejected triangles advance to the next entry; completed triangles
+still run their cleanup.
+Other rasterizers run in order through their existing triangle function.
+There is no vertex-size increase, coordinate cache or added range check
+inside the ordinary triangle template. The implementation is portable C
+and applies independently of the shader executor or JIT build option.
+OSMESA_DISABLE_TRIANGLE_BATCH=1 restores the original submission tables.
+The shared rasterizer frame requires FLT_EVAL_METHOD == 0: x87 compilation
+exposed an interpolation-rounding difference from excess-precision spills.
+Extended or unknown evaluation methods keep the ordinary triangle calls.
+All three color-width fixtures pass with GCC -mfpmath=387; that rasterizer
+object contains the batch submission entry but no shared-frame shader loop.
+On the normal JIT, non-JIT and sanitizer builds, the precision guard leaves
+the tested library machine code unchanged.
+
+The direct template fixture compares individual calls with indexed and
+consecutive batches, alternating rejected triangles with covered triangles
+of opposite winding. It checks empty/incomplete ranges, poisoned trailing
+indices, cleanup counts and exact span/interpolation bits. Across fixed
+and double walkers and all three color widths, 631,776 geometry cases
+match in six configurations. An additional 40,000 cases match under all
+four floating-point rounding modes. Public shader tests compare enabled
+and disabled submission with byte/float colors, depth, stencil and sample
+counts under automatic, portable, SSE2 and native execution. Several
+overlapping triangles with alternating winding share each tested draw.
+
+All 185 JIT and 138 non-JIT tests pass, as do 30 targeted ASan/UBSan checks.
+Valgrind finds no errors or leaks in the expanded template fixture.
+Clang compiles the changed C files; all 1,007 exports remain unchanged.
+Debugger checks confirm indexed and consecutive draws both reach the
+batch shader rasterizer, including 576 batches in the dense Obol probe.
+Seven parent/current trace pairs preserve 262,080 draw hashes and 1,092
+sample counts. All 96 consumer images match the saved preceding stage.
+Obol passes 474 tests with six skips under automatic selection and with
+native fragment fusion disabled.
+
+Eight repetitions compare parent, current and current-with-batching-disabled
+on CPU 5 of the i7-8700K, GCC 13.3 at -O3, 512x512, three warmups and
+fifteen timed frames. All 192 hashes and eight sets of three saved images
+match. For grid 128 with 4x4 instances, process instructions fall 4.12%
+for native normal shading, 3.45% for native face shading, 2.10% for SSE2
+normal shading and 1.46% for classic unlit. Native normal reductions at
+grids 256/512 are 3.57%/3.28%. Counters include startup, probes and warmups.
+Elapsed times have large host-load swings, including disabled controls;
+their medians do not support a precise frame-time claim.
+
+A separate in-process experiment alternates enabled and disabled frames
+of the actual Obol consumer, measuring the rendering thread's CPU time.
+A test-only C hook changes the existing diagnostic flag before geometry
+and requests ordinary setup validation; the library is unchanged. A
+debugger confirms the batch rasterizer is reached only on enabled frames.
+The same CPU, resolution and three warmups apply. Each workload has 64
+pairs, with the first configuration alternating between successive pairs.
+Every frame is compared with the reference image outside its timed region.
+Median within-pair reductions, rather than ratios of unrelated medians:
+
+Workload / grid                          Paired CPU-time reduction
+--------------------------------------- -------------------------
+GLSL normal / native / 128                                   2.95%
+GLSL face / native / 128                                     1.99%
+GLSL unlit / native / 128                                    2.79%
+GLSL normal / SSE2 / 128                                     1.47%
+Classic unlit / 128                                         1.34%
+GLSL normal / native / 256                                   3.22%
+GLSL normal / native / 512                                   1.47%
+
+The small 32-grid controls are mixed: 0.85% less native CPU time and
+0.69% more SSE2 CPU time. All 1,152 paired consumer frames match. Another
+384 pairs use the actual nonindexed fragment_bench draw loop and preserve
+all 768 frame hashes. Dense unlit/normal/face paired changes are 0.77%
+less, 0.05% more and 1.50% more CPU time. These controls do not establish
+a nonindexed gain. The batch interface provides a modest dense-scene
+improvement and a place for compact vertex preparation; it does not
+remove the remaining coverage, interpolation or shader arithmetic costs.
 
 The next stages should address the costs the measurements leave exposed:
 
