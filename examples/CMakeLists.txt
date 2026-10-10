@@ -691,6 +691,25 @@ target_include_directories(vbo_split_range_test PRIVATE ../src/main ../src/glapi
 target_link_libraries(vbo_split_range_test ${M_LIBRARY})
 add_test(NAME osmesa_vbo_split_ranges COMMAND vbo_split_range_test)
 
+# Capacity changes exercise both split and unsplit production pipelines.
+add_executable(vertex_batch_size_test vertex_batch_size_test.c)
+target_link_libraries(vertex_batch_size_test osmesa ${M_LIBRARY})
+target_compile_definitions(vertex_batch_size_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_vertex_batch_size_vm COMMAND vertex_batch_size_test)
+set_tests_properties(osmesa_vertex_batch_size_vm PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+add_test(NAME osmesa_vertex_batch_size_portable COMMAND vertex_batch_size_test)
+set_tests_properties(osmesa_vertex_batch_size_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+add_test(NAME osmesa_vertex_batch_size_sse2 COMMAND vertex_batch_size_test)
+set_tests_properties(osmesa_vertex_batch_size_sse2 PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_vertex_batch_size_native COMMAND vertex_batch_size_test)
+  set_tests_properties(osmesa_vertex_batch_size_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
+
 # OSMesa promotes its current context and dispatch pointers from process-global
 # storage to thread-local storage after observing a second rendering thread.
 # Keep a direct regression for core GL entry points after that transition.

@@ -6144,6 +6144,63 @@ cannot combine separate application draw calls. A compact immutable
 raster-state representation would also avoid copying an 80,984-byte
 driver context into every worker for every batch.
 
+Configurable vertex batch capacity
+
+Set OSMESA_VERTEX_BATCH_SIZE before creating a context to enlarge its
+software vertex buffers. Decimal values from 3000 through 65536 are
+accepted; the default remains 3000. Unset, malformed or out-of-range
+values retain the default. The capacity is established before both TNL
+and raster setup allocate their matching buffers. It also supplies the
+GL_MAX_ELEMENTS_VERTICES/INDICES recommendations. Existing larger draws
+remain supported through the usual splitter.
+
+Larger buffers consume more per-context memory, but can avoid repeated
+vertex copies and transformations when a retained draw exceeds the
+ordinary capacity. They do not combine separate application draw calls.
+This setting applies to classic and GLSL rendering and needs no JIT.
+
+An isolated comparison uses the same library, capacities 3000/32768,
+four alternating-order run pairs, 16 frames, three warmups, native
+kernels and CPU 2 of the i7-8700K. Each scene has 524,288 triangles and
+512x512 output. The larger-object fixture uses 512 angular segments and
+an 8x8 instance grid: 64 draws of 8,192 triangles. The earlier fixture
+uses 128 segments and a 16x16 grid: 256 draws of 2,048 triangles.
+Median reductions across paired runs:
+
+Workload                              CPU time     Instructions
+------------------------------------ ----------- ---------------
+Larger objects / GLSL authored             17.01%          22.70%
+Larger objects / GLSL derivative           14.44%          19.37%
+Larger objects / classic authored           7.66%          14.33%
+Original objects / GLSL authored            0.44%           0.00%
+Original objects / classic authored        -4.58%          -0.00%
+
+Instruction savings reproduce in all four larger-object pairs. Timings
+are less stable: authored GLSL ranges from a 33.53% regression to a
+20.61% improvement, and the unchanged original classic control varies
+substantially. Derivative GLSL improves 12.69-19.90% in these four pairs.
+The evidence supports less work on larger submissions, with uncertainty
+in the exact frame-time gain. All 640 timed images and saved GLSL image
+hashes match. No builds, tests or debuggers run during measurement.
+
+The public capacity fixture draws 66,049 vertices through indexed lists,
+consecutive lists, strips, lines and points, including clipped geometry,
+blending, polygon offset, depth, stencil and occlusion queries. It compares
+capacities 3000/16384/65536 using both classic and GLSL, byte and float
+framebuffers, and vertex normalization that exercises packet tails.
+Colors, depth, stencil and queries match exactly in all 48 comparisons
+per executor. VM, portable C, SSE2 and native kernels pass. Both changed
+C files compile with Clang, and its public fixture passes. All 1,007
+exported symbols remain unchanged. The native fixture also passes all
+eight rounding/flush-to-zero configurations.
+
+All 229 JIT-build and 172 non-JIT-build tests pass; the non-JIT suite uses
+the enlarged 32768 capacity. The four focused sanitizer cases pass, and
+the new fixture is clean under Valgrind, including leak checking. All
+168 existing CAD images and 96 scene-graph images match saved references
+with the enlarged buffers. The option remains opt-in because the original
+small-draw workload does not benefit and larger buffers cost memory.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

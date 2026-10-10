@@ -1502,6 +1502,20 @@ OSMesaCreateContextExt(GLenum format, GLint depthBits, GLint stencilBits,
 	    SWcontext *swrast;
 	    TNLcontext *tnl;
 
+	    /* Larger retained meshes can avoid repeated splitting and vertex
+	     * copies at the cost of more per-context pipeline storage. Set this
+	     * before both TNL and swsetup allocate their matching buffers. The
+	     * default favors small draws; malformed overrides retain it. */
+	    {
+		const char *size = getenv("OSMESA_VERTEX_BATCH_SIZE");
+		if (size && size[0] >= '0' && size[0] <= '9') {
+		    char *end;
+		    const unsigned long count = strtoul(size, &end, 10);
+		    if (!*end && count >= ctx->Const.MaxArrayLockSize && count <= 65536)
+			ctx->Const.MaxArrayLockSize = (GLuint) count;
+		}
+	    }
+
 	    if (!_swrast_CreateContext(ctx) ||
 		!_vbo_CreateContext(ctx) ||
 		!_tnl_CreateContext(ctx) ||
