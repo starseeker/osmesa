@@ -413,7 +413,7 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
     }
 
     constantOutputs = _mesa_fast_vertex_constant_outputs(store->fastProgram,
-        numInputs, inputs, inputStrides);
+        VB->Count, numInputs, inputs, inputStrides);
     for (i = 0; i < VERT_RESULT_MAX; ++i)
         store->results[i].stride = constantOutputs & (1u << i) ?
             0 : 4 * sizeof(GLfloat);

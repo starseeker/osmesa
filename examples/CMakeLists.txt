@@ -450,6 +450,10 @@ add_test(NAME osmesa_shader_vertex_transforms
   COMMAND shader_vertex_output_test --transforms)
 set_tests_properties(osmesa_shader_vertex_transforms PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
+add_test(NAME osmesa_shader_vertex_transform_outputs
+  COMMAND shader_vertex_output_test --transform-outputs)
+set_tests_properties(osmesa_shader_vertex_transform_outputs PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 foreach (variant portable sse2 native)
   if (variant STREQUAL "native" AND NOT OSMESA_ENABLE_SHADER_JIT)
     continue ()

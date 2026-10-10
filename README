@@ -116,6 +116,12 @@ Unsupported expressions, incomplete requested outputs and non-SSE2 builds
 retain the VM. OSMESA_DISABLE_VERTEX_TRANSFORMS=1 restores decoded packet
 dispatch. This optimization also applies with OSMESA_SHADER_KERNEL=0;
 it neither compiles component kernels nor generates native code.
+Complete non-position outputs whose inputs have zero stride also retain
+zero stride downstream, enabling constant-color vertex emission. Direct
+copies are safe for any batch size; arithmetic outputs require complete
+four-vertex packets because scalar tails can round differently.
+OSMESA_DISABLE_VERTEX_OUTPUT_PLANS=1 restores expanded output arrays for
+both decoded transform plans and component kernels.
 
 The broader experimental component-SSA backend can be selected with
 `OSMESA_SHADER_KERNEL=1`. It eliminates unused components and register
@@ -4209,6 +4215,86 @@ draws remain near 1.92-1.95 us. These three-vertex draws use scalar tails,
 so they pay roughly 0.9-1.1 us to prepare a transform plan without a packet
 execution benefit. All 48 setup hashes match. Deferring plan creation for
 tiny draws and reducing per-output metadata remain opportunities.
+
+Constant outputs from decoded vertex transforms
+
+The decoded transform recognizer now records complete outputs, their input
+dependencies and which outputs contain only copies. Each draw combines
+these masks with the actual input strides to preserve invariant outputs
+as one zero-stride vector. This lets the existing constant-color emitter
+handle common ftransform() vertices without compiling a component kernel.
+Clip positions always keep writable per-vertex storage. Unsupported plans
+avoid the dependency scan, and non-SSE2 execution remains unchanged.
+OSMESA_DISABLE_VERTEX_OUTPUT_PLANS=1 disables the proof for decoded plans
+as well as component kernels.
+
+Constant inputs alone are insufficient to broadcast arithmetic across a
+mixed packet/scalar batch. Decoded DP4 packets use a balanced sum while
+scalar tails use a left-associated sum. Only full four-vertex packets may
+broadcast arithmetic results; scalar-only and mixed batches restrict the
+proof to direct input/uniform copies. The mask is conservative for other
+arithmetic as well. Existing output-change notifications and clipped back
+colors retain their established handling.
+
+The vertex fixture adds --transform-outputs to compare this proof with
+expanded arrays. Both transform modes now include one/two-point and
+three-vertex batches, totaling 8,064 paired four-draw snapshots each.
+Cancellation terms use +/-2^25 and unit addends, distinguishing packet and
+scalar DP4 even with constant unit inputs. A debugger mutation that allows
+arithmetic outputs across tails fails case 2,016. Eight parent/current
+trace pairs across automatic, decoded, reference and native execution
+match all 129,024 snapshot hashes. A separate debugger check confirms the
+decoded plan marks COL0 constant and enters the constant-color emitter.
+
+All 173 JIT and 128 non-JIT tests pass, along with 40 targeted ASan/UBSan
+checks. Valgrind reports no errors or leaks for the expanded decoded
+constant-output fixture. Clang compiles all three changed execution files
+and the fixture; both shader execution files compile without SSE2, with
+the VM's existing warnings. All 1,007 exports are unchanged. All 96 Obol
+consumer images match the parent, and Obol passes 474 rendering tests
+with six skips under both automatic and native settings.
+
+Six alternating repetitions compare 008e89f with this change on CPU 6
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. Builds, tests and debugger runs finish before measurement.
+All 168 render hashes and fourteen saved image pairs match. Small/dense
+scenes have 2,048/524,288 triangles. Warm-frame medians in ms:
+
+Workload / executor                     Small before/after   Dense before/after
+-------------------------------------- -------------------- --------------------
+GLSL unlit / default                         2.35 /  2.29        53.59 / 48.53
+GLSL normal / default                       16.25 / 16.25        99.16 /100.88
+GLSL unlit / output proof disabled           2.34 /  2.31        54.39 / 56.23
+GLSL normal / output proof disabled         16.19 / 16.49       101.23 /102.53
+GLSL unlit / native                          2.29 /  2.26        42.98 / 44.22
+GLSL normal / native                         6.00 /  5.92        65.17 / 65.88
+Classic unlit                               2.26 /  2.20        40.42 / 41.91
+
+Dense default unlit takes about 9.4% less frame time, with 11.6% fewer
+process instructions and 19.0% fewer branches. Counters include setup,
+probes and warmups. Its profile replaces generic viewport/color insertion
+and emission with emit_viewport_batch4_constant4, at 4.7% of samples.
+The transform executor still accounts for 15.9%, leaving further vertex
+work to reduce. Small unlit instruction savings are only 0.2%; the control
+timings also move, so a general small-scene speedup is not established.
+
+Normal shading does not benefit materially. Dense normal executes 1.14%
+more process instructions, including 1.13% with the proof disabled. The
+scalar interpreter's C body is unchanged, but GCC changes which operand
+fetches are inlined. A separate 128x128 Callgrind probe, collecting only
+inside that interpreter with the proof disabled, rises from 84,524,160
+to 89,740,368 instructions. Out-of-line fast_fetch_vector4 calls increase
+from 829,920 to 1,166,880, while that helper's normalized assembly is
+unchanged. Both images match. This compiler interaction merits a separate
+operand-fetch optimization; it must not be attributed to constant-output
+bookkeeping alone. Dense disabled-unlit, native and classic process
+instruction counts remain within 0.01% of the parent in this comparison.
+
+All 48 setup-probe hashes match. Pure-copy first draws remain near 5 us;
+the two ftransform() probes rise from 5.54/4.59 to 5.89/4.84 us. Their warm
+draws move from 1.90/1.95 to 2.01/2.00 us. These three-vertex draws cannot
+benefit from packet execution and still pay to prepare the transform and
+output metadata. Deferring that work remains an opportunity.
 
 The next stages should address the costs the measurements leave exposed:
 

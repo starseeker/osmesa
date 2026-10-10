@@ -7,6 +7,7 @@
  * changes or an intervening readback to hide a stale emitter.
  * --batch compares packet execution with the scalar vertex interpreter.
  * --transforms compares resolved matrix/dot outputs with decoded packets.
+ * --transform-outputs compares constant-output storage for those plans.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -118,9 +119,11 @@ snapshot(struct snapshot *s)
 int main(int argc, char **argv)
 {
     static const GLenum types[] = {GL_UNSIGNED_BYTE, GL_UNSIGNED_SHORT, GL_FLOAT};
-    static const GLenum primitives[] = {GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_QUADS, GL_POLYGON};
-    static const unsigned counts[] = {6, 4, 4, 4};
-    static const unsigned corners[4][6] = {{0,1,2,0,2,3}, {0,1,3,2}, {0,1,2,3}, {0,1,2,3}};
+    static const GLenum primitives[] = {GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_QUADS,
+        GL_POLYGON, GL_TRIANGLES, GL_POINTS, GL_POINTS};
+    static const unsigned counts[] = {6, 4, 4, 4, 3, 1, 2};
+    static const unsigned corners[][6] = {{0,1,2,0,2,3}, {0,1,3,2}, {0,1,2,3},
+        {0,1,2,3}, {0,1,2}, {0}, {0,1}};
     static const GLfloat xy[4][2] = {{-.8f,-.18f}, {.8f,-.18f}, {.8f,.18f}, {-.8f,.18f}};
     OSMesaContext contexts[2] = {NULL, NULL};
     void *buffers[2] = {NULL, NULL};
@@ -137,6 +140,10 @@ int main(int argc, char **argv)
         else if (!strcmp(argv[arg], "--batch")) disable = "OSMESA_DISABLE_FAST_VERTEX_BATCH";
         else if (!strcmp(argv[arg], "--transforms")) {
             disable = "OSMESA_DISABLE_VERTEX_TRANSFORMS";
+            programCount = 4;
+        }
+        else if (!strcmp(argv[arg], "--transform-outputs")) {
+            disable = "OSMESA_DISABLE_VERTEX_OUTPUT_PLANS";
             programCount = 4;
         }
         else if (!strcmp(argv[arg], "--stores")) disable = "OSMESA_DISABLE_VERTEX_STORE_PLANS";
@@ -175,7 +182,9 @@ int main(int argc, char **argv)
     }
     for (type = 0; type < 3; ++type)
     for (kind = 0; kind < programCount; ++kind)
-    for (primitive = 0; primitive < 4; ++primitive)
+    /* Include scalar-only batches in the transform comparisons. Their
+     * arithmetic may differ from packets even with constant attributes. */
+    for (primitive = 0; primitive < (programCount == 4 ? 7u : 4u); ++primitive)
     for (flat = 0; flat < 2; ++flat)
     for (face = 0; face < 2; ++face)
     for (special = 0; special < 3; ++special)
@@ -256,8 +265,8 @@ int main(int argc, char **argv)
                      * These large cancelling terms also distinguish a
                      * balanced DP4 from a left-associated component sum. */
                     if (band == 1) {
-                        warp[0] = 16777216.0f; warp[1] = 1.0f;
-                        warp[2] = -16777216.0f; warp[3] = 1.0f;
+                        warp[0] = 33554432.0f; warp[1] = 1.0f;
+                        warp[2] = -33554432.0f; warp[3] = 1.0f;
                     }
                     warp[5] += .03125f * (band + arrays);
                     glUniformMatrix4fv(glGetUniformLocation(program, "warp"),

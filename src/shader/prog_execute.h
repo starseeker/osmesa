@@ -220,10 +220,12 @@ _mesa_execute_fast_fragment_program_simd(
 
 /* Complete outputs proven identical across this batch. Missing inputs are
  * conservatively varying. Clip positions always retain writable per-vertex
- * storage; callers must preserve the downstream contract for other outputs. */
+ * storage; callers must preserve the downstream contract for other outputs.
+ * count determines whether scalar tails can change the arithmetic contract. */
 extern GLbitfield
 _mesa_fast_vertex_constant_outputs(const struct gl_program_fast *program,
-    GLuint numInputs, const GLuint *inputAttributes, const GLuint *inputStrides);
+    GLuint count, GLuint numInputs, const GLuint *inputAttributes,
+    const GLuint *inputStrides);
 
 /**
  * Execute the largest four-vertex prefix of a straight-line fast program.

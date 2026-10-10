@@ -18,6 +18,8 @@ struct fast_vertex_transform_value {
 
 struct fast_vertex_transform_plan {
     struct fast_vertex_transform_value output[MAX_PROGRAM_OUTPUTS][4];
+    GLbitfield complete, copies;
+    GLbitfield inputs[MAX_PROGRAM_OUTPUTS];
 };
 
 #if MESA_FAST_PROGRAM_SIMD
@@ -172,12 +174,46 @@ _mesa_create_vertex_transforms(const struct gl_fast_instruction *instructions,
         for (c = 0; c < 4; ++c)
             if (inst->writeMask & (1u << c)) destination[c] = result[c];
     }
+    /* Record dependencies once, but decide invariance from this batch's
+     * actual array strides. Arithmetic can be invariant within packets yet
+     * differ in scalar tails, so retain a separate mask for direct copies. */
+    for (pc = 0; pc < MAX_PROGRAM_OUTPUTS; ++pc) {
+        GLboolean complete = GL_TRUE, copy = GL_TRUE;
+        for (c = 0; c < 4; ++c) {
+            const struct fast_vertex_transform_value *v = &plan->output[pc][c];
+            if (!v->size) complete = GL_FALSE;
+            if (v->size >= 2) plan->inputs[pc] |= 1u << v->input;
+            if (v->size >= 3) copy = GL_FALSE;
+        }
+        if (complete) plan->complete |= 1u << pc;
+        if (complete && copy) plan->copies |= 1u << pc;
+    }
     free(temps);
     return plan;
 reject:
     free(temps);
     free(plan);
     return NULL;
+}
+
+GLbitfield
+_mesa_vertex_transform_constant_outputs(
+    const struct fast_vertex_transform_plan *plan, GLuint count,
+    GLbitfield varyingInputs)
+{
+    GLbitfield candidates = plan->complete, outputs = 0;
+    GLuint attr;
+    /* Only copies are proven safe across both executors. In particular,
+     * DP4 uses a balanced sum in SSE2 packets and a left-associated sum in
+     * scalar tails. Broadcasting a packet result to those tails is wrong,
+     * even when every input attribute has zero stride. */
+    if (count < FAST_BATCH_WIDTH || count % FAST_BATCH_WIDTH)
+        candidates &= plan->copies;
+    for (attr = 0; attr < MAX_PROGRAM_OUTPUTS; ++attr)
+        if ((candidates & (1u << attr)) && !(plan->inputs[attr] & varyingInputs))
+            outputs |= 1u << attr;
+    /* Clipping and perspective division require writable position arrays. */
+    return outputs & ~(1u << VERT_RESULT_HPOS);
 }
 
 GLuint

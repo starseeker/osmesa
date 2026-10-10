@@ -53,6 +53,10 @@ struct fast_vertex_transform_plan;
 struct fast_vertex_transform_plan *
 _mesa_create_vertex_transforms(const struct gl_fast_instruction *instructions,
                                GLuint count);
+GLbitfield
+_mesa_vertex_transform_constant_outputs(
+    const struct fast_vertex_transform_plan *plan, GLuint count,
+    GLbitfield varyingInputs);
 GLuint
 _mesa_vertex_transform_batch(
     const struct fast_vertex_transform_plan *plan, GLuint count,

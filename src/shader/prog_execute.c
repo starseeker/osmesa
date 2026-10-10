@@ -553,7 +553,7 @@ struct gl_program_fast {
     GLuint count;
     GLboolean batchSupported;
     GLboolean kernelVertexInputs;
-    GLboolean kernelVertexOutputs;
+    GLboolean vertexOutputPlans;
     GLboolean kernelVertexStores;
     GLboolean kernelNativeVertex;
     GLboolean fragmentSimdSupported;
@@ -1124,7 +1124,7 @@ compile_kernel:
                 fast->kernelVertexInputs =
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_VERTEX_OUTPUT_PLANS");
-                fast->kernelVertexOutputs =
+                fast->vertexOutputPlans =
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_VERTEX_STORE_PLANS");
                 fast->kernelVertexStores =
@@ -1183,9 +1183,13 @@ compile_kernel:
         return NULL;
     }
 #if MESA_FAST_PROGRAM_SIMD
-    if (!fast->kernel && fast->batchSupported)
+    if (!fast->kernel && fast->batchSupported) {
+        const char *disable = getenv("OSMESA_DISABLE_VERTEX_OUTPUT_PLANS");
         fast->vertexTransforms =
             _mesa_create_vertex_transforms(fast->instructions, fast->count);
+        fast->vertexOutputPlans = fast->vertexTransforms &&
+            !(disable && disable[0] && disable[0] != '0');
+    }
 #endif
     return fast;
 
@@ -2054,17 +2058,28 @@ fast_kernel_single(const struct gl_program_fast *program)
 
 GLbitfield
 _mesa_fast_vertex_constant_outputs(const struct gl_program_fast *program,
-    GLuint numInputs, const GLuint *inputAttributes, const GLuint *inputStrides)
+    GLuint count, GLuint numInputs, const GLuint *inputAttributes,
+    const GLuint *inputStrides)
 {
     GLbitfield varying = ~0u, outputs = 0;
     const struct mesa_kernel *k;
     GLuint i;
-    if (!program || !program->kernel || !program->kernelVertexOutputs)
+    if (!program || !program->vertexOutputPlans)
         return 0;
-    k = program->kernel;
     for (i = 0; i < numInputs; ++i)
         if (inputAttributes[i] < VERT_ATTRIB_MAX && !inputStrides[i])
             varying &= ~(1u << inputAttributes[i]);
+    if (!program->kernel) {
+#if MESA_FAST_PROGRAM_SIMD
+        if (program->vertexTransforms)
+            return _mesa_vertex_transform_constant_outputs(
+                program->vertexTransforms, count, varying);
+#else
+        (void) count;
+#endif
+        return 0;
+    }
+    k = program->kernel;
     for (i = 0; i < k->output_count; ++i) {
         const GLuint attr = k->output_attributes[i];
         if ((k->vertex_output_candidates & (1u << attr)) &&
