@@ -154,7 +154,13 @@ than equal-work shader overhead.
 the GLSL route. --segments is angular tessellation (8..512). --instances
 counts copies on each axis (1..32); there are 16 * segments * instances^2
 submitted triangles. Instances retain the complete mesh, with subpixel
-replacement disabled. Camera, light and geometry remain fixed in timing.
+replacement disabled. Light and geometry remain fixed in timing.
+
+--views static retains the initial camera. --views orbit cycles through three
+precomputed camera positions/orientations around the assembly's center. Camera
+field updates belong to the timed interval. Each timed frame changes the view;
+with material updates, the six-frame period visits all view/palette combinations.
+This is a repeatable three-position workload, not continuous interactive input.
 
 --updates static measures unchanged warm frames. --updates material
 alternates all occurrence colors between two prebuilt palettes every frame,
@@ -173,10 +179,14 @@ Validation is part of every invocation:
   Classic requires no active program. This rejects silent fallback as well
   as Obol's alternate diagnostic shaders.
 * Both palettes must produce substantial foreground coverage and different
-  images. Returning to the initial palette must restore the exact image.
-* Every timed frame must match its palette's reference image, followed by
-  audited renders of both states. --output PREFIX writes PREFIX-0.ppm and
-  PREFIX-1.ppm; both hashes are printed even without image files.
+  images in every view. Each alternate view must change at least a tenth of
+  its foreground pixels with the palette held fixed. Returning to the initial
+  palette/view must restore the exact image.
+* Every timed frame must match its view/palette reference image, followed by
+  audited renders of all states. --output PREFIX writes PREFIX-N.ppm, where
+  N = 2 * view + palette. Static views retain the original -0/-1 filenames and
+  image hashes; orbit adds -2 through -5. All hashes are printed without files.
+  covered/material_changed/view_changed report minima across tested views.
 
 The draw/link audit temporarily replaces entries in Obol's private GL
 dispatch table around this standalone consumer's assembly traversal.
@@ -188,13 +198,14 @@ for this single-threaded, single-context benchmark only.
 
 first_ms includes context creation, Obol's capability probe, shader linking,
 geometry preparation and source capture, so it is a diagnostic setup time.
-Warm median_ms/min_ms/max_ms include getBuffer() and, in material mode, the
-style update. offset_draws reports audited draws with polygon offset;
+Warm median_ms/min_ms/max_ms include getBuffer() and any selected material
+or camera updates. offset_draws reports audited draws with polygon offset;
 this state is relevant when interpreting compact-vertex eligibility.
 Executor settings and timing precautions above apply to both benchmarks.
 
 The optional project's CTest suite exercises both routes, both normal modes
-and both update modes. Run it with ctest --test-dir /tmp/obol-shader-bench
+and both update/view modes. Seven timed frames cover a complete combined cycle
+and its first repeat. Run it with ctest --test-dir /tmp/obol-shader-bench
 --output-on-failure. These small cases check the audit and state transitions;
 use larger scenes and cross-executor image comparisons before drawing
 performance conclusions. A debug/sanitizer osmesa build also exercises the

@@ -38,10 +38,12 @@ if(BUILD_TESTING)
     foreach(route glsl classic)
         foreach(normals authored face)
             foreach(updates static material)
-                add_test(NAME cad_${route}_${normals}_${updates}
-                    COMMAND obol_cad_bench --route ${route} --normals ${normals}
-                        --updates ${updates} --segments 16 --instances 2
-                        --size 128 --frames 3 --warmup 1)
+                foreach(views static orbit)
+                    add_test(NAME cad_${route}_${normals}_${updates}_${views}
+                        COMMAND obol_cad_bench --route ${route} --normals ${normals}
+                            --updates ${updates} --views ${views} --segments 16 --instances 2
+                            --size 128 --frames 7 --warmup 1)
+                endforeach()
             endforeach()
         endforeach()
     endforeach()

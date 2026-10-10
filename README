@@ -6807,6 +6807,21 @@ interquartile ranges improve. This is a repeatedly accessed filter-only
 workload, not a rendering speedup; it supports keeping the simpler C filter
 while the larger raster setup costs remain the next target.
 
+Moving-view CAD consumer
+
+The optional Obol CAD consumer now offers --views orbit. Three precomputed
+camera positions change view every timed frame; combined with the two
+material palettes, six frames visit every state. Camera and material field
+updates belong to the timed interval. Audits check all six reference states,
+substantial foreground/material changes, effective adjacent camera changes
+and exact restoration. Every timed image is compared outside measurement.
+The static default retains its previous images and output filenames.
+
+All 16 optional consumer tests pass. Across seven requested executor/queue
+configurations, 112 runs retain 784 exact timed images and matching PPM bytes.
+Eight comparisons with the saved prior consumer retain both static images.
+These are correctness checks, not evidence of a new rendering speedup.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

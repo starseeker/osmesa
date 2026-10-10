@@ -32,7 +32,8 @@
 #include <vector>
 
 struct Options {
-    std::string route = "glsl", normals = "authored", updates = "static", output;
+    std::string route = "glsl", normals = "authored", updates = "static";
+    std::string views = "static", output;
     int segments = 64, instances = 8, size = 512, frames = 12, warmup = 3;
 };
 
@@ -45,6 +46,7 @@ static Options options(int argc, char **argv)
         if (key == "--route") o.route = argv[i];
         else if (key == "--normals") o.normals = argv[i];
         else if (key == "--updates") o.updates = argv[i];
+        else if (key == "--views") o.views = argv[i];
         else if (key == "--output") o.output = argv[i];
         else {
             char *end;
@@ -61,8 +63,9 @@ static Options options(int argc, char **argv)
     }
     if ((o.route != "glsl" && o.route != "classic") ||
         (o.normals != "authored" && o.normals != "face") ||
-        (o.updates != "static" && o.updates != "material"))
-        throw std::runtime_error("invalid route, normals or updates (see --help)");
+        (o.updates != "static" && o.updates != "material") ||
+        (o.views != "static" && o.views != "orbit"))
+        throw std::runtime_error("invalid route, normals, updates or views (see --help)");
     if (o.segments < 8 || o.segments > 512 || o.instances > 32 || o.size < 64)
         throw std::runtime_error("segments 8..512, instances 1..32, size 64..4096 required");
     return o;
@@ -339,6 +342,31 @@ static int run(const Options &o, SoDB::ContextManager &manager)
         throw std::runtime_error("assembly publication failed");
     const SbViewportRegion viewport(o.size, o.size);
     camera->viewAll(root, viewport);
+    // Three views and two palettes have a six-frame combined period. Both
+    // inputs can change every timed frame while visiting every combination.
+    const int viewCount = o.views == "orbit" ? 3 : 1;
+    std::array<SbVec3f, 3> positions;
+    std::array<SbRotation, 3> orientations;
+    positions[0] = camera->position.getValue();
+    orientations[0] = camera->orientation.getValue();
+    SbVec3f forward;
+    orientations[0].multVec(SbVec3f(0, 0, -1), forward);
+    const SbVec3f center = positions[0] + forward*camera->focalDistance.getValue();
+    for (int v = 1; v < viewCount; ++v) {
+        const SbRotation yaw(SbVec3f(0, 1, 0), v == 1 ? .23f : -.19f);
+        const SbRotation pitch(SbVec3f(1, 0, 0), v == 1 ? .12f : -.10f);
+        SbVec3f offset;
+        (yaw*pitch).multVec(positions[0]-center, offset);
+        positions[v] = center+offset;
+        camera->position = positions[v];
+        camera->pointAt(center);
+        orientations[v] = camera->orientation.getValue();
+    }
+    const auto set_view = [&](int v) {
+        camera->position = positions[v];
+        camera->orientation = orientations[v];
+    };
+    set_view(0);
     SoOffscreenRenderer renderer(&manager, viewport);
     renderer.setComponents(SoOffscreenRenderer::RGB);
     renderer.setBackgroundColor(SbColor(.01f, .02f, .03f));
@@ -385,48 +413,80 @@ static int run(const Options &o, SoDB::ContextManager &manager)
     const auto *first = audited_draw();
     audit.initializing = false;
     const double firstMs = Milliseconds(Clock::now()-start).count();
-    std::array<std::vector<unsigned char>, 2> reference;
+    std::vector<std::vector<unsigned char>> reference(2*viewCount);
     reference[0].assign(first, first+bytes);
     if (std::memcmp(audited_draw(), reference[0].data(), bytes))
         throw std::runtime_error("audited frame differs from initial image");
-    set_state(1);
-    const auto *second = audited_draw();
-    reference[1].assign(second, second+bytes);
-    size_t covered = 0, changed = 0;
-    for (size_t i = 0; i < bytes; i += 3) {
-        covered += reference[0][i] > 20 || reference[0][i+1] > 20 || reference[0][i+2] > 20;
-        changed += std::abs(int(reference[0][i])-int(reference[1][i])) > 10;
+    size_t covered = bytes/3, changed = bytes/3, viewChanged = bytes/3;
+    for (int v = 0; v < viewCount; ++v) {
+        set_view(v);
+        for (int state = 0; state < 2; ++state) {
+            set_state(state);
+            const auto *pixels = audited_draw();
+            reference[2*v+state].assign(pixels, pixels+bytes);
+        }
+        size_t foreground = 0, material = 0;
+        for (size_t i = 0; i < bytes; i += 3) {
+            foreground += reference[2*v][i] > 20 || reference[2*v][i+1] > 20 ||
+                          reference[2*v][i+2] > 20;
+            material += std::abs(int(reference[2*v][i])-int(reference[2*v+1][i])) > 10;
+        }
+        if (foreground < static_cast<size_t>(o.size)*o.size/10 || material < foreground/2)
+            throw std::runtime_error("blank assembly or ineffective material change");
+        covered = std::min(covered, foreground);
+        changed = std::min(changed, material);
     }
-    if (covered < static_cast<size_t>(o.size)*o.size/10 || changed < covered/2)
-        throw std::runtime_error("blank assembly or ineffective material change");
+    if (viewCount == 1) viewChanged = 0;
+    else for (int v = 0; v < viewCount; ++v) {
+        const int previous = (v+viewCount-1)%viewCount;
+        size_t motion = 0;
+        for (size_t i = 0; i < bytes; i += 3) {
+            bool different = false;
+            for (int c = 0; c < 3; ++c)
+                different |= std::abs(int(reference[2*v][i+c])-int(reference[2*previous][i+c])) > 10;
+            motion += different;
+        }
+        if (motion < covered/10) throw std::runtime_error("ineffective camera change");
+        viewChanged = std::min(viewChanged, motion);
+    }
     set_state(0);
+    set_view(0);
     if (std::memcmp(audited_draw(), reference[0].data(), bytes))
-        throw std::runtime_error("restored material did not restore image");
+        throw std::runtime_error("restored material/view did not restore image");
     for (int i = 0; i < o.warmup; ++i) {
         if (o.updates == "material") set_state(i%2);
+        if (viewCount > 1) set_view(i%viewCount);
         draw();
     }
     // Start every timed material frame with an actual transition, including
     // the first one. Updates belong inside the measured application work.
     set_state(0);
+    set_view(0);
     draw();
     std::vector<double> times;
     for (int i = 0; i < o.frames; ++i) {
         const int state = o.updates == "material" ? (i+1)%2 : 0;
+        const int v = (i+1)%viewCount;
         const auto begin = Clock::now();
         if (o.updates == "material") set_state(state);
+        if (viewCount > 1) set_view(v);
         const auto *pixels = draw();
         times.push_back(Milliseconds(Clock::now()-begin).count());
         // Compare every frame, outside timing, to catch stale uniforms after
         // edits instead of checking only the final state of an even sequence.
-        if (std::memcmp(pixels, reference[state].data(), bytes))
-            throw std::runtime_error("image changed during timed material sequence");
+        if (std::memcmp(pixels, reference[2*v+state].data(), bytes))
+            throw std::runtime_error("image changed during timed material/view sequence");
     }
-    for (int state = 0; state < 2; ++state) {
-        set_state(state);
-        if (std::memcmp(audited_draw(), reference[state].data(), bytes))
-            throw std::runtime_error("final audited image mismatch");
-        if (!o.output.empty()) image(o.output+"-"+std::to_string(state)+".ppm", reference[state], o.size);
+    for (int v = 0; v < viewCount; ++v) {
+        set_view(v);
+        for (int state = 0; state < 2; ++state) {
+            set_state(state);
+            const int index = 2*v+state;
+            if (std::memcmp(audited_draw(), reference[index].data(), bytes))
+                throw std::runtime_error("final audited image mismatch");
+            if (!o.output.empty())
+                image(o.output+"-"+std::to_string(index)+".ppm", reference[index], o.size);
+        }
     }
     std::sort(times.begin(), times.end());
     const size_t mid = times.size()/2;
@@ -435,13 +495,19 @@ static int run(const Options &o, SoDB::ContextManager &manager)
     std::printf("route=%s normals=%s updates=%s segments=%d instances=%d "
         "occurrences=%zu triangles=%llu size=%d frames=%d first_ms=%.3f "
         "median_ms=%.3f min_ms=%.3f max_ms=%.3f covered=%zu material_changed=%zu "
-        "tier=%d audited_draws=%llu offset_draws=%llu image0_hash=%016llx image1_hash=%016llx\n",
+        "tier=%d audited_draws=%llu offset_draws=%llu image0_hash=%016llx image1_hash=%016llx",
         o.route.c_str(), o.normals.c_str(), o.updates.c_str(), o.segments, o.instances,
         occurrences.size(), static_cast<unsigned long long>(triangles), o.size, o.frames,
         firstMs, median, times.front(), times.back(), covered, changed, assembly->lastRenderTier(),
         static_cast<unsigned long long>(audit.draws), static_cast<unsigned long long>(audit.offsetDraws),
         static_cast<unsigned long long>(hash_bytes(reference[0].data(), bytes)),
         static_cast<unsigned long long>(hash_bytes(reference[1].data(), bytes)));
+    std::printf(" views=%s view_changed=%zu reference_states=%zu", o.views.c_str(), viewChanged,
+                reference.size());
+    for (size_t i = 2; i < reference.size(); ++i)
+        std::printf(" image%zu_hash=%016llx", i,
+            static_cast<unsigned long long>(hash_bytes(reference[i].data(), bytes)));
+    std::putchar('\n');
     return 0;
 }
 
@@ -450,6 +516,7 @@ int main(int argc, char **argv)
     if (argc == 2 && std::strcmp(argv[1], "--help") == 0) {
         std::puts("Usage: obol_cad_bench [--route glsl|classic] [--normals authored|face]\n"
                   "       [--updates static|material] [--segments 8..512] [--instances 1..32]\n"
+                  "       [--views static|orbit]\n"
                   "       [--size 64..4096] [--frames 1..4096] [--warmup 1..4096]\n"
                   "       [--output PREFIX] (writes PREFIX-0.ppm and PREFIX-1.ppm)\n"
                   "Defaults: glsl, authored normals, static, 64 segments, 8 instances per axis,\n"
