@@ -222,6 +222,7 @@ endif ()
 add_executable(shader_span_test shader_span_test.c)
 target_link_libraries(shader_span_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_span_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_shader_scalar_sources COMMAND shader_span_test --scalar)
 add_test(NAME osmesa_shader_spans COMMAND shader_span_test)
 set_tests_properties(osmesa_shader_spans PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1")

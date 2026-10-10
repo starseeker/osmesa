@@ -1001,14 +1001,17 @@ _mesa_create_fast_program(GLcontext *ctx,
 	    resolved->index = input->Index;
             resolved->simdOffset = fast_simd_source_offset(program->Target,
                                                          input->File, input->Index);
-	    resolved->dynamic = input->RelAddr ||
-		(input->File == PROGRAM_INPUT &&
-		 program->Target != GL_VERTEX_PROGRAM_ARB);
-	    resolved->value = resolved->dynamic ?
+	    resolved->binding = input->RelAddr ?
+                (input->File == PROGRAM_ENV_PARAM ? FAST_SOURCE_ENV_RELATIVE :
+                 FAST_SOURCE_PARAM_RELATIVE) :
+                (input->File == PROGRAM_INPUT &&
+                 program->Target != GL_VERTEX_PROGRAM_ARB) ?
+                FAST_SOURCE_FRAGMENT_INPUT : FAST_SOURCE_BOUND;
+	    resolved->value = resolved->binding != FAST_SOURCE_BOUND ?
 		NULL : get_register_pointer(input, machine);
-	    if (!resolved->dynamic && !resolved->value)
+	    if (resolved->binding == FAST_SOURCE_BOUND && !resolved->value)
 		goto unsupported;
-	    if (resolved->dynamic ||
+	    if (resolved->binding != FAST_SOURCE_BOUND ||
                 (MESA_FAST_PROGRAM_SIMD && resolved->simdOffset == ~0u &&
                  (input->File == PROGRAM_INPUT || input->File == PROGRAM_TEMPORARY ||
                   input->File == PROGRAM_OUTPUT)))
@@ -2425,13 +2428,41 @@ store_constants:
     return batchCount;
 }
 
+/* Fragment input arrays can be rebound between spans, and CurElement
+ * changes for each fragment. Resolve the access kind at plan creation,
+ * but read both the current array and element here. Relative parameters
+ * retain the reference resolver's bounds and zero-vector behavior. */
+static INLINE const GLfloat *
+fast_source_pointer(const struct gl_fast_source *source,
+                    const struct gl_program_machine *machine)
+{
+    GLint index;
+    const struct gl_program_parameter_list *params;
+    if (source->binding == FAST_SOURCE_BOUND)
+        return source->value;
+    if (source->binding == FAST_SOURCE_FRAGMENT_INPUT) {
+        ASSERT(source->index < FRAG_ATTRIB_MAX);
+        return machine->Attribs[source->index][machine->CurElement];
+    }
+    index = source->index + machine->AddressReg[0][0];
+    if (source->binding == FAST_SOURCE_ENV_RELATIVE)
+        return index < 0 || index >= MAX_PROGRAM_ENV_PARAMS ?
+            ZeroVec : machine->EnvParams[index];
+    ASSERT(source->binding == FAST_SOURCE_PARAM_RELATIVE);
+    ASSERT(source->file == PROGRAM_LOCAL_PARAM || source->file == PROGRAM_STATE_VAR ||
+           source->file == PROGRAM_CONSTANT || source->file == PROGRAM_UNIFORM ||
+           source->file == PROGRAM_NAMED_PARAM);
+    params = machine->CurProgram->Parameters;
+    return index < 0 || (GLuint) index >= params->NumParameters ?
+        ZeroVec : params->ParameterValues[index];
+}
+
 static INLINE void
 fast_fetch_vector4(const struct gl_fast_source *source,
 		   const struct gl_program_machine *machine,
 		   GLfloat result[4])
 {
-    const GLfloat *value = source->dynamic ?
-	get_register_pointer(source->original, machine) : source->value;
+    const GLfloat *value = fast_source_pointer(source, machine);
     const GLuint modifiers = source->modifiers;
 
     result[0] = value[source->component[0]];
@@ -2464,8 +2495,7 @@ static INLINE GLfloat
 fast_fetch_vector1(const struct gl_fast_source *source,
 		   const struct gl_program_machine *machine)
 {
-    const GLfloat *value = source->dynamic ?
-	get_register_pointer(source->original, machine) : source->value;
+    const GLfloat *value = fast_source_pointer(source, machine);
     GLfloat result = value[source->component[0]];
     const GLuint modifiers = source->modifiers;
     if (modifiers & 1u)

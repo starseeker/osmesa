@@ -47,6 +47,13 @@ interpreter.
 Fragment operands retain precomputed offsets into invocation-local SIMD
 register storage. Uniforms retain live scalar bindings, so packet execution
 avoids register-file dispatch while observing subsequent uniform updates.
+The decoded scalar executor also classifies sources when preparing its
+context adapter: bound vectors, fragment inputs, relative environment
+parameters and relative program parameters. It reads the current input
+array and fragment index on each access; relative addresses keep the
+reference interpreter's bounds checks and zero-vector result. Swizzles,
+modifiers and arithmetic retain their existing behavior. This path is C
+and applies without SSE2 or native code generation.
 
 The SIMD executor is deliberately an optimization, not a different rendering
 contract.  `examples/fragment_bench` reports framebuffer hashes as well as
@@ -4295,6 +4302,82 @@ the two ftransform() probes rise from 5.54/4.59 to 5.89/4.84 us. Their warm
 draws move from 1.90/1.95 to 2.01/2.00 us. These three-vertex draws cannot
 benefit from packet execution and still pay to prepare the transform and
 output metadata. Deferring that work remains an opportunity.
+
+Decoded scalar operand access kinds
+
+The scalar adapter now classifies each source as a bound vector, fragment
+input, relative environment parameter or relative program parameter. The
+fetch helpers use that classification directly instead of revisiting the
+general register-file/target switch. Input arrays and CurElement remain
+invocation data; relative accesses read the current address register,
+parameter storage and bounds. Invalid relative addresses still return the
+reference VM's zero vector. Source swizzles, modifiers, arithmetic,
+derivatives and destination writes keep their existing behavior.
+
+The classification replaces the old dynamic flag without enlarging the
+source or instruction records: they remain 32 and 144 bytes on this x64
+build. No new allocation, dependency, native-code requirement or SIMD
+requirement is introduced. Existing packet eligibility and transform
+recognition treat every non-bound source conservatively as before.
+In GCC 13.3 at -O3, fast_fetch_vector4 shrinks from 619 to 315 code bytes
+and the scalar executor from 13,816 to 12,107 bytes. A separate 128x128
+Obol normal probe collects only inside the scalar executor with Callgrind:
+inclusive instructions fall from 89,740,368 to 77,575,920, about 13.6%.
+The resulting images match.
+
+The span fixture adds --scalar, comparing decoded scalar fragments with
+the reference interpreter while disabling component kernels and fragment
+SIMD. Its 39 shader cases include a new direct-input POW/RCP/RSQ case,
+alongside swizzles, modifiers, output reads, changing uniforms, derivatives,
+clipping, coverage, depth and stencil. Comparisons preserve float bits.
+Three parent/current trace pairs (scalar comparison, decoded setup and
+native setup) match 112,320 per-draw hashes and 468 sample counts. A
+separate direct executor probe passes 22,800 exact comparisons across
+bound register files, both relative parameter classes, swizzles,
+modifiers, scalar/vector fetches, negative and upper-bound indices,
+changing parameter bounds/storage, and rebound fragment arrays/elements.
+
+All 174 JIT and 129 non-JIT tests pass, along with 26 targeted ASan/UBSan
+checks. Valgrind reports no errors or leaks for the scalar span fixture.
+Clang compiles the executor, transform recognizer and fixture; both shader
+execution files compile without SSE2 with the existing VM warnings.
+All 1,007 exports remain unchanged. All 96 Obol consumer images match the
+parent, and Obol passes 474 rendering tests with six skips under both
+automatic and native settings.
+
+Six alternating repetitions compare d535713 with this change on CPU 6
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. All other build, test, debugger and measurement processes finish
+before timing. All 168 render hashes and fourteen saved image pairs
+match. Small/dense scenes have 2,048/524,288 triangles. The scalar control
+sets OSMESA_SHADER_KERNEL=0 and OSMESA_DISABLE_FAST_FRAGMENT_SIMD=1.
+Warm-frame medians in ms:
+
+Workload / executor                     Small before/after   Dense before/after
+-------------------------------------- -------------------- --------------------
+GLSL unlit / default                         2.43 /  2.46        51.89 / 52.62
+GLSL normal / default                       17.69 / 17.53       108.31 /103.40
+GLSL unlit / scalar fragments                6.59 /  6.29        63.10 / 62.66
+GLSL normal / scalar fragments              26.40 / 22.44       109.25 /107.25
+GLSL unlit / native                          2.43 /  2.45        46.92 / 46.51
+GLSL normal / native                         6.40 /  6.51        70.31 / 70.51
+Classic unlit                               2.38 /  2.33        43.73 / 44.42
+
+Dense default normal takes about 4.5% less frame time, with 2.52% fewer
+process instructions and 2.60% fewer cycles. Small default normal has
+0.80% fewer instructions; its roughly 0.9% frame-time change is smaller
+than some control variation. With fragment SIMD disabled, small normal
+takes 15.0% less time with 11.53% fewer instructions and 12.24% fewer
+cycles. Scalar unlit has 3.15%/0.31% fewer instructions in the small/dense
+scenes. Counters include setup, probes and warmups. Default unlit, native
+and classic instruction counts remain within 0.01% of the parent; their
+frame times move by up to 2.2%. These observations support a scalar-VM
+improvement without assigning every timing difference to the new source
+classification.
+
+All 48 setup-probe hashes match. First-use medians stay within 0.15 us
+and warm draws within 0.03 us of the parent across copy, uniform and
+ftransform() programs. No additional startup cost is established.
 
 The next stages should address the costs the measurements leave exposed:
 

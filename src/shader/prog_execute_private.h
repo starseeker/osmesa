@@ -16,12 +16,20 @@
 
 #define FAST_BATCH_WIDTH 4
 
+enum gl_fast_source_binding {
+    FAST_SOURCE_BOUND,
+    FAST_SOURCE_ENV_RELATIVE,
+    FAST_SOURCE_PARAM_RELATIVE,
+    FAST_SOURCE_FRAGMENT_INPUT
+};
+
 /*
  * The general interpreter accepts the full ARB/NV/GLSL program model.
- * Software vertex shaders spend most of their time repeatedly resolving that
- * model's register files, however.  Straight-line GLSL emitted by slang is a
+ * Software shaders spend much of their time repeatedly resolving that
+ * model's register files, however. Straight-line GLSL emitted by slang is a
  * much smaller problem: resolve its source and destination registers once per
- * TNL batch, then retain only swizzles and write masks in the hot loop.
+ * context adapter, retaining access kinds, swizzles and write masks in the
+ * hot loop. Fragment input arrays and relative parameters remain live.
  */
 struct gl_fast_source {
     const GLfloat *value;
@@ -29,7 +37,7 @@ struct gl_fast_source {
     GLubyte component[4];
     GLubyte modifiers;
     GLubyte file;
-    GLubyte dynamic;
+    GLubyte binding; /* enum gl_fast_source_binding */
     GLint index;
     GLuint simdOffset;
 };

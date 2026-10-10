@@ -31,7 +31,8 @@ fast_transform_source(const struct gl_fast_source *source, GLuint component,
     struct fast_vertex_transform_value value;
     const GLuint c = source->component[component];
     memset(&value, 0, sizeof(value));
-    if (source->dynamic || source->modifiers || c >= 4 || source->index < 0)
+    if (source->binding != FAST_SOURCE_BOUND || source->modifiers ||
+        c >= 4 || source->index < 0)
         return value;
     switch (source->file) {
     case PROGRAM_TEMPORARY:
