@@ -1735,17 +1735,13 @@ _mesa_execute_texture_fragment_span(const struct gl_program_fast *program,
 #include "prog_execute_span.h"
 
 #if defined(OSMESA_ENABLE_SHADER_JIT) && MESA_FAST_PROGRAM_SIMD
-static INLINE GLuint
+static INLINE __m128i
 fast_span_nonfinite(GLfloat current, GLfloat step, GLfloat dy)
 {
-    GLuint a, b, c;
     /* Integer classification preserves signaling NaNs and exception flags. */
-    memcpy(&a, &current, sizeof(a));
-    memcpy(&b, &step, sizeof(b));
-    memcpy(&c, &dy, sizeof(c));
-    return ((a & 0x7f800000u) == 0x7f800000u) |
-           ((b & 0x7f800000u) == 0x7f800000u) |
-           ((c & 0x7f800000u) == 0x7f800000u);
+    const __m128i bits = _mm_castps_si128(_mm_set_ps(0.0f, dy, step, current));
+    const __m128i exponent = _mm_set1_epi32(0x7f800000);
+    return _mm_cmpeq_epi32(_mm_and_si128(bits, exponent), exponent);
 }
 
 #define SPAN_EXECUTE_FUNCTION fast_execute_native_fragment_span

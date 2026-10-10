@@ -32,7 +32,7 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
     GLboolean fixedQ, firstPacket;
 #if SPAN_EXECUTE_NATIVE
     struct mesa_kernel_span_packet nativePacket;
-    GLuint nonfinite = 0;
+    __m128i nonfinite = _mm_setzero_si128();
 #endif
 #if SPAN_EXECUTE_BLOCKS
     GLuint queued = 0, masks[MESA_KERNEL_BATCH_PACKETS], columns[MESA_KERNEL_BATCH_PACKETS];
@@ -82,7 +82,8 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
             dst->value[2] = leaf->value[2];
 #if SPAN_EXECUTE_NATIVE
             nativePacket.inputs[leaf->attribute][leaf->component] = dst;
-            nonfinite |= fast_span_nonfinite(dst->current, dst->step, dst->dy);
+            nonfinite = _mm_or_si128(nonfinite,
+                fast_span_nonfinite(dst->current, dst->step, dst->dy));
 #endif
         }
     } else {
@@ -115,8 +116,9 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
                     memset(inputs[slot].value, 0xff, sizeof(inputs[slot].value));
 #if SPAN_EXECUTE_NATIVE
                     nativePacket.inputs[attr][c] = inputs + slot;
-                    nonfinite |= fast_span_nonfinite(inputs[slot].current,
-                                                     inputs[slot].step, inputs[slot].dy);
+                    nonfinite = _mm_or_si128(nonfinite,
+                        fast_span_nonfinite(inputs[slot].current,
+                                            inputs[slot].step, inputs[slot].dy));
 #endif
                 }
                 inputs[slot].value[kind] = input->value[c];
@@ -131,7 +133,8 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
     /* Compilers may commute C operands, changing the winning NaN payload
      * even between a complete packet and its C tail. Keep uncommon nonfinite
      * planes on the original C adapter, including its repeated additions. */
-    if (nonfinite || fast_span_nonfinite(q, dq, nativePacket.dqy))
+    nonfinite = _mm_or_si128(nonfinite, fast_span_nonfinite(q, dq, nativePacket.dqy));
+    if (_mm_movemask_ps(_mm_castsi128_ps(nonfinite)))
         return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
 #endif
     if (facing != MESA_KERNEL_NONE) {
