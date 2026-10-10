@@ -36,6 +36,7 @@
 #include "swrast.h"
 #include "s_blend.h"
 #include "s_context.h"
+#include "s_raster.h"
 #include "s_lines.h"
 #include "s_points.h"
 #include "s_span.h"
@@ -781,6 +782,8 @@ _swrast_CreateContext(GLcontext *ctx)
     swrast->AllowPixelFog = GL_TRUE;
     {
 	const char *stats = getenv("OSMESA_FRAGMENT_STATS");
+        const char *snapshots = getenv("OSMESA_RASTER_SNAPSHOTS");
+        swrast->RasterSnapshotReplay = snapshots && snapshots[0] && snapshots[0] != '0';
 	const char *tiles = getenv("OSMESA_DISABLE_SHADER_TILES");
         const char *varyingPlan = getenv("OSMESA_DISABLE_VARYING_PLANS");
         const char *emptyTriangles = getenv("OSMESA_DISABLE_EMPTY_TRIANGLE_CULL");
@@ -927,6 +930,7 @@ _swrast_DestroyContext(GLcontext *ctx)
 	free(swrast->ZoomedArrays);
     free(swrast->TexelBuffer);
     _mesa_destroy_fast_program(swrast->FragProgFast);
+    _swrast_destroy_raster_worker(swrast->RasterWorker);
     free(swrast);
 
     ctx->swrast_context = 0;

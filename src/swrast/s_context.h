@@ -284,6 +284,11 @@ typedef struct {
     unsigned long long FragProgPackets;
     unsigned long long FragProgPacketFragments;
 
+    /* Optional synchronous validation of independently owned raster draws. */
+    GLboolean RasterSnapshotReplay;
+    struct sw_raster_worker *RasterWorker;
+    unsigned long long RasterSnapshotBatches;
+
 } SWcontext;
 
 

@@ -99,9 +99,8 @@ OSMESA_CONTEXT(GLcontext *ctx)
 
 
 static INLINE GLvoid *
-osmesa_span_row(OSMesaContext osmesa, struct gl_renderbuffer *rb, GLint y)
+osmesa_span_row(struct gl_renderbuffer *rb, GLint y)
 {
-    (void) osmesa;
     return OSMESA_RENDERBUFFER(rb)->rowaddr[y];
 }
 
@@ -210,9 +209,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_RGBA8
 #define RB_TYPE GLubyte
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLubyte *P = (GLubyte *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLubyte *P = (GLubyte *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[0] = VALUE[RCOMP];  \
@@ -235,9 +234,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_RGBA16
 #define RB_TYPE GLushort
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLushort *P = (GLushort *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLushort *P = (GLushort *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[0] = VALUE[RCOMP];  \
@@ -260,9 +259,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_RGBA32
 #define RB_TYPE GLfloat
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLfloat *P = (GLfloat *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLfloat *P = (GLfloat *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[0] = MAX2((VALUE[RCOMP]), 0.0F); \
@@ -286,9 +285,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_BGRA8
 #define RB_TYPE GLubyte
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLubyte *P = (GLubyte *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLubyte *P = (GLubyte *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[2] = VALUE[RCOMP];  \
@@ -311,9 +310,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_BGRA16
 #define RB_TYPE GLushort
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLushort *P = (GLushort *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLushort *P = (GLushort *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[2] = VALUE[RCOMP];  \
@@ -336,9 +335,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_BGRA32
 #define RB_TYPE GLfloat
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLfloat *P = (GLfloat *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLfloat *P = (GLfloat *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[2] = VALUE[RCOMP];  \
@@ -362,9 +361,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_ARGB8
 #define RB_TYPE GLubyte
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLubyte *P = (GLubyte *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLubyte *P = (GLubyte *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[1] = VALUE[RCOMP];  \
@@ -387,9 +386,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_ARGB16
 #define RB_TYPE GLushort
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLushort *P = (GLushort *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLushort *P = (GLushort *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[1] = VALUE[RCOMP];  \
@@ -412,9 +411,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_ARGB32
 #define RB_TYPE GLfloat
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLfloat *P = (GLfloat *) osmesa_span_row(osmesa, rb, Y) + 4 * (X)
+   GLfloat *P = (GLfloat *) osmesa_span_row(rb, Y) + 4 * (X)
 #define INC_PIXEL_PTR(P) P += 4
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[1] = VALUE[RCOMP];  \
@@ -438,9 +437,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_RGB8
 #define RB_TYPE GLubyte
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLubyte *P = (GLubyte *) osmesa_span_row(osmesa, rb, Y) + 3 * (X)
+   GLubyte *P = (GLubyte *) osmesa_span_row(rb, Y) + 3 * (X)
 #define INC_PIXEL_PTR(P) P += 3
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[0] = VALUE[RCOMP];  \
@@ -457,9 +456,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_RGB16
 #define RB_TYPE GLushort
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLushort *P = (GLushort *) osmesa_span_row(osmesa, rb, Y) + 3 * (X)
+   GLushort *P = (GLushort *) osmesa_span_row(rb, Y) + 3 * (X)
 #define INC_PIXEL_PTR(P) P += 3
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[0] = VALUE[RCOMP];  \
@@ -476,9 +475,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_RGB32
 #define RB_TYPE GLfloat
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLfloat *P = (GLfloat *) osmesa_span_row(osmesa, rb, Y) + 3 * (X)
+   GLfloat *P = (GLfloat *) osmesa_span_row(rb, Y) + 3 * (X)
 #define INC_PIXEL_PTR(P) P += 3
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[0] = VALUE[RCOMP];  \
@@ -496,9 +495,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_BGR8
 #define RB_TYPE GLubyte
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLubyte *P = (GLubyte *) osmesa_span_row(osmesa, rb, Y) + 3 * (X)
+   GLubyte *P = (GLubyte *) osmesa_span_row(rb, Y) + 3 * (X)
 #define INC_PIXEL_PTR(P) P += 3
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[2] = VALUE[RCOMP];  \
@@ -515,9 +514,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_BGR16
 #define RB_TYPE GLushort
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLushort *P = (GLushort *) osmesa_span_row(osmesa, rb, Y) + 3 * (X)
+   GLushort *P = (GLushort *) osmesa_span_row(rb, Y) + 3 * (X)
 #define INC_PIXEL_PTR(P) P += 3
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[2] = VALUE[RCOMP];  \
@@ -534,9 +533,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_BGR32
 #define RB_TYPE GLfloat
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLfloat *P = (GLfloat *) osmesa_span_row(osmesa, rb, Y) + 3 * (X)
+   GLfloat *P = (GLfloat *) osmesa_span_row(rb, Y) + 3 * (X)
 #define INC_PIXEL_PTR(P) P += 3
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    DST[2] = VALUE[RCOMP];  \
@@ -554,9 +553,9 @@ osmesa_finish(GLcontext *ctx)
 #define NAME(PREFIX) PREFIX##_RGB_565
 #define RB_TYPE GLubyte
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLushort *P = (GLushort *) osmesa_span_row(osmesa, rb, Y) + (X)
+   GLushort *P = (GLushort *) osmesa_span_row(rb, Y) + (X)
 #define INC_PIXEL_PTR(P) P += 1
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    *DST = ( (((VALUE[RCOMP]) & 0xf8) << 8) | (((VALUE[GCOMP]) & 0xfc) << 3) | ((VALUE[BCOMP]) >> 3) )
@@ -573,9 +572,9 @@ osmesa_finish(GLcontext *ctx)
 #define CI_MODE
 #define RB_TYPE GLubyte
 #define SPAN_VARS \
-   const OSMesaContext osmesa = OSMESA_CONTEXT(ctx);
+   (void) ctx;
 #define INIT_PIXEL_PTR(P, X, Y) \
-   GLubyte *P = (GLubyte *) osmesa_span_row(osmesa, rb, Y) + (X)
+   GLubyte *P = (GLubyte *) osmesa_span_row(rb, Y) + (X)
 #define INC_PIXEL_PTR(P) P += 1
 #define STORE_PIXEL(DST, X, Y, VALUE) \
    *DST = VALUE[0]
@@ -1540,6 +1539,7 @@ OSMesaCreateContextExt(GLenum format, GLint depthBits, GLint stencilBits,
 	    swrast = SWRAST_CONTEXT(ctx);
 	    swrast->choose_line = osmesa_choose_line;
 	    swrast->choose_triangle = osmesa_choose_triangle;
+        swrast->Driver.IndependentSpanCallbacks = GL_TRUE;
 	}
     }
     return osmesa;

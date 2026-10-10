@@ -207,6 +207,12 @@ _mesa_snapshot_fragment_lane(struct gl_fragment_snapshot *snapshot,
 extern void
 _mesa_execute_fragment_snapshot(struct gl_fragment_snapshot *snapshot,
                                 GLuint count, GLfloat colors[4][4]);
+/* Contiguous spans retain the ordinary repeated-add interpolation sequence.
+ * Captured admission proves the active planes; masked colors stay untouched. */
+extern void
+_mesa_execute_fragment_snapshot_span(struct gl_fragment_snapshot *snapshot,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4]);
 
 /* Execute color-only kernels directly from planes, including texture stages.
  * The caller initializes the associated machine's sampler callbacks and

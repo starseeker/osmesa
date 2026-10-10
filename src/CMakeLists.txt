@@ -193,6 +193,7 @@ set(osmesa_srcs
   # compiler decisions and the placement of hot raster functions.
   shader/prog_execute.c
   shader/prog_vertex_transform.c
+  swrast/s_raster.c
   )
 
 add_library(osmesa SHARED ${osmesa_srcs})

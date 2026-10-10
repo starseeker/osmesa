@@ -1959,6 +1959,7 @@ _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
     _mesa_kernel_cache_retain(program->kernelCache);
     program->kernelInputs = source->kernelInputs; /* Immutable kernel storage. */
     program->kernelGatherSpan = GL_TRUE;
+    program->kernelFragmentBatch = GL_TRUE;
     program->kernelValues = (GLfloat (*)[4]) calloc(kernel->count, sizeof(*program->kernelValues));
     program->kernelSpanPlan = (struct fast_span_plan *) malloc(sizeof(*program->kernelSpanPlan));
     if (!program->kernelValues || !program->kernelSpanPlan) goto fail;
@@ -2022,6 +2023,22 @@ _mesa_execute_fragment_snapshot(struct gl_fragment_snapshot *snapshot,
                                 GLuint count, GLfloat colors[4][4])
 {
     _mesa_execute_fragment_packet(&snapshot->program, count, colors);
+}
+
+void
+_mesa_execute_fragment_snapshot_span(struct gl_fragment_snapshot *snapshot,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4])
+{
+    struct gl_fragment_span_inputs captured = *span;
+    GLboolean executed;
+    /* Uniform branches may have pruned statically mentioned attributes.
+     * Capture already proved the active plan against the supplied planes. */
+    captured.available = ~0u;
+    executed = _mesa_execute_interpolated_fragment_span(&snapshot->program,
+                                                       &captured, mask, count, colors);
+    ASSERT(executed);
+    (void) executed;
 }
 
 GLboolean

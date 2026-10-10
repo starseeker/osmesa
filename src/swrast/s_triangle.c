@@ -40,6 +40,7 @@
 
 #include "s_aatriangle.h"
 #include "s_context.h"
+#include "s_raster.h"
 #include "s_feedback.h"
 #include "s_fragprog.h"
 #include "s_span.h"
@@ -958,6 +959,49 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #include "s_tritemp.h"
 #endif
 
+#if SWRAST_PREPARED_COMPACT_COORDS
+#define NAME snapshot_compact_shader_triangle_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
+#define TRIANGLE_FRAGMENT_SNAPSHOT 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_PREPARED 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE span.interpMask |= SPAN_RGBA;
+#define RENDER_SPAN(span) _swrast_snapshot_span(ctx, &fragments, &span);
+#include "s_tritemp.h"
+#define NAME snapshot_offset_compact_shader_triangle_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
+#define TRIANGLE_FRAGMENT_SNAPSHOT 1
+#define TRIANGLE_COMPACT 1
+#define TRIANGLE_PREPARED 1
+#define TRIANGLE_OFFSET 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE span.interpMask |= SPAN_RGBA;
+#define RENDER_SPAN(span) _swrast_snapshot_span(ctx, &fragments, &span);
+#include "s_tritemp.h"
+#endif
+
+void
+_swrast_render_snapshot_triangles(GLcontext *ctx, const GLfloat *vertices,
+    const GLuint *elements, GLuint count, struct gl_fragment_snapshot *shader)
+{
+#if SWRAST_PREPARED_COMPACT_COORDS
+    if (ctx->Polygon.OffsetFill)
+        snapshot_offset_compact_shader_triangle_batch(ctx, vertices, elements, count, shader);
+    else
+        snapshot_compact_shader_triangle_batch(ctx, vertices, elements, count, shader);
+#else
+    (void) ctx; (void) vertices; (void) elements; (void) count; (void) shader;
+    ASSERT(0);
+#endif
+}
+
 GLboolean
 _swrast_CanPrepareCompactCoordinates(void)
 {
@@ -979,6 +1023,9 @@ _swrast_PreparedCompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
 {
 #if SWRAST_PREPARED_COMPACT_COORDS
     ASSERT(SWRAST_CONTEXT(ctx)->Triangle == shader_triangle);
+    if (SWRAST_CONTEXT(ctx)->RasterSnapshotReplay &&
+        _swrast_replay_raster_batch(ctx, vertices, elements, count))
+        return;
     if (ctx->Polygon.OffsetFill)
         prepared_offset_compact_shader_triangle_batch(ctx, vertices, elements, count);
     else

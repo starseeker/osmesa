@@ -328,6 +328,21 @@ add_test(NAME osmesa_shader_span_gather_portable COMMAND shader_span_test --gath
 set_tests_properties(osmesa_shader_span_gather_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_setup COMMAND shader_span_test --setup)
+add_executable(raster_snapshot_test raster_snapshot_test.c)
+target_include_directories(raster_snapshot_test PRIVATE ../src/main ../src/glapi ../src/shader ../src/swrast ../src)
+target_link_libraries(raster_snapshot_test osmesa ${M_LIBRARY})
+foreach (variant portable sse2)
+  add_test(NAME osmesa_raster_snapshots_${variant} COMMAND raster_snapshot_test)
+endforeach ()
+set_tests_properties(osmesa_raster_snapshots_portable PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1;OSMESA_KERNEL_JIT=0")
+set_tests_properties(osmesa_raster_snapshots_sse2 PROPERTIES
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
+if (OSMESA_ENABLE_SHADER_JIT)
+  add_test(NAME osmesa_raster_snapshots_native COMMAND raster_snapshot_test)
+  set_tests_properties(osmesa_raster_snapshots_native PROPERTIES
+    ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=1")
+endif ()
 foreach (variant default kernel portable)
   add_test(NAME osmesa_triangle_batch_${variant} COMMAND shader_span_test --triangle-batch)
   add_test(NAME osmesa_compact_vertices_${variant} COMMAND shader_span_test --compact-vertices)

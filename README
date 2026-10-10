@@ -6245,6 +6245,69 @@ No rendering speedup is claimed for this stage. Exported symbols remain
 the same 1,007. Draw-state capture, vertex ownership, resource lifetimes,
 queue ordering and synchronization remain before asynchronous rendering.
 
+Captured raster state and owned vertices
+
+OSMESA_RASTER_SNAPSHOTS=1 enables synchronous capture/replay of eligible
+prepared compact triangle batches. It is a diagnostic prerequisite for
+queued rendering, remains off by default, and creates no worker threads.
+Unsupported draws and allocation failures retain ordinary execution.
+
+Each batch owns copied vertex records and rebased indices, frozen shader
+state, color/depth/stencil/polygon state, active attribute bindings and the
+submitting floating-point environment. A persistent private worker reuses
+the existing triangle coverage and framebuffer operations through separate
+snapshot template adapters. Its context has no live shader or source
+context pointer. Wider spans retain the existing repeated-add interpolation
+sequence; short spans share the captured shader's packet scratch.
+Query samples return to the caller for reduction, and replay restores the
+caller's floating-point environment.
+
+The fixed capture record is 656 bytes on the tested x86-64 build, excluding
+owned vertices, indices and shader storage. Worker context and span scratch
+are allocated once and reused. This removes the earlier prototype's
+80,984-byte context copy per worker per draw. OSMesa span accessors now
+explicitly use only their renderbuffer; a driver capability gates this
+independent access contract. No public entry point or dependency is added.
+
+Captures retain framebuffer and renderbuffer objects, but do not own
+mutable storage or the application's color allocation. These must remain
+stable until execution finishes. In particular, last-context shared-state
+teardown force-deletes named FBO/renderbuffer/texture objects, overriding
+ordinary references. A lifetime probe exposed this under ASan. Any future
+queue must drain before that teardown and before storage changes, resource
+deletion or conflicting framebuffer access. The synchronous diagnostic
+finishes inside the submitting draw and does not introduce this exposure.
+
+The public fixture compares exact byte/float colors, depth, stencil,
+queries and per-draw fingerprints across all 39 span cases. Wider flush
+spans exercise contiguous shading alongside one-pixel packets. Counters
+confirm 240 captured batches per execution, and portable C, SSE2 and
+native kernels pass. All 235 JIT-build and 176 non-JIT-build tests pass
+with capture/replay enabled. The six focused sanitizer tests pass. Clang
+compiles the changed C implementations and fixture; all eight native
+rounding/flush-to-zero configurations pass.
+
+A direct lifetime probe frees the original program, context and vertex/
+index arrays before replay. All 40 window-buffer cases match colors,
+depth, stencil and queries with each of the three executors. A second
+40-case probe also covers byte/float texture FBOs, keeping the share group
+alive with another context. Window, FBO and allocation-failure probes pass
+ASan/UBSan and Valgrind leak checking. Windows execution has not been tested
+here. All 1,007 exported symbols remain unchanged.
+
+Four alternating three-way comparisons use the saved parent, ordinary
+execution and capture/replay, with native kernels, 16 frames, three warmups,
+512x512 output and CPU 2 of the i7-8700K. No builds, tests or debuggers run
+during timing. All 576 timed images match saved references. Relative to
+ordinary execution in the same library, capture/replay adds 4.73%/4.59%
+instructions for dense authored/derivative GLSL. Median CPU overhead is
+7.06%/7.72%, with run ranges of 5.16-19.24%/7.09-10.28%. The unchanged
+classic control has a -2.39% CPU median with effectively unchanged
+instructions, illustrating timing noise. Ordinary execution differs from
+the saved parent by less than 0.0003% in instructions. This stage establishes
+ownership at a measured cost; it does not claim a rendering speedup.
+A separate debugger check confirms 2,304 captured batches in the CAD run.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

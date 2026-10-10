@@ -29,6 +29,9 @@
 #define PIXELS (WIDTH * HEIGHT)
 #define CASES 39
 #define MAX_VERTICES 36
+#ifndef PACKET_WIDE_EDGE
+#define PACKET_WIDE_EDGE 4.25f
+#endif
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -489,7 +492,7 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
                  * ordinary span. Each primitive has different input and
                  * depth planes, including opposite front/back facing. */
                 const unsigned pixel = t == 4 ? 2 : t == 8 ? 7 : t;
-                const GLfloat edge = t == 6 && (shape & 1) ? 4.25f : 1.25f;
+                const GLfloat edge = t == 6 && (shape & 1) ? PACKET_WIDE_EDGE : 1.25f;
                 x = 10 + (pixel * 5 + shape * 3) % 70 + (v == 1 ? edge : .125f);
                 y = 10 + (pixel * 3 + shape * 7) % 42 + (v == 2 ? edge : .125f);
             }

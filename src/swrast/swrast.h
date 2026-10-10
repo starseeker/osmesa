@@ -317,6 +317,9 @@ struct swrast_device_driver {
      */
     void (*SpanRenderStart)(GLcontext *ctx);
     void (*SpanRenderFinish)(GLcontext *ctx);
+    /* Renderbuffer accessors need no live driver context or GL dispatch.
+     * The driver also guarantees this for its software FBO accessors. */
+    GLboolean IndependentSpanCallbacks;
 };
 
 

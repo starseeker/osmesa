@@ -1487,8 +1487,9 @@ _swrast_test_fragment_span(GLcontext *ctx, SWspan *span)
 {
     GLuint i;
     ASSERT(!ctx->Color.AlphaEnabled);
-    ASSERT(ctx->FragmentProgram._Current);
-    ASSERT(!(ctx->FragmentProgram._Current->Base.OutputsWritten &
+    /* Captured pure-color draws intentionally have no live source program. */
+    ASSERT(!ctx->FragmentProgram._Current ||
+           !(ctx->FragmentProgram._Current->Base.OutputsWritten &
              (1u << FRAG_RESULT_DEPR)));
     ASSERT(span->arrayMask & SPAN_MASK);
     span->arrayMask |= SPAN_TESTED;

@@ -68,6 +68,8 @@
  *                        vector, before their attribute payload
  *    TRIANGLE_OFFSET - apply filled polygon offset to depth, after coverage
  *                      rejection; requires original, unsnapped window X/Y
+ *    TRIANGLE_FRAGMENT_SNAPSHOT - accept an independently captured shader
+ *                      argument and use its packet flush adapter
  *
  * The following macro MUST be defined:
  *    RENDER_SPAN(span) - code to write a span of pixels.
@@ -196,7 +198,11 @@ do {								\
  * Keep draw invariants and the rasterizer's stack frame outside the loop.
  * Rejections advance to the next triangle, never past a pending cleanup. */
 static void NAME(GLcontext *ctx, const TRI_VERTEX *vertices,
-                 const GLuint *elements, GLuint count)
+                 const GLuint *elements, GLuint count
+#ifdef TRIANGLE_FRAGMENT_SNAPSHOT
+                 , struct gl_fragment_snapshot *snapshot
+#endif
+                 )
 #define REJECT_TRIANGLE goto next_triangle
 #else
 static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
@@ -251,8 +257,14 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
     GLboolean geometryReady = GL_FALSE;
 #endif
 #ifdef TRIANGLE_FRAGMENT_PACKETS
+#ifdef TRIANGLE_FRAGMENT_SNAPSHOT
+    struct sw_snapshot_packet fragments;
+    fragments.shader = snapshot;
+    fragments.count = 0;
+#else
     struct sw_fragment_packet fragments;
     _swrast_begin_fragment_packets(ctx, &fragments);
+#endif
 #ifdef TRIANGLE_SINGLE_ROW
     const GLboolean singleRowTriangles = !swrast->SingleRowTrianglesDisabled;
 #endif
@@ -1606,12 +1618,17 @@ next_triangle:
     }
 #endif
 #ifdef TRIANGLE_FRAGMENT_PACKETS
+#ifdef TRIANGLE_FRAGMENT_SNAPSHOT
+    _swrast_flush_snapshot_packet(ctx, &fragments);
+#else
     _swrast_end_fragment_packets(ctx, &fragments);
+#endif
 #endif
 }
 
 #undef TRIANGLE_SINGLE_ROW
 #undef TRIANGLE_FRAGMENT_PACKETS
+#undef TRIANGLE_FRAGMENT_SNAPSHOT
 #undef TRIANGLE_BATCH
 #undef TRIANGLE_COMPACT
 #undef TRIANGLE_PREPARED
