@@ -6866,6 +6866,77 @@ imported views, but also expose a different balance for larger projected
 triangles. Raster setup remains the largest single target; reducing span
 invocation/interpolation overhead is needed for broader workload gains.
 
+Skip invariant-input pruning on varying-W spans
+
+The shared C span executor now attempts first-packet descriptor compaction
+only when reciprocal W is fixed. Every invariant leaf already requires
+that proof, so varying-W spans cannot remove any descriptor. Previously
+they copied every descriptor back to itself after the first active packet.
+Initialize the existing first-packet flag from the proof; fixed-W spans
+retain their previous evaluation and pruning. Both ordinary spans and
+bounded texture blocks use the change, including worker snapshots. No
+arithmetic, input binding, scratch layout or coverage rule changes.
+
+A private component fixture compiles the saved e210c7d helper and the new
+helper into one translation unit with the production adapters and kernel.
+All 151,200 comparisons pass across GCC, Clang and ASan/UBSan builds, using
+native, SSE2, portable and uncached-binding paths. They compare complete
+colors, canaries, kernel scratch, input preservation and FP flags under
+all rounding modes and FTZ/DAZ settings. Cases include masked first packets,
+partial tails, unusual reciprocal-W planes and changing uniform epochs.
+The native fixture requires a nonempty generated kernel. All 249 JIT and
+187 non-JIT tests pass, along with 24 focused sanitizer, 24 focused Clang
+and 33 optional consumer tests. Obol passes 474 render tests with six
+existing skips. Another 336 CAD runs retain 2,352 exact timed images across
+seven requested execution configurations; all saved image hashes match
+e210c7d. Sanitizer checks disable leak scanning in the sandbox. Windows
+execution is untested; the optimization adds no ISA or dependency.
+
+A synthetic component workload uses four live input components and the
+same native shader in both helpers. Each of eight cases uses 64 alternating
+parent/current pairs, 300 warmup calls per half and 1,000 measured calls on
+CPU 2. Counters must not multiplex, and outputs compare outside timing.
+For varying-W spans of 16/32/128/512 pixels, median instructions fall
+2.148/1.184/0.321/0.082% and cycles fall 5.127/3.533/1.006/0.280%.
+Both pair orders and cycle interquartile ranges improve through 128 pixels;
+the 512-pixel cycle range crosses zero. Fixed-W instruction medians remain
+unchanged, with cycle medians within 0.19%. These repeatedly accessed spans
+are synthetic inputs, not captured Obol spans or a full-renderer speedup.
+An earlier nested-condition prototype increased fixed-W instruction counts
+and was discarded before the final comparisons.
+
+Two separate frame comparisons use fixed or flexible placement on CPUs
+1-4, four alternating parent/current pairs for each of 14 configurations,
+24 timed frames, 512x512 output and native kernels requested. Every run
+visits four complete moving-view/material cycles after initial and
+post-affinity warmups. Camera/material updates are timed; image comparisons
+are outside measurement. Process CPU time and instruction counts cover all
+live render threads, requiring the caller plus three background workers
+for parallel GLSL and nonmultiplexed counters. The two series retain 224
+runs and 5,376 exact timed images. Builds, tests and other captures finish
+before measurement. The saved e210c7d core library is byte-identical to
+the 7e89297 performance baseline.
+
+Dense queued temple reductions versus the saved parent:
+
+Normals       Fixed wall  Flexible wall  Fixed CPU  Flexible CPU  Instructions
+------------- ----------- -------------- ---------- ------------- ------------
+Authored          -0.18%          1.17%      2.64%         2.63%       1.042%
+Derivative         2.52%          2.03%      4.45%         4.24%       1.379%
+
+Temple CPU interquartile ranges improve in both series and both pair
+orders; one derivative pair regresses. Fixed-placement wall ranges cross
+zero, so a consistent wall-time gain is not established. Dense park-bench
+instruction reductions are only 0.101/0.158%, with mixed timings. Small
+temple cases reduce instructions 0.771/0.867%; procedural controls reduce
+them only 0.044/0.061%, also with mixed timings. Queue-disabled instructions
+change by less than 0.010% and classic controls remain effectively equal.
+The fixed-placement default authored temple case regresses 1.78% in wall
+and CPU time; flexible placement is approximately neutral. These results
+support a modest CPU/work reduction on eligible queued temple spans, not
+a general timing improvement or a speedup on the default renderer. The
+experimental raster queue remains disabled by default.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

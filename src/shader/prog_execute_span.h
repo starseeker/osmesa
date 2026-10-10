@@ -22,7 +22,7 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
     GLuint inputCount = 0, group, c, base, lane;
     GLuint facing = MESA_KERNEL_NONE;
     GLfloat q, dq, reciprocal[4] = {0.0f};
-    GLboolean fixedQ, firstPacket = GL_TRUE;
+    GLboolean fixedQ, firstPacket;
 #if SPAN_EXECUTE_BLOCKS
     GLuint queued = 0, masks[MESA_KERNEL_BATCH_PACKETS], columns[MESA_KERNEL_BATCH_PACKETS];
     const GLuint capacity = program ? program->kernelBlockPackets : 0;
@@ -46,6 +46,9 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
         fixedQ = !IS_INF_OR_NAN(inverse);
         for (lane = 0; lane < 4; ++lane) reciprocal[lane] = inverse;
     }
+    /* Every fixed leaf requires fixedQ. Otherwise no invariant can be
+     * removed, so omit the first-packet descriptor compaction entirely. */
+    firstPacket = fixedQ;
     if (program->kernelSpanPlan) {
         const struct fast_span_plan *plan = program->kernelSpanPlan;
         inputCount = plan->count;
