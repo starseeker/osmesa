@@ -193,7 +193,7 @@ compare(GLcontext *ctx[2], GLuint attributes, GLuint count, GLuint layout,
     (!defined(FLT_EVAL_METHOD) || FLT_EVAL_METHOD == 0) && \
     (defined(__SSE2__) || defined(_M_X64) || \
     (defined(_MSC_VER) && defined(_M_IX86_FP) && _M_IX86_FP >= 2))
-    if (!alias && attributes == 4 && !layout && positionSize == 4 && !strideMode) {
+    if (!alias && layout < 2 && positionSize == 4 && !strideMode) {
         tnl_emit_func batchEmit = (GET_VERTEX_STATE(ctx[1]))->emit;
         disable_option("OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT", 1);
         _tnl_generate_hardwired_emit(ctx[1]);
@@ -292,8 +292,8 @@ int main(void)
                         ok &= compare(ctx, attributes[a], counts[n], layout, stride, size, 0);
                         ++comparisons;
                     }
-    /* Cover every specialized all-vector layout, plus scalar mixtures and
-     * the larger fallback, with reads dependent on preceding writes. */
+    /* Cover unrolled and mixed/large float layouts with reads dependent
+     * on preceding writes, plus converted formats that retain callbacks. */
     for (a = 2; a <= 6; ++a)
         for (layout = 0; layout < 5; ++layout)
             for (alias = 1; alias <= 8; ++alias)
@@ -328,8 +328,8 @@ int main(void)
         GLuint r;
         for (exceptionalPosition = 1; exceptionalPosition <= 2; ++exceptionalPosition)
         for (r = 0; r < ARRAY_SIZE(rounds); ++r)
-            for (a = 2; a <= 5; ++a)
-                for (layout = 0; layout <= 3; layout += 3)
+            for (a = 1; a <= 6; ++a)
+                for (layout = 0; layout <= 3; ++layout)
                     for (size = 3; size <= 4; ++size) {
                         if (fesetround(rounds[r])) return 1;
                         ok &= compare(ctx, a, 37, layout, layout ? 3 : 0, size, 0);

@@ -78,9 +78,9 @@ single-loop specialization for viewport position plus constant color.
 Input/output aliases retain the established write order through fallback;
 packed values are never cached across calls. This benefits both classic
 and GLSL rendering. OSMESA_DISABLE_CONSTANT_VERTEX_EMIT=1 disables it.
-On SSE2 targets, common vector and position-plus-constant layouts bind
-their viewport and source cursors once per call and transform XYZ with
-packed arithmetic. W retains its original bits without arithmetic.
+On SSE2 targets, float vector/scalar layouts and position-plus-constant
+layouts bind their viewport and source cursors once per call and transform
+XYZ with packed arithmetic. W retains its original bits without arithmetic.
 OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT=1 restores scalar viewport emission;
 other architectures retain the portable C emitters.
 Builds using extended intermediate float precision retain scalar arithmetic.
@@ -4455,6 +4455,73 @@ add about 0.15/0.20 us to first use; their warm draws move by at most
 0.04 us. Pure-copy programs bypass this plan; their first-use timings
 also move by up to 0.19 us. These tiny draws still pay for metadata they
 cannot amortize through packet execution.
+
+Prepared mixed float vertex emission
+
+The prepared viewport emitter now handles layouts mixing four-float
+vectors with scalar fields, and vector lists too large for the existing
+unrolled emitters. It resolves source cursors, strides, destination offsets
+and copy widths once per call, then applies the established SSE2 viewport
+transform. W is copied without arithmetic; vector and scalar fields keep
+their exact bits. The vertex/attribute store order is unchanged, including
+overlapping fields. Inputs or viewport matrices overlapping the output,
+fields outside the vertex record, and calls with fewer than two vertices
+retain the previous inline float emitter. Source cursors are published
+after the prepared loop; no state survives the call or viewport changes.
+
+This adds no allocation, persistent plan, public API or dependency. The
+existing unrolled vector layouts and constant-color paths keep their
+specializations. Converted/short vectors and platforms without the SSE2
+float contract keep their established emitters. The existing diagnostic
+OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT=1 also disables the new path.
+
+The direct vertex fixture now verifies selection for every tested float
+layout, including scalar mixtures and lists of up to 31 attributes. Its
+rounding-mode and exceptional-position cases also cover mixed layouts,
+single-attribute layouts and larger vector lists. Each of the 8-, 16-,
+32-bit color and scalar configurations passes 7,924 exact comparisons
+against the generic emitter, including source cursors, output canaries,
+aliasing, changing viewports, constant inputs, signed zeros and NaNs.
+
+All 174 JIT and 129 non-JIT tests pass, along with 33 targeted ASan/UBSan
+checks. Valgrind reports no errors or leaks for the direct emitter
+fixture. Clang compiles both changed C files, a non-SSE2 compile retains
+the fallback, and all 1,007 exports remain unchanged. All 96 Obol consumer
+images match the parent; its rendering suite passes 474 tests with six
+skips under both automatic and native settings. Eight parent/current
+vertex trace pairs match 129,024 snapshot hashes across automatic,
+decoded, reference and native execution.
+
+Six alternating repetitions compare 01dacb9 with this change on CPU 6
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. All other build, test, debugger and measurement processes finish
+before timing. All 168 render hashes and fourteen saved image pairs
+match. Small/dense scenes have 2,048/524,288 triangles. The disabled
+control sets OSMESA_DISABLE_VIEWPORT_VERTEX_EMIT=1. Warm-frame medians
+in ms:
+
+Workload / executor                     Small before/after   Dense before/after
+-------------------------------------- -------------------- --------------------
+GLSL unlit / default                         2.48 /  2.51        53.47 / 53.73
+GLSL normal / default                       17.51 / 16.95        98.50 / 95.57
+GLSL unlit / viewport batches disabled       2.50 /  2.55        56.48 / 55.84
+GLSL normal / viewport batches disabled     18.18 / 17.56       100.21 / 98.60
+GLSL normal / native                         6.52 /  6.40        69.48 / 70.39
+GLSL unlit / native                          2.57 /  2.49        47.40 / 45.86
+Classic unlit                               2.31 /  2.41        42.88 / 42.52
+
+Dense default normal takes about 3.0% less frame time, with 3.05% fewer
+process instructions and 2.49% fewer cycles. Counters include setup,
+probes and warmups. The parent's emitter accounts for 15.5% of samples
+in a separate forty-frame profile of that scene. Small default normal
+saves only 0.02% of process instructions; its timing improvement is also
+present in the disabled control and does not establish a small-scene
+gain. Default unlit, disabled, native and classic instruction counts
+remain within 0.01% of the parent. Their frame times move by up to 4.6%
+in the small scenes and 3.3% in the dense scenes, so those timing changes
+must not be attributed to this optimization. The improvement targets
+mixed/large float layouts; native Obol normal already uses a compact
+unrolled viewport emitter.
 
 The next stages should address the costs the measurements leave exposed:
 

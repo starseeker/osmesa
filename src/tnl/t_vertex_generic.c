@@ -1226,6 +1226,54 @@ EMIT_VIEWPORT_BATCH(2, 4, 4, emit_viewport_batch4_constant4)
 EMIT_VIEWPORT_BATCH(2, 8, 4, emit_viewport_batch4_constant8)
 EMIT_VIEWPORT_BATCH(2, 16, 4, emit_viewport_batch4_constant16)
 #undef EMIT_VIEWPORT_BATCH
+
+/* Mixed vector/scalar layouts and larger varying lists do not fit the
+ * unrolled emitters above. Bind their cursors and copy widths once per
+ * call, and share the prepared viewport transform. Keep vertex/attribute
+ * order even when fields overlap; input and viewport aliases retain the
+ * original emitter so earlier stores remain visible to subsequent reads. */
+static void
+emit_viewport_batch_attributes(GLcontext *ctx, GLuint count, GLubyte *v)
+{
+    struct tnl_clipspace *vtx = GET_VERTEX_STATE(ctx);
+    struct tnl_clipspace_attr *a = vtx->attr;
+    struct {
+        const GLubyte *input;
+        GLuint stride, offset;
+        GLboolean vector;
+    } plan[_TNL_ATTRIB_MAX];
+    const GLuint stride = vtx->vertex_size, attributes = vtx->attr_count;
+    const __m128 xyz = _mm_castsi128_ps(_mm_set_epi32(0, -1, -1, -1));
+    __m128 scale, bias;
+    GLuint i, j;
+    if (count < 2 || !emit_inputs_unaliased(vtx, count, v)) {
+        emit_float_attributes(ctx, count, v);
+        return;
+    }
+    for (j = 0; j < attributes; ++j) {
+        plan[j].input = a[j].inputptr;
+        plan[j].stride = a[j].inputstride;
+        plan[j].offset = a[j].vertoffset;
+        plan[j].vector = a[j].emit == insert_4f_4;
+    }
+    scale = _mm_set_ps(0, a[0].vp[10], a[0].vp[5], a[0].vp[0]);
+    bias = _mm_set_ps(0, a[0].vp[14], a[0].vp[13], a[0].vp[12]);
+    for (i = 0; i < count; ++i, v += stride) {
+        const __m128 position = emit_viewport_position(
+            (const GLfloat *) plan[0].input, 4, scale, bias, xyz);
+        _mm_storeu_ps((GLfloat *) (v + plan[0].offset), position);
+        plan[0].input += plan[0].stride;
+        for (j = 1; j < attributes; ++j) {
+            if (plan[j].vector)
+                memcpy(v + plan[j].offset, plan[j].input, 16);
+            else
+                memcpy(v + plan[j].offset, plan[j].input, 4);
+            plan[j].input += plan[j].stride;
+        }
+    }
+    for (j = 0; j < attributes; ++j)
+        a[j].inputptr = (GLubyte *) plan[j].input;
+}
 #endif
 
 /* Use the codegen paths to select one of a number of hardwired
@@ -1299,6 +1347,9 @@ void _tnl_generate_hardwired_emit(GLcontext *ctx)
             !(disable && disable[0] && disable[0] != '0')) {
             floatLayout = GL_TRUE;
             func = emit_float_attributes;
+#if MESA_VERTEX_EMIT_SIMD
+            if (viewportSimd) func = emit_viewport_batch_attributes;
+#endif
             if (vectors && vtx->attr_count >= 2 && vtx->attr_count <= 5) {
                 static const tnl_emit_func emitters[] = {
                     emit_viewport4_float4,
