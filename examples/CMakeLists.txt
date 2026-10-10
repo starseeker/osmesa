@@ -197,6 +197,11 @@ endforeach ()
 
 # Compare private vertex emitters directly, including float defaults,
 # overlapping records and the color conversions retained by the fallback.
+if (CMAKE_C_COMPILER_ID MATCHES "Clang")
+  # Exception flags and dynamic rounding are observable in this fixture.
+  include(CheckCCompilerFlag)
+  check_c_compiler_flag("-ffp-model=strict" OSMESA_VERTEX_TEST_STRICT_FP)
+endif ()
 foreach (bits 8 16 32 scalar)
   add_executable(vertex_emit_test_${bits}
     vertex_emit_test.c ../src/tnl/t_vertex_generic.c)
@@ -209,6 +214,9 @@ foreach (bits 8 16 32 scalar)
     target_compile_definitions(vertex_emit_test_${bits} PRIVATE CHAN_BITS=${bits})
   endif ()
   target_link_libraries(vertex_emit_test_${bits} ${M_LIBRARY})
+  if (CMAKE_C_COMPILER_ID MATCHES "Clang" AND OSMESA_VERTEX_TEST_STRICT_FP)
+    target_compile_options(vertex_emit_test_${bits} PRIVATE -ffp-model=strict)
+  endif ()
   add_test(NAME osmesa_vertex_emit_${bits} COMMAND vertex_emit_test_${bits})
 endforeach ()
 
