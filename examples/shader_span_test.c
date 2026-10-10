@@ -5,6 +5,7 @@
  * scalar fragment execution with the reference interpreter. --native-fragment
  * compares fused native gathering/output with the ordinary packet adapter.
  * --triangle-batch compares ordered batches with individual raster calls.
+ * --compact-vertices compares packed and ordinary vertex records.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -214,31 +215,76 @@ program(int test)
     return p;
 }
 
+struct vertex_data {
+    GLfloat position[4], color[4], tex[2][4];
+};
+
 static void
-vertex(int test, GLfloat x, GLfloat y, int seed)
+vertex(int test, GLfloat x, GLfloat y, int seed, struct vertex_data *data)
 {
     const GLfloat u = x / WIDTH, v = y / HEIGHT;
     const GLfloat q = test == 3 ? 1.0f + .4f*u :
                       test == 4 ? 1.0f + .4f*v :
                       test >= 22 ? 1.0f + .4f*u + .3f*v : 1.0f;
-    GLfloat red = .25f + .02f*(seed % 7);
-    if (test == 2) red += .4f*u;
-    if (test == 10) red = -0.0f;
-    if (test == 11) red = 1.0e38f + 1.0e38f*u;
-    glMultiTexCoord4f(GL_TEXTURE0, red, .5f, .75f,
-                     seed & 1 ? .50001f : .49999f);
-    if (test == 14)
-        glMultiTexCoord4f(GL_TEXTURE0, (seed+.5f)/255, (seed+60.5f)/255,
-                          (seed+170.5f)/255, (seed+220.5f)/255);
-    glMultiTexCoord2f(GL_TEXTURE1, u, v);
-    if (test == 16 || test == 20)
-        glMultiTexCoord2f(GL_TEXTURE1, u - .5f, v);
-    if (test == 18 || test == 19 || test == 21) {
-        glMultiTexCoord4f(GL_TEXTURE0, u-.5f, 2*u-.5f, 3*u-.5f, .5f);
-        glMultiTexCoord2f(GL_TEXTURE1, 4*u-.5f, test == 19 ? 5*u-.5f : v);
+    struct vertex_data value = {
+        {(2*u-1)/q, (2*v-1)/q, (-.8f + .06f*(seed % 23))/q, 1/q},
+        {.2f + .6f*u, .3f + .4f*v, .5f, .7f},
+        {{.25f + .02f*(seed % 7), .5f, .75f, seed & 1 ? .50001f : .49999f},
+         {u, v, 0.0f, 1.0f}}
+    };
+    if (test == 2) value.tex[0][0] += .4f*u;
+    if (test == 10) value.tex[0][0] = -0.0f;
+    if (test == 11) value.tex[0][0] = 1.0e38f + 1.0e38f*u;
+    if (test == 14) {
+        value.tex[0][0] = (seed+.5f)/255;
+        value.tex[0][1] = (seed+60.5f)/255;
+        value.tex[0][2] = (seed+170.5f)/255;
+        value.tex[0][3] = (seed+220.5f)/255;
     }
-    glColor4f(.2f + .6f*u, .3f + .4f*v, .5f, .7f);
-    glVertex4f((2*u-1)/q, (2*v-1)/q, (-.8f + .06f*(seed % 23))/q, 1/q);
+    if (test == 16 || test == 20) value.tex[1][0] = u - .5f;
+    if (test == 18 || test == 19 || test == 21) {
+        value.tex[0][0] = u-.5f;
+        value.tex[0][1] = 2*u-.5f;
+        value.tex[0][2] = 3*u-.5f;
+        value.tex[0][3] = .5f;
+        value.tex[1][0] = 4*u-.5f;
+        value.tex[1][1] = test == 19 ? 5*u-.5f : v;
+    }
+    if (data) {
+        *data = value;
+    } else {
+        glMultiTexCoord4fv(GL_TEXTURE0, value.tex[0]);
+        glMultiTexCoord4fv(GL_TEXTURE1, value.tex[1]);
+        glColor4fv(value.color);
+        glVertex4fv(value.position);
+    }
+}
+
+/* Nonzero starts and a permutation of shared storage catch accidentally
+ * indexing packed records with the old SWvertex stride. Unused leading
+ * vertices stay poisoned; only submitted elements may reach raster setup. */
+static void
+array_draw(GLenum mode, const struct vertex_data *data, const GLuint *elements,
+           GLuint count)
+{
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(4, GL_FLOAT, sizeof(*data), data[0].position);
+    glColorPointer(4, GL_FLOAT, sizeof(*data), data[0].color);
+    glClientActiveTexture(GL_TEXTURE1);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glTexCoordPointer(4, GL_FLOAT, sizeof(*data), data[0].tex[1]);
+    glClientActiveTexture(GL_TEXTURE0);
+    glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+    glTexCoordPointer(4, GL_FLOAT, sizeof(*data), data[0].tex[0]);
+    if (elements) glDrawElements(mode, count, GL_UNSIGNED_INT, elements);
+    else glDrawArrays(mode, 3, count);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glClientActiveTexture(GL_TEXTURE1);
+    glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glClientActiveTexture(GL_TEXTURE0);
 }
 
 static int
@@ -268,7 +314,7 @@ record_draw(FILE *trace, struct snapshot *result)
 
 static int
 render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
-       FILE *trace, int triangle_batch)
+       FILE *trace, int triangle_batch, int compact_vertices)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
@@ -306,6 +352,7 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_STENCIL_TEST);
     glDisable(GL_POLYGON_STIPPLE);
+    if (compact_vertices) glDisable(GL_POLYGON_OFFSET_FILL);
     glDisable(GL_DEPTH_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     glDepthMask(GL_TRUE);
@@ -343,6 +390,22 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
     glBeginQuery(GL_SAMPLES_PASSED, query);
     for (i = 0; i < (shape_count + 24)*permutations; ++i) {
         const unsigned shape = i / permutations, permutation = i % permutations;
+        const unsigned count = triangle_batch && test != 34 && test != 35 ? 15u :
+                               test == 31 ? 6u : 3u;
+        const unsigned arrays = compact_vertices ? shape % 3 : 0;
+        struct vertex_data data[18];
+        GLuint elements[15];
+        GLenum mode = test == 34 ? GL_LINE_STRIP : test == 35 ? GL_POINTS : GL_TRIANGLES;
+        if (compact_vertices && test != 34 && test != 35) {
+            /* Switch consumers without changing the program's input set. */
+            if (shape % 8 == 1) mode = GL_TRIANGLE_STRIP;
+            if (shape % 8 == 2) mode = GL_TRIANGLE_FAN;
+            if (shape % 8 == 3) mode = GL_QUADS;
+            glPolygonOffset(.3f, .7f);
+            if (shape % 7 == 2) glEnable(GL_POLYGON_OFFSET_FILL);
+            else glDisable(GL_POLYGON_OFFSET_FILL);
+        }
+        if (arrays) memset(data, 0xff, sizeof(data));
         if (shape < shape_count)
             memcpy(xy, shapes[shape], sizeof(xy));
         else if (!permutation)
@@ -359,20 +422,22 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
         glUniform2f(glGetUniformLocation(p, "flags"),
                     shape % 3 == 0 ? -0.0f : shape % 3 == 1 ? 1.0f : -1.0f,
                     shape & 1 ? 1.0f : 0.0f);
-        glBegin(test == 34 ? GL_LINE_STRIP : test == 35 ? GL_POINTS : GL_TRIANGLES);
+        if (!arrays) glBegin(mode);
         /* Batch comparisons keep several different triangles in one draw,
          * with overlapping coverage and alternating winding. The first
          * triangle validates state; later triangles must reset span state
          * while preserving depth, stencil and blending order. */
-        for (j = 0; j < (triangle_batch && test != 34 && test != 35 ? 15u :
-                         test == 31 ? 6u : 3u); ++j) {
+        for (j = 0; j < count; ++j) {
             const unsigned t = triangle_batch ? j / 3 : 0;
             const unsigned v = order[permutation][t & 1 ? 2 - j % 3 : j % 3];
             GLfloat x = xy[2*v], y = xy[2*v+1];
             if (t) { x += t * .125f; y -= t * .25f; }
-            vertex(test, x, y, shape);
+            const unsigned index = 3 + (arrays == 2 ? (j * 7) % count : j);
+            elements[j] = index;
+            vertex(test, x, y, shape, arrays ? data + index : NULL);
         }
-        glEnd();
+        if (!arrays) glEnd();
+        else array_draw(mode, data, arrays == 2 ? elements : NULL, count);
         /* A per-draw trace catches changes that later overdraw would hide.
          * Run this executable against a saved library and the current one
          * to compare the shared triangle code, not just two current paths. */
@@ -425,9 +490,10 @@ int main(int argc, char **argv)
     const int setup = nargs == 2 && !strcmp(argv[1], "--setup");
     const int scalar = nargs == 2 && !strcmp(argv[1], "--scalar");
     const int triangleBatch = nargs == 2 && !strcmp(argv[1], "--triangle-batch");
+    const int compact = nargs == 2 && !strcmp(argv[1], "--compact-vertices");
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch] [--snapshot FILE]\n", argv[0]);
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -440,6 +506,7 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
+            if (compact) _putenv_s("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1");
             if (triangleBatch) _putenv_s("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1");
             if (nativeFragment) _putenv_s("OSMESA_DISABLE_NATIVE_FRAGMENT", enabled ? "0" : "1");
             if (scalar) {
@@ -449,7 +516,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) _putenv_s("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1");
             if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
@@ -457,6 +524,7 @@ int main(int argc, char **argv)
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
+            if (compact) setenv("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1", 1);
             if (triangleBatch) setenv("OSMESA_DISABLE_TRIANGLE_BATCH", enabled ? "0" : "1", 1);
             if (nativeFragment) setenv("OSMESA_DISABLE_NATIVE_FRAGMENT", enabled ? "0" : "1", 1);
             if (scalar) {
@@ -466,7 +534,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) setenv("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1", 1);
             if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
@@ -488,7 +556,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch, trace, triangleBatch);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact, trace, triangleBatch || compact, compact);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -500,7 +568,7 @@ int main(int argc, char **argv)
                          * gather, emit, pruning, input plans, scalar decoding and native
                          * packet fusion keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch || compact ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))

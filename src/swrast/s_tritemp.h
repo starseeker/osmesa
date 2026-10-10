@@ -60,6 +60,8 @@
  *    TRIANGLE_BATCH  - accept a vertex array, optional index array and
  *                      vertex/index count instead of three vertex pointers
  *                      (requires FLT_EVAL_METHOD == 0)
+ *    TRIANGLE_COMPACT - batch records contain four window floats followed
+ *                       by four floats per active attribute in list order
  *
  * The following macro MUST be defined:
  *    RENDER_SPAN(span) - code to write a span of pixels.
@@ -149,22 +151,36 @@ do {								\
 #endif
 
 
+/* Keep ordinary templates on their exact SWvertex accesses. The packed
+ * shader instance changes only addressing, not coverage or arithmetic. */
+#ifdef TRIANGLE_COMPACT
+#define TRI_VERTEX GLfloat
+#define TRI_WIN(v) (v)
+#define TRI_ATTRIB(v, attr, a) ((v) + 4 * ((a) + 1))
+#define TRI_STRIDE (4 * (swrast->_NumActiveAttribs + 1))
+#else
+#define TRI_VERTEX SWvertex
+#define TRI_WIN(v) ((v)->win)
+#define TRI_ATTRIB(v, attr, a) ((v)->attrib[attr])
+#define TRI_STRIDE 1
+#endif
+
 #ifdef TRIANGLE_BATCH
 /* The caller supplies ordered, independently filled triangles.
  * Keep draw invariants and the rasterizer's stack frame outside the loop.
  * Rejections advance to the next triangle, never past a pending cleanup. */
-static void NAME(GLcontext *ctx, const SWvertex *vertices,
+static void NAME(GLcontext *ctx, const TRI_VERTEX *vertices,
                  const GLuint *elements, GLuint count)
 #define REJECT_TRIANGLE goto next_triangle
 #else
-static void NAME(GLcontext *ctx, const SWvertex *v0,
-		 const SWvertex *v1,
-		 const SWvertex *v2)
+static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
+		 const TRI_VERTEX *v1,
+		 const TRI_VERTEX *v2)
 #define REJECT_TRIANGLE return
 #endif
 {
     typedef struct {
-	const SWvertex *v0, *v1;   /* Y(v0) < Y(v1) */
+	const TRI_VERTEX *v0, *v1;   /* Y(v0) < Y(v1) */
 #if TRIANGLE_WALK_DOUBLE
 	GLdouble dx;	/* X(v1) - X(v0) */
 	GLdouble dy;	/* Y(v1) - Y(v0) */
@@ -196,16 +212,17 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 #endif
 #ifdef TRIANGLE_BATCH
     const GLfloat backfaceSign = swrast->_BackfaceSign;
+    const GLuint vertexStride = TRI_STRIDE;
     GLuint triangle;
     count -= count % 3;
     for (triangle = 0; triangle < count; triangle += 3) {
-    const SWvertex *v0 = vertices + (elements ? elements[triangle] : triangle);
-    const SWvertex *v1 = vertices + (elements ? elements[triangle + 1] : triangle + 1);
-    const SWvertex *v2 = vertices + (elements ? elements[triangle + 2] : triangle + 2);
+    const TRI_VERTEX *v0 = vertices + vertexStride * (elements ? elements[triangle] : triangle);
+    const TRI_VERTEX *v1 = vertices + vertexStride * (elements ? elements[triangle + 1] : triangle + 1);
+    const TRI_VERTEX *v2 = vertices + vertexStride * (elements ? elements[triangle + 2] : triangle + 2);
 #endif
     EdgeT eMaj = EDGET_INIT_ZERO, eTop = EDGET_INIT_ZERO, eBot = EDGET_INIT_ZERO;
     GLfloat oneOverArea = 0.0;
-    const SWvertex *vMin = NULL, *vMid = NULL, *vMax = NULL;  /* Y(vMin)<=Y(vMid)<=Y(vMax) */
+    const TRI_VERTEX *vMin = NULL, *vMid = NULL, *vMax = NULL;  /* Y(vMin)<=Y(vMid)<=Y(vMax) */
 #ifdef TRIANGLE_BATCH
     GLfloat bf = backfaceSign;
 #else
@@ -226,27 +243,27 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 
     /*
     printf("%s()\n", __func__);
-    printf("  %g, %g, %g\n", v0->win[0], v0->win[1], v0->win[2]);
-    printf("  %g, %g, %g\n", v1->win[0], v1->win[1], v1->win[2]);
-    printf("  %g, %g, %g\n", v2->win[0], v2->win[1], v2->win[2]);
+    printf("  %g, %g, %g\n", TRI_WIN(v0)[0], TRI_WIN(v0)[1], TRI_WIN(v0)[2]);
+    printf("  %g, %g, %g\n", TRI_WIN(v1)[0], TRI_WIN(v1)[1], TRI_WIN(v1)[2]);
+    printf("  %g, %g, %g\n", TRI_WIN(v2)[0], TRI_WIN(v2)[1], TRI_WIN(v2)[2]);
     */
     /*
-    ASSERT(v0->win[2] >= 0.0);
-    ASSERT(v1->win[2] >= 0.0);
-    ASSERT(v2->win[2] >= 0.0);
+    ASSERT(TRI_WIN(v0)[2] >= 0.0);
+    ASSERT(TRI_WIN(v1)[2] >= 0.0);
+    ASSERT(TRI_WIN(v2)[2] >= 0.0);
     */
     /* Compute fixed point x,y coords w/ half-pixel offsets and snapping.
      * And find the order of the 3 vertices along the Y axis.
      */
     {
 #if TRIANGLE_WALK_DOUBLE
-	const GLdouble fy0 = v0->win[1] - 0.5;
-	const GLdouble fy1 = v1->win[1] - 0.5;
-	const GLdouble fy2 = v2->win[1] - 0.5;
+	const GLdouble fy0 = TRI_WIN(v0)[1] - 0.5;
+	const GLdouble fy1 = TRI_WIN(v1)[1] - 0.5;
+	const GLdouble fy2 = TRI_WIN(v2)[1] - 0.5;
 #else
-	const GLfixed fy0 = FloatToFixed(v0->win[1] - 0.5F) & snapMask;
-	const GLfixed fy1 = FloatToFixed(v1->win[1] - 0.5F) & snapMask;
-	const GLfixed fy2 = FloatToFixed(v2->win[1] - 0.5F) & snapMask;
+	const GLfixed fy0 = FloatToFixed(TRI_WIN(v0)[1] - 0.5F) & snapMask;
+	const GLfixed fy1 = FloatToFixed(TRI_WIN(v1)[1] - 0.5F) & snapMask;
+	const GLfixed fy2 = FloatToFixed(TRI_WIN(v2)[1] - 0.5F) & snapMask;
 #endif
 	if (fy0 <= fy1) {
 	    if (fy1 <= fy2) {
@@ -324,13 +341,13 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 
 	/* fixed point X coords */
 #if TRIANGLE_WALK_DOUBLE
-	vMin_fx = vMin->win[0] + 0.5;
-	vMid_fx = vMid->win[0] + 0.5;
-	vMax_fx = vMax->win[0] + 0.5;
+	vMin_fx = TRI_WIN(vMin)[0] + 0.5;
+	vMid_fx = TRI_WIN(vMid)[0] + 0.5;
+	vMax_fx = TRI_WIN(vMax)[0] + 0.5;
 #else
-	vMin_fx = FloatToFixed(vMin->win[0] + 0.5F) & snapMask;
-	vMid_fx = FloatToFixed(vMid->win[0] + 0.5F) & snapMask;
-	vMax_fx = FloatToFixed(vMax->win[0] + 0.5F) & snapMask;
+	vMin_fx = FloatToFixed(TRI_WIN(vMin)[0] + 0.5F) & snapMask;
+	vMid_fx = FloatToFixed(TRI_WIN(vMid)[0] + 0.5F) & snapMask;
+	vMax_fx = FloatToFixed(TRI_WIN(vMax)[0] + 0.5F) & snapMask;
 #endif
     }
 
@@ -521,8 +538,8 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 #ifdef INTERP_Z
 	span.interpMask |= SPAN_Z;
 	{
-	    GLfloat eMaj_dz = vMax->win[2] - vMin->win[2];
-	    GLfloat eBot_dz = vMid->win[2] - vMin->win[2];
+	    GLfloat eMaj_dz = TRI_WIN(vMax)[2] - TRI_WIN(vMin)[2];
+	    GLfloat eBot_dz = TRI_WIN(vMid)[2] - TRI_WIN(vMin)[2];
 	    span.attrStepX[FRAG_ATTRIB_WPOS][2] = oneOverArea * (eMaj_dz * eBot.dy - eMaj.dy * eBot_dz);
 	    if (span.attrStepX[FRAG_ATTRIB_WPOS][2] > maxDepth || span.attrStepX[FRAG_ATTRIB_WPOS][2] < -maxDepth) {
 		/* probably a sliver triangle */
@@ -540,8 +557,8 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 #ifdef INTERP_W
 	span.interpMask |= SPAN_W;
 	{
-	    const GLfloat eMaj_dw = vMax->win[3] - vMin->win[3];
-	    const GLfloat eBot_dw = vMid->win[3] - vMin->win[3];
+	    const GLfloat eMaj_dw = TRI_WIN(vMax)[3] - TRI_WIN(vMin)[3];
+	    const GLfloat eBot_dw = TRI_WIN(vMid)[3] - TRI_WIN(vMin)[3];
 	    span.attrStepX[FRAG_ATTRIB_WPOS][3] = oneOverArea * (eMaj_dw * eBot.dy - eMaj.dy * eBot_dw);
 	    span.attrStepY[FRAG_ATTRIB_WPOS][3] = oneOverArea * (eMaj.dx * eBot_dw - eMaj_dw * eBot.dx);
 	}
@@ -550,7 +567,7 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	span.interpMask |= SPAN_FOG;
 	{
 #  ifdef INTERP_W
-	    const GLfloat wMax = vMax->win[3], wMin = vMin->win[3], wMid = vMid->win[3];
+	    const GLfloat wMax = TRI_WIN(vMax)[3], wMin = TRI_WIN(vMin)[3], wMid = TRI_WIN(vMid)[3];
 	    const GLfloat eMaj_dfog = vMax->attrib[FRAG_ATTRIB_FOGC][0] * wMax - vMin->attrib[FRAG_ATTRIB_FOGC][0] * wMin;
 	    const GLfloat eBot_dfog = vMid->attrib[FRAG_ATTRIB_FOGC][0] * wMid - vMin->attrib[FRAG_ATTRIB_FOGC][0] * wMin;
 #  else
@@ -695,16 +712,16 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 	span.interpMask |= (SPAN_TEXTURE | SPAN_VARYING);
 	{
 	    /* win[3] is 1/W */
-	    const GLfloat wMax = vMax->win[3], wMin = vMin->win[3], wMid = vMid->win[3];
+	    const GLfloat wMax = TRI_WIN(vMax)[3], wMin = TRI_WIN(vMin)[3], wMid = TRI_WIN(vMid)[3];
 	    ATTRIB_LOOP_BEGIN
-	    GLfloat eMaj_ds = vMax->attrib[attr][0] * wMax - vMin->attrib[attr][0] * wMin;
-	    GLfloat eBot_ds = vMid->attrib[attr][0] * wMid - vMin->attrib[attr][0] * wMin;
-	    GLfloat eMaj_dt = vMax->attrib[attr][1] * wMax - vMin->attrib[attr][1] * wMin;
-	    GLfloat eBot_dt = vMid->attrib[attr][1] * wMid - vMin->attrib[attr][1] * wMin;
-	    GLfloat eMaj_du = vMax->attrib[attr][2] * wMax - vMin->attrib[attr][2] * wMin;
-	    GLfloat eBot_du = vMid->attrib[attr][2] * wMid - vMin->attrib[attr][2] * wMin;
-	    GLfloat eMaj_dv = vMax->attrib[attr][3] * wMax - vMin->attrib[attr][3] * wMin;
-	    GLfloat eBot_dv = vMid->attrib[attr][3] * wMid - vMin->attrib[attr][3] * wMin;
+	    GLfloat eMaj_ds = TRI_ATTRIB(vMax, attr, a)[0] * wMax - TRI_ATTRIB(vMin, attr, a)[0] * wMin;
+	    GLfloat eBot_ds = TRI_ATTRIB(vMid, attr, a)[0] * wMid - TRI_ATTRIB(vMin, attr, a)[0] * wMin;
+	    GLfloat eMaj_dt = TRI_ATTRIB(vMax, attr, a)[1] * wMax - TRI_ATTRIB(vMin, attr, a)[1] * wMin;
+	    GLfloat eBot_dt = TRI_ATTRIB(vMid, attr, a)[1] * wMid - TRI_ATTRIB(vMin, attr, a)[1] * wMin;
+	    GLfloat eMaj_du = TRI_ATTRIB(vMax, attr, a)[2] * wMax - TRI_ATTRIB(vMin, attr, a)[2] * wMin;
+	    GLfloat eBot_du = TRI_ATTRIB(vMid, attr, a)[2] * wMid - TRI_ATTRIB(vMin, attr, a)[2] * wMin;
+	    GLfloat eMaj_dv = TRI_ATTRIB(vMax, attr, a)[3] * wMax - TRI_ATTRIB(vMin, attr, a)[3] * wMin;
+	    GLfloat eBot_dv = TRI_ATTRIB(vMid, attr, a)[3] * wMid - TRI_ATTRIB(vMin, attr, a)[3] * wMin;
 	    span.attrStepX[attr][0] = oneOverArea * (eMaj_ds * eBot.dy - eMaj.dy * eBot_ds);
 	    span.attrStepY[attr][0] = oneOverArea * (eMaj.dx * eBot_ds - eMaj_ds * eBot.dx);
 	    span.attrStepX[attr][1] = oneOverArea * (eMaj_dt * eBot.dy - eMaj.dy * eBot_dt);
@@ -875,7 +892,7 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 		}
 
 		if (setupLeft && eLeft->lines > 0) {
-		    const SWvertex *vLower = eLeft->v0;
+		    const TRI_VERTEX *vLower = eLeft->v0;
 #if TRIANGLE_WALK_DOUBLE
 		    const GLdouble fsy = eLeft->fsy;
 		    const GLdouble fsx = eLeft->fsx;
@@ -938,7 +955,7 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 
 #ifdef INTERP_Z
 		    {
-			GLfloat z0 = vLower->win[2];
+			GLfloat z0 = TRI_WIN(vLower)[2];
 			if (depthBits <= 16) {
 			    /* interpolate fixed-pt values */
 			    GLfloat tmp = (z0 * FIXED_SCALE
@@ -972,12 +989,12 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 		    }
 #endif
 #ifdef INTERP_W
-		    wLeft = vLower->win[3] + (span.attrStepX[FRAG_ATTRIB_WPOS][3] * adjx + span.attrStepY[FRAG_ATTRIB_WPOS][3] * adjy) * (1.0F/FIXED_SCALE);
+		    wLeft = TRI_WIN(vLower)[3] + (span.attrStepX[FRAG_ATTRIB_WPOS][3] * adjx + span.attrStepY[FRAG_ATTRIB_WPOS][3] * adjy) * (1.0F/FIXED_SCALE);
 		    dwOuter = span.attrStepY[FRAG_ATTRIB_WPOS][3] + dxOuter * span.attrStepX[FRAG_ATTRIB_WPOS][3];
 #endif
 #ifdef INTERP_FOG
 #  ifdef INTERP_W
-		    fogLeft = vLower->attrib[FRAG_ATTRIB_FOGC][0] * vLower->win[3] + (span.attrStepX[FRAG_ATTRIB_FOGC][0] * adjx + span.attrStepY[FRAG_ATTRIB_FOGC][0] * adjy) * (1.0F/FIXED_SCALE);
+		    fogLeft = vLower->attrib[FRAG_ATTRIB_FOGC][0] * TRI_WIN(vLower)[3] + (span.attrStepX[FRAG_ATTRIB_FOGC][0] * adjx + span.attrStepY[FRAG_ATTRIB_FOGC][0] * adjy) * (1.0F/FIXED_SCALE);
 #  else
 		    fogLeft = vLower->attrib[FRAG_ATTRIB_FOGC][0] + (span.attrStepX[FRAG_ATTRIB_FOGC][0] * adjx + span.attrStepY[FRAG_ATTRIB_FOGC][0] * adjy) * (1.0F/FIXED_SCALE);
 #  endif
@@ -1095,11 +1112,11 @@ static void NAME(GLcontext *ctx, const SWvertex *v0,
 #endif
 #ifdef INTERP_ATTRIBS
 		    ATTRIB_LOOP_BEGIN
-		    const GLfloat invW = vLower->win[3];
-		    const GLfloat s0 = vLower->attrib[attr][0] * invW;
-		    const GLfloat t0 = vLower->attrib[attr][1] * invW;
-		    const GLfloat u0 = vLower->attrib[attr][2] * invW;
-		    const GLfloat v0 = vLower->attrib[attr][3] * invW;
+		    const GLfloat invW = TRI_WIN(vLower)[3];
+		    const GLfloat s0 = TRI_ATTRIB(vLower, attr, a)[0] * invW;
+		    const GLfloat t0 = TRI_ATTRIB(vLower, attr, a)[1] * invW;
+		    const GLfloat u0 = TRI_ATTRIB(vLower, attr, a)[2] * invW;
+		    const GLfloat v0 = TRI_ATTRIB(vLower, attr, a)[3] * invW;
 		    attrLeft[a][0] = s0 + (span.attrStepX[attr][0] * adjx + span.attrStepY[attr][0] * adjy) * (1.0F/FIXED_SCALE);
 		    attrLeft[a][1] = t0 + (span.attrStepX[attr][1] * adjx + span.attrStepY[attr][1] * adjy) * (1.0F/FIXED_SCALE);
 		    attrLeft[a][2] = u0 + (span.attrStepX[attr][2] * adjx + span.attrStepY[attr][2] * adjy) * (1.0F/FIXED_SCALE);
@@ -1381,6 +1398,11 @@ next_triangle:
 }
 
 #undef TRIANGLE_BATCH
+#undef TRIANGLE_COMPACT
+#undef TRI_VERTEX
+#undef TRI_WIN
+#undef TRI_ATTRIB
+#undef TRI_STRIDE
 #undef REJECT_TRIANGLE
 #undef SETUP_CODE
 #undef CLEANUP_CODE

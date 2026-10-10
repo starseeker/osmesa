@@ -240,13 +240,21 @@ static void
 render_triangle_batch(GLcontext *ctx, GLuint start, GLuint end, GLuint flags)
 {
     TNLcontext *tnl = TNL_CONTEXT(ctx);
+    const SScontext *swsetup = SWSETUP_CONTEXT(ctx);
     const GLuint *elements = tnl->vb.Elts;
-    const SWvertex *vertices = SWSETUP_CONTEXT(ctx)->verts;
+    const SWvertex *vertices = swsetup->verts;
     (void) flags;
     tnl->Driver.Render.PrimitiveNotify(ctx, GL_TRIANGLES);
     if (elements)
         elements += start;
-    else
+    if (swsetup->CompactVertices) {
+        const GLfloat *packed = (const GLfloat *)tnl->clipspace.vertex_buf;
+        if (!elements)
+            packed += start * (tnl->clipspace.vertex_size / sizeof(GLfloat));
+        _swrast_CompactTriangleBatch(ctx, packed, elements, end - start);
+        return;
+    }
+    if (!elements)
         vertices += start;
     _swrast_TriangleBatch(ctx, vertices, elements, end - start);
 }
@@ -258,6 +266,8 @@ void _swsetup_trifuncs_init(GLcontext *ctx)
     GLuint i;
 
     swsetup->TriangleBatchDisabled = disabled && disabled[0] && disabled[0] != '0';
+    disabled = getenv("OSMESA_DISABLE_COMPACT_VERTICES");
+    swsetup->CompactVerticesDisabled = disabled && disabled[0] && disabled[0] != '0';
     /* Context-local tables leave all other primitive assembly unchanged.
      * The TNL clipper also submits ordered runs of unclipped triangles. */
     for (i = 0; i <= GL_POLYGON; ++i) {

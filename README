@@ -5206,6 +5206,101 @@ a nonindexed gain. The batch interface provides a modest dense-scene
 improvement and a place for compact vertex preparation; it does not
 remove the remaining coverage, interpolation or shader arithmetic costs.
 
+Compact GLSL vertex records
+
+Eligible GLSL triangle lists now emit packed float records directly from
+TNL: four window-coordinate floats followed by four floats per active
+fragment attribute, in the rasterizer's active-list order. No second copy
+or per-draw allocation is needed. The existing maximum-size allocation is
+retained, but the emitted working set is smaller: the dense Obol normal
+scene uses a 48-byte stride instead of the usual 352-byte SWvertex stride.
+The shared triangle template changes vertex addressing only; coverage,
+interpolation arithmetic and ordered span/framebuffer operations remain
+the same.
+
+Layout selection happens after render-start input preparation and before
+vertex emission. Its cached map follows the actual live input set, so
+uniform changes can shrink and expand the record without relinking a
+program. Returning to an ordinary consumer reinstalls the full layout,
+even when the producer's input bitset is otherwise unchanged. Rasterizer
+selection also happens before emission, respecting the normal chooser;
+fragment programs do not need the separate-specular validation wrapper.
+
+The packed path requires standard float evaluation, the shader triangle
+rasterizer, unclipped GL_TRIANGLES lists and ordinary filled setup. Other
+primitive modes, clipping, polygon offset, two-sided setup, legacy
+color/fog consumers and other rasterizers retain full SWvertices. The
+ordinary per-triangle path gains no vertex-size increase or range check.
+OSMESA_DISABLE_COMPACT_VERTICES=1 restores ordinary records while leaving
+ordered triangle batching enabled. The implementation is portable C and
+works independently of the optional JIT.
+
+The direct edge-walker fixture compares full and packed records for
+631,776 shader geometry cases across fixed/double walkers and all three
+color widths, in addition to the existing 631,776 full-format cases.
+It checks exact span/interpolation bits, cleanup counts, indexed and
+consecutive records, nonconsecutive attributes, zero active attributes,
+and incomplete batches. Another 120,000 comparisons cover all four
+rounding modes. The x87 fixtures pass with individual calls; compiling
+the production rasterizer with extended evaluation omits both shared-frame
+batch loops and retains the ordinary fallback.
+
+Public comparisons alternate input liveness, clipping, indexed arrays,
+nonzero array starts, immediate draws, strips, fans, quads and polygon
+offset, checking exact byte/float colors, depth, stencil and sample counts.
+Debugger checks confirm both indexed and consecutive packed draws, with
+16-, 32- and 48-byte records, and no packed calls when disabled. Clang
+compiles the changed files; all 1,007 exports remain unchanged. Valgrind
+finds no errors or leaks in the extended edge-walker fixture.
+
+All 189 JIT and 141 non-JIT tests pass, as do 66 targeted ASan/UBSan
+checks. Seven saved-parent/current trace pairs preserve 262,080 draw hashes
+and 1,092 sample counts. All 96 consumer images match the preceding stages.
+Obol passes 474 tests with six skips under both automatic selection and
+native-fragment-fusion-disabled execution.
+
+The same-process paired consumer alternates packed and ordinary records
+on CPU 5 of the i7-8700K, GCC 13.3 at -O3, 512x512, three warmups and
+64 pairs per workload. It measures rendering-thread CPU time and compares
+every frame outside the timed region. Builds, tests, debuggers and other
+measurements finish first. Median within-pair time reductions are:
+
+Workload / grid                          Paired CPU-time reduction
+--------------------------------------- -------------------------
+GLSL normal / native / 128                                   4.30%
+GLSL face / native / 128                                     3.15%
+GLSL normal / SSE2 / 128                                     1.88%
+GLSL normal / native / 256                                   7.26%
+GLSL normal / native / 512                                   6.65%
+
+A separate 128-pair dense native-normal check gives 4.40% less CPU time,
+with 122 pairs faster. Small native-normal frames stay near parity in the
+first run (0.16% more time); small SSE2 frames use 1.85% less time. The
+classic-unlit and primary-color GLSL controls do not use packed records;
+their paired changes are 0.03% more and 0.86% less time. Those controls do
+not establish an improvement from this stage.
+
+Nonindexed fragment_bench runs use the same CPU, resolution and warmups,
+with 64 pairs for each of six workloads. Dense normal/face frames use
+4.43%/2.08% less CPU time. Two-triangle controls vary within 0.7% of parity.
+Dense unlit initially uses 2.17% more time, but three further 128-pair runs
+vary from 0.18% more to 0.53% less time, without a persistent regression or
+an established improvement. All 2,944 paired frames across the consumer,
+nonindexed controls and follow-up runs match exactly.
+
+Six alternating whole-process repetitions compare fce26d3, current and
+current-with-compaction-disabled, using fifteen timed frames and the same
+CPU/resolution/warmups. All 162 hashes and nine sets of three saved images
+match. Native normal medians at grids 128/256/512 change from
+41.81/48.66/49.63 ms to 39.60/45.83/46.08 ms; face at 128 changes from
+49.68 to 47.48 ms. Native normal process cycles fall 4.97%/7.33%/6.74%,
+and face cycles fall 4.54%. Process instruction counts stay within 0.31%
+of the parent across these workloads: this change reduces the working
+set and changes addressing, rather than removing much arithmetic.
+Counters include startup, probes and warmups. Disabled controls and small
+frames still show host variation, so these medians do not imply a general
+improvement on every workload or architecture.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -5218,8 +5313,9 @@ The next stages should address the costs the measurements leave exposed:
   Indexed splitting now retains more nearby vertices and mixes index bits
   to avoid repeated copies/transforms on regular mesh strides.
   Constant attributes and common viewport transforms are prepared once
-  per emitter call. Component-level liveness and more compact vertex
-  layouts remain opportunities. Preserve
+  per emitter call. Eligible shader triangle lists now use packed vertex
+  records. Component-level liveness and extending that contract to other
+  raster/setup paths remain opportunities. Preserve
   built-in outputs and potentially read inputs when relative addressing is
   present.
 * Reduce legacy-VM branch and fetch overhead. Its generated code remains

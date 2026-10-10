@@ -893,7 +893,54 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #define SETUP_CODE span.interpMask |= SPAN_RGBA;
 #define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
+
+#define NAME compact_shader_triangle_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE span.interpMask |= SPAN_RGBA;
+#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#include "s_tritemp.h"
 #endif
+
+GLboolean
+_swrast_PrepareCompactTriangles(GLcontext *ctx)
+{
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    if (!ctx->Shader.CurrentProgram || !ctx->FragmentProgram._Current ||
+        ctx->RenderMode != GL_RENDER)
+        return GL_FALSE;
+    /* Selection must precede vertex emission: the validation trampoline
+     * expects full SWvertices. Fragment programs cannot need its separate
+     * specular wrapper. Respect the driver's ordinary rasterizer chooser. */
+    _swrast_validate_derived(ctx);
+    if (swrast->Triangle != shader_triangle)
+        swrast->choose_triangle(ctx);
+    return swrast->Triangle == shader_triangle;
+#else
+    (void) ctx;
+    return GL_FALSE;
+#endif
+}
+
+void
+_swrast_CompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
+                            const GLuint *elements, GLuint count)
+{
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+    ASSERT(SWRAST_CONTEXT(ctx)->Triangle == shader_triangle);
+    compact_shader_triangle_batch(ctx, vertices, elements, count);
+#else
+    (void) ctx;
+    (void) vertices;
+    (void) elements;
+    (void) count;
+    ASSERT(0); /* Preparation rejects unsupported float evaluation. */
+#endif
+}
 
 void
 _swrast_TriangleBatch(GLcontext *ctx, const SWvertex *vertices,

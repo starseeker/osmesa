@@ -42,6 +42,8 @@ typedef struct {
     tnl_render_func prim_tab_verts[GL_POLYGON + 1];
     tnl_render_func prim_tab_elts[GL_POLYGON + 1];
     GLboolean TriangleBatchDisabled;
+    GLboolean CompactVerticesDisabled;
+    GLboolean CompactVertices;
 } SScontext;
 
 #define SWSETUP_CONTEXT(ctx) ((SScontext *)ctx->swsetup_context)

@@ -102,8 +102,72 @@ do {						\
 } while (0)
 
 
+/* Compact records are consumed only by the shader batch rasterizer. Decide
+ * once before emission, after render_start has prepared input liveness.
+ * Clipping and the other primitive/setup callbacks still index SWvertex
+ * arrays, so a buffer that can reach any of them keeps the ordinary format.
+ */
+static GLboolean
+setup_compact_vertex_format(GLcontext *ctx)
+{
+    TNLcontext *tnl = TNL_CONTEXT(ctx);
+    const struct vertex_buffer *VB = &tnl->vb;
+    SScontext *swsetup = SWSETUP_CONTEXT(ctx);
+    const SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct tnl_attr_map map[_TNL_ATTRIB_MAX];
+    DECLARE_RENDERINPUTS(inputs);
+    GLuint i, count;
+
+    if (swsetup->CompactVerticesDisabled || VB->ClipOrMask ||
+        !ctx->Shader.CurrentProgram || !ctx->FragmentProgram._Current ||
+        ctx->RenderMode != GL_RENDER ||
+        tnl->Driver.Render.PrimTabVerts != swsetup->prim_tab_verts ||
+        tnl->Driver.Render.PrimTabElts != swsetup->prim_tab_elts)
+        return GL_FALSE;
+    for (i = 0; i < VB->PrimitiveCount; ++i)
+        if (VB->Primitive[i].mode != GL_TRIANGLES)
+            return GL_FALSE;
+
+    RENDERINPUTS_ZERO(inputs);
+    RENDERINPUTS_SET(inputs, _TNL_ATTRIB_POS);
+    map[0].attrib = _TNL_ATTRIB_POS;
+    map[0].format = EMIT_4F_VIEWPORT;
+    map[0].offset = 0;
+    count = swrast->_NumActiveAttribs + 1;
+    for (i = 1; i < count; ++i) {
+        const GLuint attr = swrast->_ActiveAttribs[i - 1];
+        GLuint source;
+        if (attr >= FRAG_ATTRIB_VAR0 && attr < FRAG_ATTRIB_MAX)
+            source = _TNL_ATTRIB_GENERIC(attr - FRAG_ATTRIB_VAR0);
+        else if (attr >= FRAG_ATTRIB_TEX0 && attr < FRAG_ATTRIB_VAR0)
+            source = _TNL_ATTRIB_TEX(attr - FRAG_ATTRIB_TEX0);
+        else
+            return GL_FALSE;
+        if (!RENDERINPUTS_TEST(tnl->render_inputs_bitset, source))
+            return GL_FALSE;
+        RENDERINPUTS_SET(inputs, source);
+        map[i].attrib = source;
+        map[i].format = EMIT_4F;
+        map[i].offset = i * 4 * sizeof(GLfloat);
+    }
+    if (!_swrast_PrepareCompactTriangles(ctx))
+        return GL_FALSE;
+
+    /* The active set can change with uniforms, even without NewState or a
+     * change to the vertex program's exports. Cache the actual packed map. */
+    if (!swsetup->CompactVertices ||
+        !RENDERINPUTS_EQUAL(inputs, swsetup->last_index_bitset)) {
+        _tnl_install_attrs(ctx, map, count, ctx->Viewport._WindowMap.m,
+                           count * 4 * sizeof(GLfloat));
+        RENDERINPUTS_COPY(swsetup->last_index_bitset, inputs);
+    }
+    swsetup->CompactVertices = GL_TRUE;
+    return GL_TRUE;
+}
+
+
 /**
- * Tell the tnl module how to build SWvertex objects for swrast.
+ * Tell the tnl module how to build vertex records for swrast.
  * We'll build the map[] array with that info and pass it to
  * _tnl_install_attrs().
  */
@@ -116,13 +180,17 @@ setup_vertex_format(GLcontext *ctx)
     DECLARE_RENDERINPUTS(index_bitset);
     GLuint varying;
 
+    if (setup_compact_vertex_format(ctx))
+        return;
+
     RENDERINPUTS_COPY(index_bitset, tnl->render_inputs_bitset);
     if (swrast->_FragmentInputsPruned)
         for (varying = 0; varying < MAX_VARYING; ++varying)
             if (!(swrast->_FragmentInputsRead & FRAG_BIT_VAR(varying)))
                 RENDERINPUTS_CLEAR(index_bitset, _TNL_ATTRIB_GENERIC(varying));
 
-    if (!RENDERINPUTS_EQUAL(index_bitset, swsetup->last_index_bitset)) {
+    if (swsetup->CompactVertices ||
+        !RENDERINPUTS_EQUAL(index_bitset, swsetup->last_index_bitset)) {
 	struct tnl_attr_map map[_TNL_ATTRIB_MAX];
 	int e = 0;
 	GLuint i;
@@ -172,6 +240,7 @@ setup_vertex_format(GLcontext *ctx)
 
 	RENDERINPUTS_COPY(swsetup->last_index_bitset, index_bitset);
     }
+    swsetup->CompactVertices = GL_FALSE;
 }
 
 

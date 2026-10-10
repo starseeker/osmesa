@@ -169,6 +169,17 @@ extern void
 _swrast_TriangleBatch(GLcontext *ctx, const SWvertex *vertices,
                       const GLuint *elements, GLuint count);
 
+/* Internal packed batch contract: window XYZW followed by the active
+ * generic/texture attributes, each four floats, in swrast list order.
+ * Prepare after render_start and before vertex emission; a false result
+ * requires ordinary SWvertices and submission. */
+extern GLboolean
+_swrast_PrepareCompactTriangles(GLcontext *ctx);
+
+extern void
+_swrast_CompactTriangleBatch(GLcontext *ctx, const GLfloat *vertices,
+                            const GLuint *elements, GLuint count);
+
 extern void
 _swrast_Quad(GLcontext *ctx,
 	     const SWvertex *v0, const SWvertex *v1,

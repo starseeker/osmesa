@@ -16,7 +16,7 @@
 
 static GLuint reference[64][80];
 static GLuint rows, referenceRows, setups, cleanups;
-static GLboolean checking, failed;
+static GLboolean checking, failed, shaderOnly;
 
 static void
 record_span(GLcontext *ctx, const SWspan *span)
@@ -31,19 +31,24 @@ record_span(GLcontext *ctx, const SWspan *span)
      * compare unused span fields or structure padding. */
 #define SAVE(field) do { memcpy(values + used++, &span->field, sizeof(GLuint)); } while (0)
     SAVE(x); SAVE(y); SAVE(end); SAVE(facing); SAVE(interpMask);
-    SAVE(z); SAVE(zStep); SAVE(index); SAVE(indexStep);
-    SAVE(red); SAVE(redStep); SAVE(green); SAVE(greenStep);
-    SAVE(blue); SAVE(blueStep); SAVE(alpha); SAVE(alphaStep);
-    SAVE(specRed); SAVE(specRedStep); SAVE(specGreen); SAVE(specGreenStep);
-    SAVE(specBlue); SAVE(specBlueStep);
+    SAVE(z); SAVE(zStep);
+    if (!shaderOnly) {
+        SAVE(index); SAVE(indexStep);
+        SAVE(red); SAVE(redStep); SAVE(green); SAVE(greenStep);
+        SAVE(blue); SAVE(blueStep); SAVE(alpha); SAVE(alphaStep);
+        SAVE(specRed); SAVE(specRedStep); SAVE(specGreen); SAVE(specGreenStep);
+        SAVE(specBlue); SAVE(specBlueStep);
+    }
     SAVE(attrStart[FRAG_ATTRIB_WPOS][3]);
     SAVE(attrStepX[FRAG_ATTRIB_WPOS][3]);
     SAVE(attrStepY[FRAG_ATTRIB_WPOS][3]);
     SAVE(attrStepX[FRAG_ATTRIB_WPOS][2]);
     SAVE(attrStepY[FRAG_ATTRIB_WPOS][2]);
-    SAVE(attrStart[FRAG_ATTRIB_FOGC][0]);
-    SAVE(attrStepX[FRAG_ATTRIB_FOGC][0]);
-    SAVE(attrStepY[FRAG_ATTRIB_FOGC][0]);
+    if (!shaderOnly) {
+        SAVE(attrStart[FRAG_ATTRIB_FOGC][0]);
+        SAVE(attrStepX[FRAG_ATTRIB_FOGC][0]);
+        SAVE(attrStepY[FRAG_ATTRIB_FOGC][0]);
+    }
     for (a = 0; a < swrast->_NumActiveAttribs; ++a) {
         const GLuint attr = swrast->_ActiveAttribs[a];
         for (c = 0; c < 4; ++c) {
@@ -124,10 +129,62 @@ record_span(GLcontext *ctx, const SWspan *span)
 #include "swrast/s_tritemp.h"
 #endif
 
+/* Shader-only walkers compare identical arithmetic across full records
+ * and packed float arrays, including nonconsecutive attributes. */
+#undef TRIANGLE_WALK_DOUBLE
+#define TRIANGLE_WALK_DOUBLE 0
+#define NAME fixed_shader_triangle
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME fixed_compact_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+#endif
+
+#undef TRIANGLE_WALK_DOUBLE
+#define TRIANGLE_WALK_DOUBLE 1
+#define NAME double_shader_triangle
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+#define NAME double_compact_batch
+#define TRIANGLE_BATCH 1
+#define TRIANGLE_COMPACT 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+#endif
+
+typedef void (*compact_func)(GLcontext *, const GLfloat *, const GLuint *, GLuint);
 typedef void (*batch_func)(GLcontext *, const SWvertex *, const GLuint *, GLuint);
 
 static int
-compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch, const GLfloat xy[6],
+compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
+        compact_func compact, const GLfloat xy[6],
         GLuint permutation, GLuint variant)
 {
     static const GLuint order[6][3] = {
@@ -137,12 +194,15 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch, const GLfloa
     SWcontext *swrast = SWRAST_CONTEXT(ctx);
     static const GLuint elements[14] = {0, 0, 0, 0, 1, 2, 2, 2, 2, 2, 1, 0, 99, 99};
     SWvertex vertices[3], consecutive[14];
+    GLfloat packed[3 * 16], consecutivePacked[14 * 16];
+    GLuint stride;
     GLuint i, a, c, side, referenceSetups = 0;
     memset(vertices, 0, sizeof(vertices));
     ctx->Light.ShadeModel = variant & 1 ? GL_FLAT : GL_SMOOTH;
     ctx->DrawBuffer->Visual.depthBits = variant & 2 ? 16 : 24;
     ctx->DrawBuffer->_DepthMaxF = variant & 2 ? 65535.0f : 16777215.0f;
     swrast->_NumActiveAttribs = (variant >> 3) & 3;
+    stride = 4 * (1 + swrast->_NumActiveAttribs);
     for (i = 0; i < 3; ++i) {
         const GLuint v = order[permutation][i];
         vertices[i].win[0] = xy[2*v];
@@ -169,14 +229,30 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch, const GLfloa
      * same span scratch for both covered triangles, exposing stale fields. */
     for (i = 0; i < 12; ++i) consecutive[i] = vertices[elements[i]];
     memset(consecutive + 12, 0xff, 2 * sizeof(SWvertex));
+    if (compact) {
+        for (i = 0; i < 3; ++i) {
+            memcpy(packed + i * stride, vertices[i].win, 4 * sizeof(GLfloat));
+            for (a = 0; a < swrast->_NumActiveAttribs; ++a)
+                memcpy(packed + i * stride + 4 * (a + 1),
+                       vertices[i].attrib[swrast->_ActiveAttribs[a]],
+                       4 * sizeof(GLfloat));
+        }
+        for (i = 0; i < 12; ++i)
+            memcpy(consecutivePacked + i * stride, packed + elements[i] * stride,
+                   stride * sizeof(GLfloat));
+        memset(consecutivePacked + 12 * stride, 0xff, 2 * stride * sizeof(GLfloat));
+    }
     failed = GL_FALSE;
-    for (side = 0; side < (batch ? 6u : 2u); ++side) {
+    for (side = 0; side < (batch || compact ? 6u : 2u); ++side) {
         swrast->FinalRowSkipDisabled = !(side & 1);
         checking = side;
         rows = setups = cleanups = 0;
         if (side < 2) {
             triangle(ctx, vertices, vertices + 1, vertices + 2);
             triangle(ctx, vertices + 2, vertices + 1, vertices);
+        } else if (compact) {
+            compact(ctx, side < 4 ? packed : consecutivePacked,
+                    side < 4 ? elements : NULL, 12 + variant % 3);
         } else if (side < 4) {
             batch(ctx, vertices, elements, 12 + variant % 3);
         } else {
@@ -211,11 +287,14 @@ int main(void)
         {0, 0, 4, 2, 1, 8},
         {0, 0, 1, 1, 2, 2}
     };
-    static const swrast_tri_func triangles[] = {fixed_triangle, double_triangle};
+    static const swrast_tri_func triangles[] = {fixed_triangle, double_triangle,
+                                               fixed_shader_triangle, double_shader_triangle};
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
-    static const batch_func batches[] = {fixed_triangle_batch, double_triangle_batch};
+    static const batch_func batches[] = {fixed_triangle_batch, double_triangle_batch, NULL, NULL};
+    static const compact_func compacts[] = {NULL, NULL, fixed_compact_batch, double_compact_batch};
 #else
-    static const batch_func batches[] = {NULL, NULL};
+    static const batch_func batches[] = {NULL, NULL, NULL, NULL};
+    static const compact_func compacts[] = {NULL, NULL, NULL, NULL};
 #endif
     uint32_t state = UINT32_C(0x14ac9563);
     GLuint mode, shape, x, y, permutation, i;
@@ -225,11 +304,13 @@ int main(void)
     swrast._ActiveAttribs[0] = FRAG_ATTRIB_TEX0;
     swrast._ActiveAttribs[1] = FRAG_ATTRIB_VAR0;
     swrast._ActiveAttribs[2] = FRAG_ATTRIB_VAR0 + 3;
-    for (mode = 0; mode < 2; ++mode) {
+    for (mode = 0; mode < 4; ++mode) {
         GLuint cases = 0;
+        shaderOnly = mode >= 2;
         for (i = 0; i < 3; ++i) {
             rows = setups = cleanups = 0;
             if (batches[mode]) batches[mode](&ctx, NULL, NULL, i);
+            if (compacts[mode]) compacts[mode](&ctx, NULL, NULL, i);
             if (rows || setups || cleanups) return 1;
         }
         /* Boundary translations and all windings include empty bottom or
@@ -243,7 +324,7 @@ int main(void)
                             xy[2*i] = shapes[shape][2*i] + x/16.0f - .75f;
                             xy[2*i+1] = shapes[shape][2*i+1] + y/16.0f - .75f;
                         }
-                        if (compare(&ctx, triangles[mode], batches[mode], xy, permutation, cases % 32)) return 1;
+                        if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], xy, permutation, cases % 32)) return 1;
                         ++cases;
                     }
         for (i = 0; i < 50000; ++i) {
@@ -254,12 +335,12 @@ int main(void)
                 xy[c] = (GLfloat) ((state >> 8) & 1023) / 64.0f - 2.0f;
             }
             swrast._BackfaceCullSign = (GLfloat) ((GLint) (i % 3) - 1);
-            if (compare(&ctx, triangles[mode], batches[mode], xy, i % 6, i % 32)) return 1;
+            if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], xy, i % 6, i % 32)) return 1;
             ++cases;
         }
         swrast._BackfaceCullSign = 0.0f;
-        printf("%s: %u exact interpolated span streams matched\n",
-               mode ? "double" : "fixed", cases);
+        printf("%s%s: %u exact interpolated span streams matched\n",
+               shaderOnly ? "shader " : "", mode & 1 ? "double" : "fixed", cases);
     }
     return 0;
 }
