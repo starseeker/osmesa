@@ -1,0 +1,365 @@
+/* SPDX-License-Identifier: MIT
+ * Compare generated interpolation with the production C adapter. Reuse the
+ * snapshot fixture's program factory so this exercises real uniform guards,
+ * analytic derivatives, kernel caching and the ordinary shader entry too.
+ */
+#define main snapshot_fixture_main
+#include "fragment_snapshot_test.c"
+#undef main
+#include <fenv.h>
+
+typedef GLboolean (*span_call)(const struct gl_program_fast *,
+    const struct gl_fragment_span_inputs *, const GLubyte *, GLuint, GLfloat (*)[4]);
+static span_call volatile reference_span = fast_execute_interpolated_fragment_span;
+static span_call volatile generated_span = _mesa_execute_interpolated_fragment_span;
+
+static void (*native_entry)(GLfloat (*)[4],
+    const struct mesa_kernel_span_packet *, GLfloat (*)[4]);
+static GLuint native_calls;
+
+static void
+count_native_call(GLfloat (*values)[4], const struct mesa_kernel_span_packet *packet,
+                  GLfloat (*colors)[4])
+{
+    ++native_calls;
+    native_entry(values, packet, colors);
+}
+
+struct span_image {
+    GLuint before[8];
+    GLfloat colors[513][4];
+    GLuint after[8];
+};
+
+static void
+span_planes(GLfloat start[][4], GLfloat dx[][4], GLfloat dy[][4],
+            GLubyte *mask, GLuint count, GLuint qcase, GLuint phase, GLuint pattern)
+{
+    static const GLfloat q[] = {1, 1, -0.0f, 1e-37f, 1e37f, 1, -1};
+    static const GLfloat dq[] = {0, .03125f, 0, -1e-39f, 1e35f, -.0375f, .0625f};
+    /* Additional reciprocal-W planes test exceptional values independently
+     * in Q, dQ/dx and dQ/dy. Payloads must survive exactly, not just as NaNs. */
+    static const GLuint exceptional_q[][3] = {
+        {0x7fc12345u, 0x3d000000u, 0xbc800000u},
+        {0x7f812345u, 0x3d000000u, 0xbc800000u},
+        {0x7f800000u, 0x3d000000u, 0xbc800000u},
+        {0xff800000u, 0x3d000000u, 0xbc800000u},
+        {0x3f800000u, 0x7fc54321u, 0xbc800000u},
+        {0x3f800000u, 0x7f854321u, 0xbc800000u},
+        {0x3f800000u, 0x7f800000u, 0xbc800000u},
+        {0x3f800000u, 0x3d000000u, 0x7fc54321u},
+        {0x3f800000u, 0x3d000000u, 0x7f854321u},
+        {0, 0, 0xbc800000u}
+    };
+    static const GLuint exceptional_numerator[][3] = {
+        {0, 0, 0},
+        {0x7fc12345u, 0x7fc54321u, 0x3f000000u},
+        {0x7f812345u, 0x3e000000u, 0x7f854321u},
+        {0x7f800000u, 0xff800000u, 0x80000000u},
+        {0xffc12345u, 0x7fc54321u, 0x7f800000u},
+        {1, 0x80000001u, 0x007fffffu},
+        {0x80000000u, 0, 0x80000000u}
+    };
+    GLuint a, c, i;
+    memset(start, 0, FRAG_ATTRIB_MAX * sizeof(*start));
+    memset(dx, 0, FRAG_ATTRIB_MAX * sizeof(*dx));
+    memset(dy, 0, FRAG_ATTRIB_MAX * sizeof(*dy));
+    if (qcase < 7) {
+        start[FRAG_ATTRIB_WPOS][3] = q[qcase];
+        dx[FRAG_ATTRIB_WPOS][3] = dq[qcase];
+        dy[FRAG_ATTRIB_WPOS][3] = -.015625f;
+    } else {
+        const GLuint *bits = exceptional_q[qcase - 7];
+        memcpy(&start[FRAG_ATTRIB_WPOS][3], bits, sizeof(GLfloat));
+        memcpy(&dx[FRAG_ATTRIB_WPOS][3], bits + 1, sizeof(GLfloat));
+        memcpy(&dy[FRAG_ATTRIB_WPOS][3], bits + 2, sizeof(GLfloat));
+    }
+    for (a = FRAG_ATTRIB_VAR0; a < FRAG_ATTRIB_VAR0 + 2; ++a)
+        for (c = 0; c < 4; ++c) {
+            start[a][c] = .125f * (a + c + 1);
+            dx[a][c] = c == 0 ? 0 : .03125f * (c + 1);
+            dy[a][c] = -.0625f * (c + 1);
+            if (phase) {
+                const GLuint *bits = exceptional_numerator[phase];
+                memcpy(&start[a][c], bits, sizeof(GLfloat));
+                memcpy(&dx[a][c], bits + 1, sizeof(GLfloat));
+                memcpy(&dy[a][c], bits + 2, sizeof(GLfloat));
+            }
+        }
+    if (!phase) start[FRAG_ATTRIB_VAR0][0] = -0.0f;
+    for (i = 0; i < count; ++i)
+        mask[i] = pattern == 0 ? 1 : pattern == 1 ? 0 :
+            pattern == 2 ? i % 3 != 0 : pattern == 3 ? i >= 4 : i + 1 < count;
+}
+
+static int
+compare_spans(struct source_program *source)
+{
+    static const GLuint counts[] = {0, 1, 2, 3, 4, 5, 7, 15, 16, 17, 32, 33, 97, 512, 513};
+    static const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    struct gl_program_fast *program = source->fast;
+    const size_t bytes = program->kernel->count * sizeof(*program->kernelValues);
+    GLfloat (*saved)[4] = (GLfloat (*)[4]) malloc(bytes);
+    GLfloat (*expected)[4] = (GLfloat (*)[4]) malloc(bytes);
+    GLuint r, ftz, epoch, phase, q, pattern, n, total = 0;
+    CHECK(saved && expected);
+    for (r = 0; r < 4; ++r)
+        for (ftz = 0; ftz < 2; ++ftz) {
+            CHECK(!fesetround(rounding[r]));
+#if MESA_FAST_PROGRAM_SIMD
+            _mm_setcsr((_mm_getcsr() & ~0x8040u) | (ftz ? 0x8040u : 0));
+#else
+            if (ftz) continue;
+#endif
+            for (epoch = 0; epoch < 3; ++epoch) {
+                source_uniforms(source, epoch);
+                memcpy(saved, program->kernelValues, bytes);
+                for (phase = 0; phase < 7; ++phase)
+                    for (q = 0; q < 17; ++q)
+                        for (pattern = 0; pattern < 5; ++pattern)
+                            for (n = 0; n < sizeof(counts) / sizeof(counts[0]); ++n) {
+                                GLfloat start[FRAG_ATTRIB_MAX][4], dx[FRAG_ATTRIB_MAX][4];
+                                GLfloat dy[FRAG_ATTRIB_MAX][4], before[3][FRAG_ATTRIB_MAX][4];
+                                GLubyte mask[513];
+                                struct span_image old, actual;
+                                struct gl_fragment_span_inputs planes;
+                                GLboolean old_ok, actual_ok;
+                                int old_flags, actual_flags;
+                                span_planes(start, dx, dy, mask, counts[n], q, phase, pattern);
+                                planes.start = (const GLfloat (*)[4]) start;
+                                planes.stepX = (const GLfloat (*)[4]) dx;
+                                planes.stepY = (const GLfloat (*)[4]) dy;
+                                planes.available = ~0u;
+                                planes.facing = (GLfloat) (pattern & 1);
+                                memcpy(before[0], start, sizeof(start));
+                                memcpy(before[1], dx, sizeof(dx));
+                                memcpy(before[2], dy, sizeof(dy));
+                                memset(&old, 0xa5, sizeof(old));
+                                actual = old;
+                                memcpy(program->kernelValues, saved, bytes);
+                                feclearexcept(FE_ALL_EXCEPT);
+                                feraiseexcept(FE_DIVBYZERO);
+                                old_ok = reference_span(program, &planes, mask, counts[n], old.colors);
+                                old_flags = fetestexcept(FE_ALL_EXCEPT);
+                                memcpy(expected, program->kernelValues, bytes);
+                                memcpy(program->kernelValues, saved, bytes);
+                                feclearexcept(FE_ALL_EXCEPT);
+                                feraiseexcept(FE_DIVBYZERO);
+                                actual_ok = generated_span(program, &planes, mask, counts[n], actual.colors);
+                                actual_flags = fetestexcept(FE_ALL_EXCEPT);
+                                if (!old_ok || actual_ok != old_ok || old_flags != actual_flags ||
+                                    memcmp(&old, &actual, sizeof(old)) ||
+                                    memcmp(expected, program->kernelValues, bytes) ||
+                                    memcmp(before[0], start, sizeof(start)) ||
+                                    memcmp(before[1], dx, sizeof(dx)) ||
+                                    memcmp(before[2], dy, sizeof(dy))) {
+                                    fprintf(stderr, "span mismatch: round=%u ftz=%u epoch=%u "
+                                        "phase=%u q=%u mask=%u count=%u flags=%x/%x\n",
+                                        r, ftz, epoch, phase, q, pattern, counts[n], old_flags, actual_flags);
+                                    GLuint i;
+                                    for (i = 0; i < program->kernel->count; ++i) {
+                                        GLuint a[4], b[4];
+                                        memcpy(a, expected[i], sizeof(a));
+                                        memcpy(b, program->kernelValues[i], sizeof(b));
+                                        if (memcmp(a, b, sizeof(a)))
+                                            fprintf(stderr, "scratch[%u] %08x %08x %08x %08x / "
+                                                "%08x %08x %08x %08x\n", i,
+                                                a[0], a[1], a[2], a[3], b[0], b[1], b[2], b[3]);
+                                    }
+                                    return 1;
+                                }
+                                ++total;
+                            }
+            }
+        }
+    free(saved);
+    free(expected);
+    printf("PASS %u exact span/color/scratch/canary/input/FP comparisons\n", total);
+    return 0;
+}
+
+struct span_worker {
+    struct gl_fragment_snapshot *snapshot;
+    const struct span_image *expected;
+    int failed;
+};
+
+static void
+run_span_worker(struct span_worker *worker)
+{
+    GLfloat start[FRAG_ATTRIB_MAX][4], dx[FRAG_ATTRIB_MAX][4], dy[FRAG_ATTRIB_MAX][4];
+    struct gl_fragment_span_inputs planes;
+    GLubyte mask[513];
+    GLuint repeat, pattern;
+    planes.start = (const GLfloat (*)[4]) start;
+    planes.stepX = (const GLfloat (*)[4]) dx;
+    planes.stepY = (const GLfloat (*)[4]) dy;
+    planes.available = ~0u;
+    for (repeat = 0; repeat < 64 && !worker->failed; ++repeat)
+        for (pattern = 0; pattern < 5; ++pattern) {
+            struct span_image actual;
+            span_planes(start, dx, dy, mask, 17, 1, 0, pattern);
+            planes.facing = (GLfloat) (pattern & 1);
+            memset(&actual, 0xa5, sizeof(actual));
+            _mesa_execute_fragment_snapshot_span(worker->snapshot, &planes, mask, 17, actual.colors);
+            if (memcmp(&actual, worker->expected + pattern, sizeof(actual)))
+                worker->failed = 1;
+        }
+}
+
+#if defined(PTHREADS)
+static void *span_worker_main(void *data) { run_span_worker(data); return NULL; }
+#elif defined(WIN32_THREADS)
+static DWORD WINAPI span_worker_main(void *data) { run_span_worker(data); return 0; }
+#endif
+
+static int
+snapshot_spans(struct source_program *source)
+{
+    struct gl_fragment_snapshot *snapshot;
+    struct span_image expected[5];
+    struct span_worker workers[4];
+    GLfloat start[FRAG_ATTRIB_MAX][4], dx[FRAG_ATTRIB_MAX][4], dy[FRAG_ATTRIB_MAX][4];
+    struct gl_fragment_span_inputs planes;
+    GLubyte mask[513];
+    GLuint i, started = 0;
+    int failed = 0;
+#if defined(PTHREADS)
+    pthread_t threads[4];
+#elif defined(WIN32_THREADS)
+    HANDLE threads[4];
+#endif
+    source_uniforms(source, 0);
+    snapshot = _mesa_capture_fragment_snapshot(source->fast, ~0u);
+    CHECK(snapshot && snapshot->program.kernelNativeSpan == source->fast->kernelNativeSpan);
+    planes.start = (const GLfloat (*)[4]) start;
+    planes.stepX = (const GLfloat (*)[4]) dx;
+    planes.stepY = (const GLfloat (*)[4]) dy;
+    planes.available = ~0u;
+    for (i = 0; i < 5; ++i) {
+        span_planes(start, dx, dy, mask, 17, 1, 0, i);
+        planes.facing = (GLfloat) (i & 1);
+        memset(expected + i, 0xa5, sizeof(expected[i]));
+        CHECK(reference_span(source->fast, &planes, mask, 17, expected[i].colors));
+    }
+    /* Frozen snapshots must keep their own uniforms, bindings and scratch,
+     * even when cloned after the source program/context have been deleted. */
+    source_uniforms(source, 1);
+    source_destroy(source);
+    for (i = 0; i < 4; ++i) {
+        workers[i].snapshot = _mesa_clone_fragment_snapshot(snapshot);
+        workers[i].expected = expected;
+        workers[i].failed = 0;
+        CHECK(workers[i].snapshot);
+    }
+    for (i = 0; i < 4; ++i) {
+#if defined(PTHREADS)
+        if (pthread_create(threads + i, NULL, span_worker_main, workers + i)) break;
+#elif defined(WIN32_THREADS)
+        threads[i] = CreateThread(NULL, 0, span_worker_main, workers + i, 0, NULL);
+        if (!threads[i]) break;
+#else
+        run_span_worker(workers + i);
+#endif
+        ++started;
+    }
+    _mesa_destroy_fragment_snapshot(snapshot);
+    for (i = 0; i < started; ++i) {
+#if defined(PTHREADS)
+        pthread_join(threads[i], NULL);
+#elif defined(WIN32_THREADS)
+        WaitForSingleObject(threads[i], INFINITE);
+        CloseHandle(threads[i]);
+#endif
+        failed |= workers[i].failed;
+    }
+    for (i = 0; i < 4; ++i) _mesa_destroy_fragment_snapshot(workers[i].snapshot);
+    CHECK(started == 4 && !failed);
+    puts("PASS four frozen span workers after source deletion");
+    return 0;
+}
+
+int
+main(int argc, char **argv)
+{
+    struct source_program source;
+    struct mesa_kernel *kernel;
+    fenv_t environment;
+    GLboolean pow_shader = GL_FALSE, uncached = GL_FALSE, disabled = GL_FALSE;
+    GLboolean mixed_guards = GL_FALSE, unconditional = GL_FALSE;
+    int i, result;
+#if MESA_FAST_PROGRAM_SIMD
+    const unsigned int mxcsr = _mm_getcsr();
+#endif
+    for (i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--pow")) pow_shader = GL_TRUE;
+        else if (!strcmp(argv[i], "--uncached")) uncached = GL_TRUE;
+        else if (!strcmp(argv[i], "--disabled")) disabled = GL_TRUE;
+        else if (!strcmp(argv[i], "--mixed-guards")) mixed_guards = GL_TRUE;
+        else if (!strcmp(argv[i], "--unconditional")) unconditional = GL_TRUE;
+        else { fprintf(stderr, "unknown option: %s\n", argv[i]); return 1; }
+    }
+    option("OSMESA_SHADER_KERNEL", "1");
+    option("OSMESA_KERNEL_JIT", "1");
+    option("OSMESA_DISABLE_KERNEL_SIMD", "0");
+    option("OSMESA_DISABLE_FAST_FRAGMENT_SIMD", "0");
+    option("OSMESA_DISABLE_SPAN_PLANS", uncached ? "1" : "0");
+    option("OSMESA_DISABLE_NATIVE_SPANS", disabled ? "1" : "0");
+    CHECK(!fegetenv(&environment));
+    CHECK(!source_create(&source));
+    if (pow_shader || mixed_guards || unconditional) {
+        _mesa_destroy_fast_program(source.fast);
+        _mesa_kernel_cache_invalidate(source.program);
+        if (pow_shader) source.program->Instructions[8].Opcode = OPCODE_POW;
+        /* One numerator has value/DDX under one arm and DDY under the other.
+         * The generated input union must bind it for either uniform epoch. */
+        if (mixed_guards)
+            source.program->Instructions[5].SrcReg[0].Index = FRAG_ATTRIB_VAR0;
+        /* A value used after the branch is unconditional, while its DDX
+         * remains guarded. Do not overwrite inactive derivative scratch. */
+        if (unconditional) {
+            source.program->Instructions[8].SrcReg[2].File = PROGRAM_INPUT;
+            source.program->Instructions[8].SrcReg[2].Index = FRAG_ATTRIB_VAR0;
+        }
+        source.fast = _mesa_create_fast_program(source.ctx, source.program, source.machine);
+        CHECK(source.fast);
+    }
+    kernel = (struct mesa_kernel *) source.fast->kernel;
+    if (!kernel || !kernel->native_span) {
+        source_destroy(&source);
+        puts("SKIP native span backend unavailable for this program/platform");
+        return 77;
+    }
+    CHECK(source.fast->kernelNativeSpan == !disabled);
+    CHECK((source.fast->kernelSpanPlan == NULL) == uncached);
+    native_entry = kernel->native_span;
+    kernel->native_span = count_native_call;
+    {
+        struct gl_fragment_span_inputs unavailable;
+        struct span_image colors, before;
+        const GLubyte mask[4] = {1, 1, 1, 1};
+        /* Availability must reject the span before any plane is read. */
+        memset(&unavailable, 0, sizeof(unavailable));
+        memset(&colors, 0xa5, sizeof(colors));
+        before = colors;
+        CHECK(!generated_span(source.fast, &unavailable, mask, 4, colors.colors));
+        CHECK(!memcmp(&before, &colors, sizeof(colors)) && !native_calls);
+    }
+    result = compare_spans(&source);
+    kernel->native_span = native_entry;
+    CHECK(!result);
+    CHECK(disabled ? !native_calls : native_calls != 0);
+    printf("NATIVE span calls %u (pow=%u uncached=%u disabled=%u mixed=%u unconditional=%u)\n",
+        native_calls, pow_shader, uncached, disabled, mixed_guards, unconditional);
+    CHECK(!fesetround(FE_TONEAREST));
+#if MESA_FAST_PROGRAM_SIMD
+    _mm_setcsr(_mm_getcsr() & ~0x8040u);
+#endif
+    if (!uncached) CHECK(!snapshot_spans(&source));
+    source_destroy(&source);
+    CHECK(!fesetenv(&environment));
+#if MESA_FAST_PROGRAM_SIMD
+    _mm_setcsr(mxcsr);
+#endif
+    return 0;
+}

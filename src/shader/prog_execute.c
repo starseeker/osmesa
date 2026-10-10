@@ -557,6 +557,7 @@ struct gl_program_fast {
     GLboolean kernelVertexStores;
     GLboolean kernelNativeVertex;
     GLboolean fragmentSimdSupported;
+    GLboolean kernelNativeSpan;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
     struct mesa_kernel_cache_entry *kernelCache;
@@ -1144,6 +1145,9 @@ compile_kernel:
                 disable = getenv("OSMESA_DISABLE_NATIVE_FRAGMENT");
                 fast->kernelNativeFragment = fast->kernelFragmentBatch && k->native_fragment &&
                     !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_NATIVE_SPANS");
+                fast->kernelNativeSpan = fast->kernelFragmentBatch && k->native_span &&
+                    !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_GATHER_SPANS");
                 if (fast->kernelFragmentBatch &&
                     program->Target == GL_FRAGMENT_PROGRAM_ARB &&
@@ -1487,12 +1491,6 @@ fast_kernel_store_packet(const struct gl_program_fast *program,
     }
 }
 
-struct fast_span_interpolant {
-    GLfloat current, step, dy;
-    GLuint value[3]; /* input, DDX, DDY; aliases share one numerator */
-    GLboolean fixed;
-};
-
 static INLINE GLboolean
 fast_span_fixed(GLfloat start, GLfloat step)
 {
@@ -1731,9 +1729,50 @@ _mesa_execute_texture_fragment_span(const struct gl_program_fast *program,
     return GL_TRUE;
 }
 
-#define SPAN_EXECUTE_FUNCTION _mesa_execute_interpolated_fragment_span
+#define SPAN_EXECUTE_FUNCTION fast_execute_interpolated_fragment_span
+#define SPAN_EXECUTE_STORAGE static
 #define SPAN_EXECUTE_BLOCKS 0
 #include "prog_execute_span.h"
+
+#if defined(OSMESA_ENABLE_SHADER_JIT) && MESA_FAST_PROGRAM_SIMD
+static INLINE GLuint
+fast_span_nonfinite(GLfloat current, GLfloat step, GLfloat dy)
+{
+    GLuint a, b, c;
+    /* Integer classification preserves signaling NaNs and exception flags. */
+    memcpy(&a, &current, sizeof(a));
+    memcpy(&b, &step, sizeof(b));
+    memcpy(&c, &dy, sizeof(c));
+    return ((a & 0x7f800000u) == 0x7f800000u) |
+           ((b & 0x7f800000u) == 0x7f800000u) |
+           ((c & 0x7f800000u) == 0x7f800000u);
+}
+
+#define SPAN_EXECUTE_FUNCTION fast_execute_native_fragment_span
+#define SPAN_EXECUTE_STORAGE static
+#define SPAN_EXECUTE_NATIVE 1
+#define SPAN_EXECUTE_BLOCKS 0
+#include "prog_execute_span.h"
+#endif
+
+GLboolean
+_mesa_execute_interpolated_fragment_span(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4])
+{
+#if defined(OSMESA_ENABLE_SHADER_JIT) && MESA_FAST_PROGRAM_SIMD
+    if (program && program->kernelNativeSpan && count >= 4 &&
+        !(program->kernel->inputs & ~span->available)) {
+        GLuint slope;
+        /* Inspect both signs of zero without adding a floating-point
+         * comparison (and its possible exception) to the reference path. */
+        memcpy(&slope, &span->stepX[FRAG_ATTRIB_WPOS][3], sizeof(slope));
+        if (slope & 0x7fffffffu)
+            return fast_execute_native_fragment_span(program, span, mask, count, colors);
+    }
+#endif
+    return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
+}
 
 #define SPAN_EXECUTE_FUNCTION _mesa_execute_texture_fragment_blocks
 #define SPAN_EXECUTE_BLOCKS 1
@@ -1972,6 +2011,7 @@ _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
     program->kernelInputs = source->kernelInputs; /* Immutable kernel storage. */
     program->kernelGatherSpan = GL_TRUE;
     program->kernelFragmentBatch = GL_TRUE;
+    program->kernelNativeSpan = source->kernelNativeSpan;
     program->kernelValues = (GLfloat (*)[4]) calloc(kernel->count, sizeof(*program->kernelValues));
     program->kernelSpanPlan = (struct fast_span_plan *) malloc(sizeof(*program->kernelSpanPlan));
     if (!program->kernelValues || !program->kernelSpanPlan) goto fail;

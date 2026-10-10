@@ -7008,6 +7008,123 @@ timed images and match the saved parent hashes. Obol passes 474 render
 tests with six existing skips. Sanitizer checks disable sandbox leak
 scanning; Windows execution is untested.
 
+Fuse varying-W interpolation with native shading
+
+Eligible x64 kernels now have a second generated entry that advances four
+numerators, interpolates their values and analytic derivatives, runs the
+shader and stores RGBA. The C adapter still computes the reciprocal-W
+packet, handles coverage and copies masked results. This moves interpolation
+and RGBA packing into one program-specific call for each complete packet.
+Repeated scalar additions, exact division and the existing shader schedule
+retain their operation order; no approximate reciprocal or FMA is added.
+
+The entry requires a complete RGBA output, supported generic inputs,
+varying reciprocal W and finite input planes. Fixed-W spans, spans shorter
+than four samples, partial-packet tails, textures, spatial quads and other
+input contracts retain the C adapter. Nonfinite planes also use C: GCC and
+Clang can commute operands differently, including between a full packet
+and its tail, changing the winning NaN payload. Integer classification
+preserves signaling NaNs and exception flags. The finite check and wrapper
+have a measurable setup cost, especially on short or ineligible spans.
+
+Uniform guards precede every potentially inactive input-pointer read.
+Aliased value/DDX/DDY inputs share one numerator and advance only once;
+mixed guards store only active scratch values. All numerator records and
+pointer views belong to the call. Frozen worker snapshots retain private
+scratch and an owned reference to the immutable executable mapping.
+The generated span body uses the ordinary shader entry's scratch-lifetime
+rules, before gathered I/O extends output liveness. This keeps C tails and
+the existing entry consistent, including their spills.
+
+SysV POW helpers preserve the span packet and output pointers with the
+required stack alignment. Windows retains leaf entries and sends POW
+spans through the existing adapter until nonleaf unwind support exists.
+Executable allocation, sealing and cache lifetime reuse the existing JIT
+contract. This adds no dependency or ISA beyond the optional SSE2/x64
+backend. OSMESA_DISABLE_NATIVE_SPANS=1 selects the old adapter at program
+creation without changing compilation or the generated mapping, providing
+a same-library control. The synthetic ordinary/POW fixtures use 3,614/1,076
+bytes of native code; the additional generated body increases code size.
+
+Nine permanent native-span configurations each make 214,200 exact
+comparisons, covering cached and uncached bindings, POW, disabled execution,
+mixed guards and unconditional values with guarded derivatives. They
+exercise four rounding modes, FTZ/DAZ, uniform updates, zero-length spans,
+packet tails, five masks, finite extremes, distinct NaN payloads, signaling
+NaNs, infinities, subnormals and signed zeros. Colors, complete scratch,
+canaries, input planes and FP flags match the production C adapter.
+Availability rejection is checked with null planes before any input read.
+Enabled configurations count actual generated calls; disabled execution
+must count none. Four frozen workers also run after source/context deletion
+and after cloning a snapshot whose parent is then destroyed.
+
+All 258 GCC/JIT tests and 187 no-JIT tests pass. The final nine configurations
+also pass with Clang and ASan/UBSan: 5,783,400 exact comparisons across the
+three builds. The broader 27-test focused Clang and sanitizer suites pass,
+as do 33 optional consumer tests and Obol's 474 render tests, with six
+existing skips. Sanitizer checks disable sandbox leak scanning; Windows
+execution remains untested. A host restart removed the temporary Clang,
+sanitizer and old consumer builds after these checks. The GCC/no-JIT logs
+survived; fresh GCC native checks and the measurements below use persistent
+evidence storage. Debugger audits of both authored and derivative Obol
+shaders confirm entry into the generated span code and normal process exit.
+
+Final synthetic component measurements compare the saved af22ea9 C span
+helper with the new adapter, sharing the current shader and scratch. Four
+series cover native, SSE2 and portable execution plus native POW, with
+fixed/varying W, six lengths, 64 alternating pairs, 300 warmup calls and
+1,000 measured calls per half on CPU 2. Counters cannot multiplex; exact
+results compare outside timing. For varying-W native spans of 4/8/16/32/
+128/512 pixels, CPU medians fall 26.28/34.61/39.46/41.93/44.52/45.34%;
+cycles fall 26.52-44.81% and instructions fall 1.92-26.25%. Cycle ranges
+and both orders improve. POW CPU reductions are 4.02-13.21%, with cycle
+reductions of 4.06-12.14%. These are component results. Fixed-W native
+four-pixel controls regress about 1.06% in cycles and 2.02% in instructions;
+the instruction tax falls to 0.027% at 512 pixels. POW's fixed-W cycle tax
+falls from 1.28% to 0.095%. SSE2/portable instruction overhead is at most
+0.28%, while fallback timing medians are generally small and mixed.
+
+Final frame comparisons use the preceding 14 CAD configurations, four
+alternating pairs, 24 frames, six-state camera/material cycles, post-affinity
+warmups and 512x512 output. The parent af22ea9 library was rebuilt after the
+host restart, so its binary layout differs from the lost saved library.
+Fixed and flexible placement compare this rebuilt parent with the new
+library. Two additional fixed-placement series disable/enable native spans
+in the same new library, isolating the entry from unrelated build effects.
+All render threads contribute process CPU, cycles and instructions;
+counters cannot multiplex, and parallel GLSL requires three background
+workers. Builds, tests and debugger captures finish before timing.
+All 320 runs and 7,680 timed images remain exact.
+
+Same-library disabled/enabled median reductions:
+
+Temple scene  Normals       Wall       CPU    Cycles  Instructions
+------------- ------------ ------- -------- -------- ------------
+Dense         Authored       1.19%     1.81%    2.34%        0.750%
+Dense         Derivative     2.39%     3.51%    4.00%        1.228%
+Small         Authored       7.28%     8.04%    8.62%        8.271%
+Small         Derivative     9.14%    12.03%   12.67%        9.805%
+
+These four wall/CPU ranges and both pair-order medians improve. Small
+authored cycles have a range crossing zero; the other three cycle ranges
+improve. Same-library classic instructions remain effectively equal, with
+CPU medians moving 0.24-0.58% and ranges crossing zero. Dense park-bench
+instructions remain effectively equal and timings are mixed. Default-path
+temple instructions fall only 0.043/0.058%, with mixed timings.
+
+Against the rebuilt parent, small temple CPU medians improve 11.40/15.15%
+with fixed placement and 11.86/17.04% with flexible placement; instructions
+fall 8.257/9.789% in both. Flexible small-authored wall time regresses
+17.87%, with a range crossing zero. Dense temple instructions fall only
+0.708/1.187%; fixed authored timing is noisy and reverses by pair order.
+Default park-bench timings regress, including 2.19/1.45% flexible CPU,
+despite instruction changes below 0.007%. Classic CPU medians also move
+from a 3.38% regression to a 1.38% improvement across placement series.
+These controls limit timing attribution. The evidence supports a scoped
+gain on eligible queued temple spans, especially in the smaller scene,
+rather than a general renderer speedup. The experimental
+raster queue remains disabled by default.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

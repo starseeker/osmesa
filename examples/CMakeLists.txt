@@ -128,6 +128,44 @@ if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_fragment_snapshots_native COMMAND fragment_snapshot_test)
   set_tests_properties(osmesa_fragment_snapshots_native PROPERTIES
     ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+
+  # Exercise actual generated interpolation, including the helper-call ABI.
+  # Unsupported native architectures/programs report an explicit skip.
+  add_executable(native_span_test native_span_test.c
+    ../src/shader/prog_kernel.c ../src/shader/prog_kernel_cache.c
+    ../src/shader/prog_kernel_jit.c ../src/shader/prog_vertex_transform.c
+    ../src/shader/prog_instruction.c ../src/shader/slang/slang_library_noise.c
+    ../src/main/imports.c ../src/glapi/glthread.c)
+  target_include_directories(native_span_test PRIVATE
+    ../src/main ../src/glapi ../src/shader ../src/shader/slang)
+  target_link_libraries(native_span_test ${M_LIBRARY} Threads::Threads)
+  target_compile_definitions(native_span_test PRIVATE OSMESA_ENABLE_SHADER_JIT)
+  osmesa_use_shader_codegen(native_span_test)
+  if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(native_span_test PRIVATE -O3)
+  endif ()
+  foreach (variant cached uncached pow pow_uncached disabled
+                   mixed mixed_uncached unconditional unconditional_uncached)
+    set(span_options)
+    if (variant MATCHES "pow")
+      list(APPEND span_options --pow)
+    endif ()
+    if (variant MATCHES "uncached")
+      list(APPEND span_options --uncached)
+    endif ()
+    if (variant STREQUAL "disabled")
+      list(APPEND span_options --disabled)
+    endif ()
+    if (variant MATCHES "mixed")
+      list(APPEND span_options --mixed-guards)
+    endif ()
+    if (variant MATCHES "unconditional")
+      list(APPEND span_options --unconditional)
+    endif ()
+    add_test(NAME osmesa_native_span_${variant}
+      COMMAND native_span_test ${span_options})
+    set_tests_properties(osmesa_native_span_${variant} PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach ()
 endif ()
 
 # Exercise private parameter storage with tight allocations, without

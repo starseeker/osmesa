@@ -77,6 +77,22 @@ struct mesa_kernel_vertex_batch {
     } output[MESA_KERNEL_OUTPUTS];
 };
 
+/* Mutable numerators belong to one span. Index aliases share their exact
+ * repeated-add sequence; cached program mappings never own these records. */
+struct mesa_kernel_span_interpolant {
+    GLfloat current, step, dy;
+    GLuint value[3];
+    GLboolean fixed;
+};
+
+/* Call-local views of the active numerator records. Generated code tests
+ * uniform input guards before reading a pointer, so inactive slots need
+ * no initialization. No pointer from this packet survives the call. */
+struct mesa_kernel_span_packet {
+    struct mesa_kernel_span_interpolant *inputs[FRAG_ATTRIB_MAX][4];
+    GLfloat inverseQ[4], dq, dqy;
+};
+
 struct mesa_kernel {
     struct mesa_kernel_node *nodes;
     GLuint count;
@@ -127,6 +143,11 @@ struct mesa_kernel {
      * All input reads precede output writes, permitting in-place colors. */
     void (*native_fragment)(GLfloat (*)[4], const GLfloat (*)[MAX_WIDTH][4],
                             const GLuint *, GLfloat (*)[4]);
+    /* Advance four varying-W samples from finite planes, interpolate active
+     * inputs (including analytic derivatives), shade and pack RGBA.
+     * Coverage and partial-packet tails stay with C. */
+    void (*native_span)(GLfloat (*)[4], const struct mesa_kernel_span_packet *,
+                       GLfloat (*)[4]);
 };
 
 extern struct mesa_kernel *
