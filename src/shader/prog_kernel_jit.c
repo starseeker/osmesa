@@ -166,13 +166,29 @@ cleanup:
 }
 #endif
 
+GLboolean
+_mesa_kernel_native_enabled(void)
+{
+#ifdef KERNEL_NATIVE_X64
+    const char *enable = getenv("OSMESA_KERNEL_JIT");
+    const char *disable = getenv("OSMESA_DISABLE_KERNEL_SIMD");
+    if (disable && disable[0] && disable[0] != '0') return GL_FALSE;
+    if (enable) return enable[0] && enable[0] != '0';
+#ifndef _WIN32
+    /* Building the optional backend opts into automatic native execution.
+     * Keep the Windows ABI explicitly requested until runtime validation. */
+    return GL_TRUE;
+#endif
+#endif
+    return GL_FALSE;
+}
+
 void
 _mesa_kernel_native_create(struct mesa_kernel *k)
 {
 #ifdef KERNEL_NATIVE_X64
-    const char *enable = getenv("OSMESA_KERNEL_JIT");
     if (k->count > k->uniform_count + k->input_count &&
-        k->simd && enable && enable[0] && enable[0] != '0')
+        k->simd && _mesa_kernel_native_enabled())
         kernel_native_compile(k);
 #else
     (void) k;

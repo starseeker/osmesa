@@ -110,11 +110,14 @@ Simple MOV-only programs now use component kernels automatically when
 the compiler proves that vertices only copy input/uniform components, or
 that fragments return one complete input vector or a uniform color.
 These paths use C copies and fills, without native code generation.
-General arithmetic, relative addressing, predicated writes and source
-modifiers retain the decoded VM by default. A cheap instruction filter avoids
-compiling those programs just to reject them; the component compiler
-then checks each candidate's final output contract. In particular,
-swizzled or mixed-input fragment colors keep the VM unless uniform.
+With the optional native backend enabled, automatic selection also admits
+programs that successfully compile to native code. Otherwise arithmetic,
+relative addressing, predicated writes and source modifiers retain the
+decoded VM. When native execution is disabled or unavailable, a cheap
+instruction filter avoids compiling general programs just to reject them;
+the component compiler then checks each copy candidate's output contract.
+Swizzled or mixed-input fragment colors keep the VM unless uniform or
+part of a native program.
 `OSMESA_SHADER_KERNEL=0` (or an empty value) disables this automatic
 selection; `OSMESA_SHADER_KERNEL=auto` explicitly requests the default.
 
@@ -140,9 +143,10 @@ four-vertex packets because scalar tails can round differently.
 OSMESA_DISABLE_VERTEX_OUTPUT_PLANS=1 restores expanded output arrays for
 both decoded transform plans and component kernels.
 
-The broader experimental component-SSA backend can be selected with
-`OSMESA_SHADER_KERNEL=1`. It eliminates unused components and register
-copies, evaluates uniform-only arithmetic once per vertex or raster batch,
+The broader experimental component-SSA backend can be requested even
+without native code using `OSMESA_SHADER_KERNEL=1`. It eliminates unused
+components and register copies, evaluates uniform-only arithmetic once
+per vertex or raster batch,
 and executes supported arithmetic through a portable C or SSE2 packet
 executor. `OSMESA_DISABLE_KERNEL_SIMD=1` selects its portable executor.
 Uniform branches can omit inactive arithmetic and input preparation after
@@ -272,12 +276,18 @@ uniform snapshots and invocation scratch remain context-owned. Replacing
 a program invalidates its cache, including remembered compiler rejections.
 
 Configure with `-DOSMESA_ENABLE_SHADER_JIT=ON` to build the optional x64
-DynASM experiment. In addition to `OSMESA_SHADER_KERNEL=1`, set
-`OSMESA_KERNEL_JIT=1` to request native SSE2 kernels. Generated functions
+DynASM backend. Supported Unix x64 builds automatically select native SSE2
+kernels; no environment settings are needed. OSMESA_KERNEL_JIT=0 (or an
+empty value) disables native compilation and restores automatic copy-only
+selection. OSMESA_SHADER_KERNEL=0 selects decoded execution. To explicitly
+request the component SSE2 interpreter, set OSMESA_SHADER_KERNEL=1 and
+OSMESA_KERNEL_JIT=0. Generated functions
 retain intermediate values in registers and spill to caller-owned scratch.
 Executable memory is first writable, then sealed read/execute; allocation
-or protection failures retain the interpreter. Other architectures keep
-the C/SIMD backend. Eligible vertex programs also receive a native batch
+or protection failures retain the interpreter. Automatic selection accepts
+native programs or proven C copy/color shortcuts; it retains the VM for
+other compiler rejections. Other architectures keep the C/SIMD backends.
+Eligible vertex programs also receive a native batch
 entry that gathers inputs, evaluates arithmetic and stores complete output
 vectors in one loop. OSMESA_DISABLE_NATIVE_VERTEX_BATCH=1 restores the
 per-packet entry. Partial outputs and varying pow retain that entry; array
@@ -287,8 +297,11 @@ DynASM to generate the emitter in the build directory. No installed Lua,
 assembler, or runtime compiler is needed. Cross-builds require a host
 minilua (OSMESA_MINILUA_EXECUTABLE) or a configured CMake emulator.
 Vendored-source provenance and generation instructions are in
-src/shader/dynasm/README. The Windows x64 ABI is implemented but must be
-validated on Windows before enabling this experiment in production.
+src/shader/dynasm/README. The Windows x64 ABI remains explicitly requested
+with OSMESA_KERNEL_JIT=1 until runtime validation on Windows. Backend
+changes can alter floating-point rounding, including dot-product grouping
+and scalar-tail reciprocal square root. OSMESA_SHADER_KERNEL=0 retains
+the decoded VM's arithmetic when comparing those differences.
 
 `fragment_bench --grid N` varies triangle size without changing viewport
 coverage. Its `unlit` and `pass` modes provide matching fixed-function and
@@ -4607,6 +4620,95 @@ span bits match before timing. Median paired time reductions are 4.6% for
 a one-row triangle, 2.7% for a triangle with two nonempty halves and 3.6%
 for a 24-row triangle. Individual timings still vary; this measures the
 local rasterizer change and does not establish an end-to-end speedup.
+
+Automatic selection of native kernels
+
+The optional JIT build now uses native execution automatically on supported
+Unix x64 targets. Building with OSMESA_ENABLE_SHADER_JIT=ON enables this
+policy; the build option remains off by default. Windows still requires
+OSMESA_KERNEL_JIT=1 until its ABI has runtime validation. An explicit zero
+or empty JIT setting disables native compilation, as does disabling kernel
+SIMD. Non-JIT builds retain the existing automatic copy policy.
+
+Automatic adapters accept successfully emitted native programs and proven
+C copy/color shortcuts. Compiler rejection or executable-memory failure
+retains the VM for other programs. Explicit OSMESA_SHADER_KERNEL=1 still
+allows C/SSE2 kernels; use OSMESA_KERNEL_JIT=0 to select that interpreter.
+One effective native-policy query now controls selection, compilation and
+the cache key. Absent and explicit native requests share code when their
+policies agree; disabled adapters cannot acquire an earlier native entry.
+The cache still retains rejections and gives each adapter its own scratch.
+The executors' arithmetic, executable-memory permission handling and public
+API are unchanged.
+
+All 180 JIT and 135 non-JIT tests pass, along with 32 targeted ASan/UBSan
+checks. Existing component-interpreter tests explicitly disable JIT so
+this default change does not replace their coverage with native execution.
+Three automatic-policy span tests exercise default, JIT-disabled and
+SIMD-disabled settings. The direct cache fixture changes policy while
+retaining old adapters, verifies reuse only for equivalent options, and
+executes every retained kernel after deleting the program's cache.
+Valgrind reports no errors or leaks for the complete direct kernel fixture.
+Clang and non-SSE2 compilation succeed; all 1,007 exports are unchanged.
+
+Five parent/current trace pairs preserve reference, decoded scalar,
+decoded packet, JIT-disabled automatic and explicit native execution.
+A sixth pair compares the new automatic policy with the parent's explicit
+native request. All 224,640 recorded draw hashes and 936 sample counts
+match exactly, including byte/float colors, depth, stencil and coverage.
+All 96 Obol consumer images match the saved parent. Obol passes 474 tests
+with six skips under automatic and JIT-disabled settings. Debugger probes
+confirm calls into both native vertex and fragment entries for default
+and explicit-auto requests. Disabled JIT/SIMD and decoded requests keep
+the VM. Denying executable-memory protection also retains the VM, with
+cached rejected native attempts; the full span fixture passes in that
+configuration. These comparisons preserve each established backend's
+arithmetic, including its existing rounding differences from the VM.
+
+Six alternating repetitions compare bd18d12 with this change on CPU 4
+of the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed
+frames. All build, test and debugger jobs finish before timing. All 144
+render hashes and twelve saved image pairs match. Small/dense scenes
+have 2,048/524,288 triangles. Warm-frame medians in ms:
+
+Workload / executor                     Small before/after   Dense before/after
+-------------------------------------- -------------------- --------------------
+GLSL normal / automatic                     16.36 /  6.01        88.65 / 64.91
+GLSL unlit / automatic                       2.33 /  2.40        49.61 / 43.43
+GLSL normal / JIT disabled                  16.40 / 16.46        90.00 / 89.05
+GLSL normal / explicit native                6.09 /  6.04        65.20 / 65.08
+GLSL unlit / explicit native                 2.40 /  2.40        43.57 / 43.19
+Classic unlit                               2.28 /  2.33        40.49 / 40.14
+
+Automatic normal shading takes 63.3%/26.8% less time in the small/dense
+scenes, with 61.79%/27.39% fewer process instructions. Dense automatic
+unlit takes 12.5% less time with 12.71% fewer instructions. These gains
+come from selecting existing native execution. Explicit-native and
+classic control instruction counts change by less than 0.01%; their
+frame times move by up to 1.9%. JIT-disabled normal also saves 0.20%/0.71%
+of instructions with time changes between 0.4% slower and 1.1% faster;
+not every small difference is attributable to native selection. Counters
+include startup, probes and warmups. Small automatic unlit is 3.2% slower
+in this series despite 0.18% fewer instructions.
+
+An eight-pair follow-up uses fifty timed frames for small automatic unlit
+and its native/classic controls. Automatic unlit changes from 2.371 to
+2.383 ms (0.5% slower), with 0.26% fewer instructions and 0.24% fewer
+cycles. Explicit native also moves by 0.5%, and classic by 2.1%. All 48
+hashes and three saved image pairs match. These runs do not establish a
+small-unlit frame-time improvement or reproduce the initial 3.2% change.
+
+A separate six-pair first-use probe repeatedly links programs and draws
+one triangle into an 8x8 buffer. All 144 hashes match. Copy/uniform-color
+first use changes from 5.03/5.16 us to 5.22/5.25 us. The two ftransform()
+programs add real compilation cost: first draw rises from 6.23/5.08 us to
+33.03/44.88 us, with link time rising from 2.00/2.27 us to 5.42/6.63 us.
+Their warm draws change from 2.04/2.06 us to 2.22/2.30 us; these tiny draws
+do not amortize native execution overhead. Explicit native first-use
+costs remain near the parent, and JIT-disabled ftransform() first use
+moves by only 0.14/0.17 us. The build opt-in therefore trades additional
+first-use work for the demonstrated sustained-rendering gains; automatic
+native selection is not a guarantee that every draw becomes faster.
 
 The next stages should address the costs the measurements leave exposed:
 

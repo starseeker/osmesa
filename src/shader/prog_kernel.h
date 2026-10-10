@@ -157,6 +157,8 @@ _mesa_kernel_execute_texture_batch(const struct mesa_kernel *kernel,
     GLfloat (*values)[4], GLuint packets, const GLuint masks[],
     mesa_kernel_sample_batch_func sample, void *data);
 
+/* One policy for automatic selection, compilation and the cache key. */
+extern GLboolean _mesa_kernel_native_enabled(void);
 extern void _mesa_kernel_native_create(struct mesa_kernel *kernel);
 extern void _mesa_kernel_native_destroy(struct mesa_kernel *kernel);
 

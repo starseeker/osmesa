@@ -2,6 +2,7 @@
  * Direct compiler tests also exercise the portable, non-SIMD executor.
  * No GL context or host instruction set is required for these checks.
  */
+#define _POSIX_C_SOURCE 200809L
 #include "glheader.h"
 #include "glapi/glthread.h"
 #include "shader/prog_kernel.h"
@@ -47,6 +48,75 @@ cache_value(const struct mesa_kernel *k, const struct gl_program *p,
         ok &= values[k->output[0][0]][lane] == expected;
     free(values);
     return ok;
+}
+
+static void
+option(const char *name, const char *value)
+{
+#ifdef _WIN32
+    _putenv_s(name, value ? value : "");
+#else
+    if (value) setenv(name, value, 1);
+    else unsetenv(name);
+#endif
+}
+
+/* Run last: change the policy while old adapters still own cached code.
+ * Equivalent policies must share an entry; disabling either JIT or SIMD
+ * must never borrow an executable entry from an earlier native request. */
+static int
+cache_policy(void)
+{
+    const char *requests[] = { NULL, "1", "0", "", "1", NULL };
+    struct gl_program p;
+    struct prog_instruction inst[2];
+    struct mesa_kernel_cache_entry *entries[12], *seen[2][2] = {{0}};
+    const struct mesa_kernel *kernels[12];
+    GLuint disabled, request, count = 0, i;
+    GLboolean supported = GL_FALSE, default_native = GL_FALSE;
+#if defined(OSMESA_ENABLE_SHADER_JIT) && \
+    (defined(__x86_64__) || defined(_M_X64)) && \
+    (defined(_WIN32) || defined(__unix__) || defined(__APPLE__))
+    supported = GL_TRUE;
+#ifndef _WIN32
+    default_native = GL_TRUE;
+#endif
+#endif
+    memset(&p, 0, sizeof(p));
+    p.Target = GL_VERTEX_PROGRAM_ARB;
+    p.Instructions = inst;
+    p.NumInstructions = 2;
+    instruction(inst, OPCODE_ADD, PROGRAM_OUTPUT, 0, WRITEMASK_XYZW);
+    inst[0].SrcReg[1].Index = 1;
+    instruction(inst + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    _mesa_kernel_cache_init(&p);
+    for (disabled = 0; disabled < 2; ++disabled) {
+        option("OSMESA_DISABLE_KERNEL_SIMD", disabled ? "1" : "0");
+        for (request = 0; request < 6; ++request) {
+            GLboolean enabled;
+            GLboolean requested = requests[request] ?
+                requests[request][0] == '1' : default_native;
+            option("OSMESA_KERNEL_JIT", requests[request]);
+            enabled = _mesa_kernel_native_enabled();
+            CHECK(enabled == (supported && !disabled && requested));
+            entries[count] = _mesa_kernel_cache_acquire(&p, kernels + count);
+            CHECK(entries[count] && kernels[count]);
+            if (!enabled) CHECK(!kernels[count]->native_code);
+            if (seen[disabled][enabled])
+                CHECK(entries[count] == seen[disabled][enabled]);
+            else {
+                CHECK(entries[count] != seen[disabled][!enabled]);
+                seen[disabled][enabled] = entries[count];
+            }
+            ++count;
+        }
+    }
+    _mesa_kernel_cache_destroy(&p);
+    for (i = 0; i < count; ++i) {
+        CHECK(cache_value(kernels[i], &p, 3.0f));
+        _mesa_kernel_cache_release(entries[i]);
+    }
+    return 0;
 }
 
 struct cache_worker {
@@ -1954,6 +2024,7 @@ int main(void)
     CHECK(texture_range_pressure() == 0);
     CHECK(texture_color_proof() == 0);
     CHECK(texture_layouts() == 0);
+    CHECK(cache_policy() == 0);
     puts("Kernel compiler, cache lifetimes, portable and SIMD execution passed");
     return 0;
 }

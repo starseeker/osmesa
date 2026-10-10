@@ -19,7 +19,7 @@ set_tests_properties(osmesa_glsl_reference PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 add_test(NAME osmesa_glsl_kernel COMMAND gl2_ext_test)
 set_tests_properties(osmesa_glsl_kernel PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_glsl_kernel_portable COMMAND gl2_ext_test)
 set_tests_properties(osmesa_glsl_kernel_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -33,7 +33,7 @@ set_tests_properties(osmesa_shader_point_size_reference PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 add_test(NAME osmesa_shader_point_size_kernel COMMAND shader_point_size_test)
 set_tests_properties(osmesa_shader_point_size_kernel PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_point_size_portable COMMAND shader_point_size_test)
 set_tests_properties(osmesa_shader_point_size_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -62,6 +62,7 @@ target_include_directories(kernel_test PRIVATE
   ../src/main ../src/glapi ../src/shader)
 target_link_libraries(kernel_test ${M_LIBRARY} Threads::Threads)
 add_test(NAME osmesa_kernel COMMAND kernel_test)
+set_tests_properties(osmesa_kernel PROPERTIES ENVIRONMENT "OSMESA_KERNEL_JIT=0")
 
 # Exercise private parameter storage with tight allocations, without
 # exporting internal functions or requiring a rendering context.
@@ -95,7 +96,7 @@ set_tests_properties(osmesa_shader_loops_reference PROPERTIES
 add_test(NAME osmesa_shader_loops COMMAND shader_loop_test)
 add_test(NAME osmesa_shader_loops_kernel COMMAND shader_loop_test)
 set_tests_properties(osmesa_shader_loops_kernel PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_INTERPRET_LOOPS=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0;OSMESA_KERNEL_INTERPRET_LOOPS=1")
 add_test(NAME osmesa_shader_loops_portable COMMAND shader_loop_test)
 set_tests_properties(osmesa_shader_loops_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1;OSMESA_KERNEL_INTERPRET_LOOPS=1")
@@ -163,7 +164,7 @@ target_link_libraries(shader_quad_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_quad_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_shader_quad COMMAND shader_quad_test)
 set_tests_properties(osmesa_shader_quad PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_quad_portable COMMAND shader_quad_test)
 set_tests_properties(osmesa_shader_quad_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -178,7 +179,7 @@ target_link_libraries(shader_tile_test osmesa ${M_LIBRARY})
 target_compile_definitions(shader_tile_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_shader_tiles COMMAND shader_tile_test)
 set_tests_properties(osmesa_shader_tiles PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_tiles_portable COMMAND shader_tile_test)
 set_tests_properties(osmesa_shader_tiles_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -194,7 +195,7 @@ target_compile_definitions(shader_color_copy_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_shader_automatic_copies COMMAND shader_color_copy_test --automatic)
 add_test(NAME osmesa_shader_color_copy COMMAND shader_color_copy_test)
 set_tests_properties(osmesa_shader_color_copy PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_color_copy_portable COMMAND shader_color_copy_test)
 set_tests_properties(osmesa_shader_color_copy_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -206,7 +207,7 @@ endif ()
 
 add_test(NAME osmesa_shader_color_setup COMMAND shader_color_copy_test --setup)
 set_tests_properties(osmesa_shader_color_setup PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_color_setup_portable COMMAND shader_color_copy_test --setup)
 set_tests_properties(osmesa_shader_color_setup_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -234,31 +235,31 @@ target_compile_definitions(shader_span_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_shader_scalar_sources COMMAND shader_span_test --scalar)
 add_test(NAME osmesa_shader_spans COMMAND shader_span_test)
 set_tests_properties(osmesa_shader_spans PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_spans_portable COMMAND shader_span_test)
 set_tests_properties(osmesa_shader_spans_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_direct COMMAND shader_span_test --direct)
 set_tests_properties(osmesa_shader_direct PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_span_plan COMMAND shader_span_test --plan)
 set_tests_properties(osmesa_shader_span_plan PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_varying_plans COMMAND shader_span_test --varying-plans)
 set_tests_properties(osmesa_shader_varying_plans PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_varying_plans_portable COMMAND shader_span_test --varying-plans)
 set_tests_properties(osmesa_shader_varying_plans_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_inputs COMMAND shader_span_test --inputs)
 set_tests_properties(osmesa_shader_inputs PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_inputs_portable COMMAND shader_span_test --inputs)
 set_tests_properties(osmesa_shader_inputs_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_span_gather COMMAND shader_span_test --gather)
 set_tests_properties(osmesa_shader_span_gather PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_direct_portable COMMAND shader_span_test --direct)
 set_tests_properties(osmesa_shader_direct_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -269,9 +270,22 @@ add_test(NAME osmesa_shader_span_gather_portable COMMAND shader_span_test --gath
 set_tests_properties(osmesa_shader_span_gather_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
 add_test(NAME osmesa_shader_setup COMMAND shader_span_test --setup)
+# Exercise the public automatic policy, including its VM fallback when
+# native code is disabled. Keep explicit kernel tests on their old executor.
+foreach (variant default disabled portable)
+  add_test(NAME osmesa_shader_automatic_${variant} COMMAND shader_span_test --setup)
+  set(automatic_environment "OSMESA_SHADER_KERNEL=auto")
+  if (variant STREQUAL "disabled")
+    string(APPEND automatic_environment ";OSMESA_KERNEL_JIT=0")
+  elseif (variant STREQUAL "portable")
+    string(APPEND automatic_environment ";OSMESA_DISABLE_KERNEL_SIMD=1")
+  endif ()
+  set_tests_properties(osmesa_shader_automatic_${variant} PROPERTIES
+    ENVIRONMENT "${automatic_environment}")
+endforeach ()
 add_test(NAME osmesa_shader_setup_kernel COMMAND shader_span_test --setup)
 set_tests_properties(osmesa_shader_setup_kernel PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_setup_portable COMMAND shader_span_test --setup)
 set_tests_properties(osmesa_shader_setup_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -307,7 +321,7 @@ set_tests_properties(osmesa_shader_emit PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_shader_emit_kernel COMMAND shader_span_test --emit)
 set_tests_properties(osmesa_shader_emit_kernel PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_emit_portable COMMAND shader_span_test --emit)
 set_tests_properties(osmesa_shader_emit_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -328,16 +342,16 @@ add_test(NAME osmesa_shader_texture_span COMMAND shader_texture_test --span)
 add_test(NAME osmesa_shader_texture_blocks COMMAND shader_texture_test --blocks)
 add_test(NAME osmesa_shader_texture_plan COMMAND shader_texture_test --plan)
 set_tests_properties(osmesa_shader_texture_plan PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_texture_gather COMMAND shader_texture_test --gather)
 set_tests_properties(osmesa_shader_texture_gather PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_texture_emit COMMAND shader_texture_test --emit)
 set_tests_properties(osmesa_shader_texture_emit PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_shader_texture_emit_kernel COMMAND shader_texture_test --emit)
 set_tests_properties(osmesa_shader_texture_emit_kernel PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_shader_texture_emit_portable COMMAND shader_texture_test --emit)
 set_tests_properties(osmesa_shader_texture_emit_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
@@ -359,22 +373,22 @@ set_tests_properties(osmesa_shader_texture_direct_portable PROPERTIES
 add_test(NAME osmesa_texture_sampler COMMAND shader_texture_test --sampler)
 set_tests_properties(osmesa_texture_sampler PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_texture_sampler_kernel COMMAND shader_texture_test --sampler)
-set_tests_properties(osmesa_texture_sampler_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+set_tests_properties(osmesa_texture_sampler_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_texture_simd COMMAND shader_texture_test --filter)
 set_tests_properties(osmesa_texture_simd PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_texture_simd_kernel COMMAND shader_texture_test --filter)
-set_tests_properties(osmesa_texture_simd_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+set_tests_properties(osmesa_texture_simd_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_texture_repeat COMMAND shader_texture_test --repeat)
 set_tests_properties(osmesa_texture_repeat PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_texture_repeat_kernel COMMAND shader_texture_test --repeat)
-set_tests_properties(osmesa_texture_repeat_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+set_tests_properties(osmesa_texture_repeat_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_texture_lod COMMAND shader_texture_test --lod)
 set_tests_properties(osmesa_texture_lod PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=0")
 add_test(NAME osmesa_texture_lod_kernel COMMAND shader_texture_test --lod)
-set_tests_properties(osmesa_texture_lod_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1")
+set_tests_properties(osmesa_texture_lod_kernel PROPERTIES ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 add_test(NAME osmesa_texture_lod_unbatched COMMAND shader_texture_test --lod)
 set_tests_properties(osmesa_texture_lod_unbatched PROPERTIES
-  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_TEXTURE_BATCH=1")
+  ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0;OSMESA_DISABLE_TEXTURE_BATCH=1")
 if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_shader_texture_native COMMAND shader_texture_test)
   set_tests_properties(osmesa_shader_texture_native PROPERTIES
@@ -417,7 +431,7 @@ foreach (variant vm reference kernel portable native)
   if (variant STREQUAL "native" AND NOT OSMESA_ENABLE_SHADER_JIT)
     continue ()
   endif ()
-  set(varying_environment "OSMESA_SHADER_KERNEL=1")
+  set(varying_environment "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
   if (variant STREQUAL "vm")
     set(varying_environment "OSMESA_SHADER_KERNEL=0")
   elseif (variant STREQUAL "reference")

@@ -1067,7 +1067,8 @@ compile_kernel:
     {
         const char *enable = getenv("OSMESA_SHADER_KERNEL");
         const GLboolean automatic = !enable || !strcmp(enable, "auto");
-        const GLboolean requested = automatic ? fast_copy_kernel_candidate(program) :
+        const GLboolean requested = automatic ?
+            (_mesa_kernel_native_enabled() || fast_copy_kernel_candidate(program)) :
             enable[0] && enable[0] != '0';
         const char *disable;
         if (requested)
@@ -1076,14 +1077,14 @@ compile_kernel:
         if (requested && getenv("OSMESA_KERNEL_DUMP")) _mesa_print_program(program);
         if (automatic && fast->kernel) {
             const struct mesa_kernel *k = fast->kernel;
-            /* Vertex copies support component mappings; the fragment span
-             * shortcut requires one complete, unswizzled input or a uniform
-             * color. Other MOV-only fragments keep the decoded VM. Retain
-             * the cache reference even after rejection, just as for loops. */
+            /* Native code has passed the emitter's complete support check.
+             * Otherwise retain only the proven C copy/color shortcuts;
+             * unsupported programs and failed executable allocations keep
+             * the VM. Retain cached rejections to avoid recompilation. */
             const GLboolean copy = program->Target == GL_VERTEX_PROGRAM_ARB ?
                 k->count == k->uniform_count + k->input_count :
                 k->color_input >= 0 || k->uniform_color;
-            if (!copy) fast->kernel = NULL;
+            if (!copy && !k->native_code) fast->kernel = NULL;
         }
         if (fast->kernel && !fast->kernel->native_code &&
             fast->kernel->count > fast->kernel->uniform_count + fast->kernel->input_count) {

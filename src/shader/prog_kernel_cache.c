@@ -91,7 +91,7 @@ _mesa_kernel_cache_acquire(const struct gl_program *program,
     struct mesa_kernel_program_cache *cache = program->KernelCache;
     struct mesa_kernel_cache_entry *entry = NULL;
     GLuint options = kernel_cache_option("OSMESA_DISABLE_KERNEL_SIMD") |
-        (kernel_cache_option("OSMESA_KERNEL_JIT") << 1);
+        (_mesa_kernel_native_enabled() << 1);
     *kernel = NULL;
     _glthread_LOCK_MUTEX(kernel_cache_mutex);
     if (cache) {
