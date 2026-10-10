@@ -1873,6 +1873,68 @@ fast_kernel_fragment(const struct gl_program_fast *program,
 }
 
 GLboolean
+_mesa_fragment_packet_supported(const struct gl_program_fast *program,
+                                 GLbitfield available)
+{
+    GLuint i;
+    if (!program || !program->kernelGatherSpan || !program->kernelSpanPlan ||
+        program->kernel->texture_count)
+        return GL_FALSE;
+    for (i = 0; i < program->kernelSpanPlan->count; ++i) {
+        const GLuint attr = program->kernelSpanPlan->inputs[i].attribute;
+        if (attr < FRAG_ATTRIB_VAR0 || !(available & (1u << attr)))
+            return GL_FALSE;
+    }
+    return GL_TRUE;
+}
+
+void
+_mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, GLuint lane)
+{
+    const struct fast_span_plan *plan = program->kernelSpanPlan;
+    const GLfloat inverseQ = 1.0f / span->start[FRAG_ATTRIB_WPOS][3];
+    GLuint i;
+    ASSERT(lane < 4);
+    if (plan->facing != MESA_KERNEL_NONE)
+        program->kernelValues[plan->facing][lane] = span->facing;
+    for (i = 0; i < plan->count; ++i) {
+        const struct fast_span_binding *leaf = plan->inputs + i;
+        const GLuint attr = leaf->attribute, c = leaf->component;
+        /* Match interpolate_varying, then the ordinary single-lane
+         * analytic derivative. Each lane retains its own primitive's
+         * planes; these are not spatial neighbors or helper invocations. */
+        const GLfloat value = span->start[attr][c] * inverseQ;
+        if (leaf->value[0] != MESA_KERNEL_NONE)
+            program->kernelValues[leaf->value[0]][lane] = value;
+        if (leaf->value[1] != MESA_KERNEL_NONE)
+            program->kernelValues[leaf->value[1]][lane] =
+                (span->stepX[attr][c] - value * span->stepX[FRAG_ATTRIB_WPOS][3]) * inverseQ;
+        if (leaf->value[2] != MESA_KERNEL_NONE)
+            program->kernelValues[leaf->value[2]][lane] =
+                (span->stepY[attr][c] - value * span->stepY[FRAG_ATTRIB_WPOS][3]) * inverseQ;
+    }
+}
+
+void
+_mesa_execute_fragment_packet(const struct gl_program_fast *program,
+                              GLuint count, GLfloat colors[4][4])
+{
+    const struct fast_kernel_inputs *inputs = fast_kernel_input_bindings(program);
+    GLuint i, lane;
+    ASSERT(count > 0 && count <= 4);
+    /* Match ordinary padded tails, including unused-lane arithmetic on
+     * exceptional values. Uniform leaves already contain four copies. */
+    for (i = 0; i < inputs->count; ++i) {
+        GLfloat *value = program->kernelValues[inputs->values[i]];
+        for (lane = count; lane < 4; ++lane) value[lane] = value[count - 1];
+    }
+    _mesa_kernel_execute(program->kernel, program->kernelValues);
+    fast_kernel_store_packet(program, program->kernel->output[FRAG_RESULT_COLR],
+                             (GLubyte *) colors, sizeof(colors[0]));
+}
+
+GLboolean
 _mesa_kernel_fragment_span_supported(const struct gl_program_fast *program)
 {
     return program && program->kernelGatherSpan;

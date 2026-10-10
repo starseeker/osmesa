@@ -5752,6 +5752,91 @@ dense instruction counts fall 2.80-3.01%, with CPU medians of 2.01-4.27%
 on core 2 and 2.50-3.10% on core 1. The evidence supports a modest dense
 workload benefit, with considerable uncertainty in its timing magnitude.
 
+Cross-triangle fragment packets
+
+Eligible shader triangle batches now gather surviving one-pixel spans
+into four independent lanes of the existing kernel scratch. This avoids
+executing four copies of a fragment's arithmetic for every tiny span.
+Generic varying inputs, front/back facing and analytic input derivatives
+retain each primitive's own interpolation planes. Uniforms remain fixed
+for the batch. The C, SSE2 and optional native executors share this path;
+it adds no allocation, dependency or public entry point.
+
+Coverage, stencil, depth and query accounting happen immediately in
+submission order. Pending colors flush before a repeated coordinate, so
+blend, logic-op and color-mask reads observe earlier writes. Distinct
+coordinates share an ordinary pixel-array color submission. Longer spans
+flush the queue before using the existing adapter, and every batch flushes
+its remaining tail. The cached input/output contract excludes textures,
+spatial quads, legacy inputs, discard and shader depth outputs.
+Alpha testing, fog, multiple color destinations and extended float
+evaluation also retain the existing path.
+
+OSMESA_DISABLE_FRAGMENT_PACKETS=1 selects the previous span behavior.
+OSMESA_FRAGMENT_STATS=1 reports packets and packet_fragments. A dense CAD
+material-edit check submits 602,160 queued fragments in 156,280 packets,
+about 3.85 live lanes per packet, including audits and warmup frames.
+
+The public --fragment-packets fixture alternates full and partial packets,
+repeated pixels, wide spans, facing, uniforms and drawing state. It checks
+exact byte/float colors, depth, stencil and sample counts, plus a running
+fingerprint after every draw so later overdraw cannot hide differences.
+Ordinary, compact and offset layout controls also exercise active queues.
+All 212 JIT and 159 non-JIT tests pass, together with 28 focused sanitizer
+tests and eight sanitized CAD cases. The fixture is clean under Valgrind
+and passes all four rounding modes with flush-to-zero enabled and disabled.
+Clang compilation and its public fixture pass; x87 production compilation
+excludes the new queue and its existing span fixture passes. All 1,007
+exported symbols remain unchanged.
+
+All 168 CAD images and 96 scene-graph images match their saved baselines.
+Obol passes 474 tests with six existing skips both automatically and with
+native fragment fusion disabled.
+Fourteen saved-parent/current trace pairs match 524,160 per-draw hashes
+and 2,184 sample counts, including six executor settings for the packet
+fixture and the existing setup/prepared controls.
+
+The final temporary CAD benchmark switches the private packet-disable
+flag in one context, checking its value around every measured draw. Each
+of 16 configurations uses 64 alternating-order pairs, three warmups per
+half, native kernels and 512x512 output on CPU 2 of the i7-8700K. Material
+pairs perform the same actual palette transition in both halves. Thread
+CPU time and unmultiplexed per-thread instruction counts exclude image
+checks and audits. Builds, tests and debuggers finish before measurement.
+All 2,048 timed images and the saved reference hashes match.
+
+Dense 524,288-triangle reductions (medians of individual pair reductions):
+
+Normals / updates                       CPU time    Instructions
+------------------------------------ ------------ --------------
+Authored / static                          10.38%         11.12%
+Authored / material                        17.93%         11.12%
+Derivative / static                        17.41%         19.40%
+Derivative / material                      18.58%         19.40%
+
+Both pair orders show gains for every GLSL configuration. Timing remains
+noisy: the authored/material dense interquartile range spans -1.61% to
+36.83%, so its timing magnitude is less certain. The other three dense
+GLSL interquartile ranges stay positive. Small 8,192-triangle GLSL medians
+range from 6.75% to 11.77%, with 8.43-13.41% fewer instructions; both small
+static interquartile ranges cross zero. Classic controls range from
+-1.80% to +2.23%, with essentially unchanged instruction counts and all
+interquartile ranges crossing zero.
+
+An initial saved-parent/current comparison used four alternating run
+pairs and 16 frames per run. Dense authored/static and derivative/static
+CPU medians improved 9.05% and 19.10%, with 11.26% and 19.50% fewer
+instructions. The classic control was -0.37%, with unchanged instructions;
+all 384 timed images matched. This independent comparison supports the
+queue's benefit without claiming the same gain for every scene.
+
+Separate 120-frame profiles after the change put the prepared offset
+rasterizer at 50.81-52.78% of sampled cycles. In the authored/static case,
+generated vertex and fragment code together account for 13.59%, down
+from 18.32% in the preceding profile. Packet gathering accounts for
+2.40-4.28% across these cases. Profiles include initialization, audits
+and warmups; triangle setup and interpolation remain the leading costs.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -5775,7 +5860,8 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes, gathered
   span dispatch and eligible native gather/shade/store fusion are now
-  implemented; one-pixel spans still execute arithmetic for four lanes.
+  implemented. Eligible generic one-pixel spans now share four-lane packets
+  across triangles; other input contracts still waste lanes on short spans.
   Proven primary-color copies now retain byte colors and use reduced
   triangle setup; remaining edge walking, vertex data movement and
   per-span validation costs still need work against the matched controls.

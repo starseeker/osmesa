@@ -888,50 +888,63 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME shader_triangle_batch
 #define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_ATTRIBS 1
 #define SETUP_CODE span.interpMask |= SPAN_RGBA;
-#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#define RENDER_SPAN(span) \
+    if (fragments.program) _swrast_add_fragment_packet_span(ctx, &fragments, &span); \
+    else _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
 
 #define NAME compact_shader_triangle_batch
 #define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_ATTRIBS 1
 #define SETUP_CODE span.interpMask |= SPAN_RGBA;
-#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#define RENDER_SPAN(span) \
+    if (fragments.program) _swrast_add_fragment_packet_span(ctx, &fragments, &span); \
+    else _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
 #endif
 
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME offset_compact_shader_triangle_batch
 #define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
 #define TRIANGLE_OFFSET 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_ATTRIBS 1
 #define SETUP_CODE span.interpMask |= SPAN_RGBA;
-#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#define RENDER_SPAN(span) \
+    if (fragments.program) _swrast_add_fragment_packet_span(ctx, &fragments, &span); \
+    else _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
 #endif
 
 #if SWRAST_PREPARED_COMPACT_COORDS
 #define NAME prepared_compact_shader_triangle_batch
 #define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
 #define TRIANGLE_PREPARED 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_ATTRIBS 1
 #define SETUP_CODE span.interpMask |= SPAN_RGBA;
-#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#define RENDER_SPAN(span) \
+    if (fragments.program) _swrast_add_fragment_packet_span(ctx, &fragments, &span); \
+    else _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
 #define NAME prepared_offset_compact_shader_triangle_batch
 #define TRIANGLE_BATCH 1
+#define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
 #define TRIANGLE_PREPARED 1
 #define TRIANGLE_OFFSET 1
@@ -939,7 +952,9 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #define INTERP_W 1
 #define INTERP_ATTRIBS 1
 #define SETUP_CODE span.interpMask |= SPAN_RGBA;
-#define RENDER_SPAN(span) _swrast_write_rgba_span(ctx, &span);
+#define RENDER_SPAN(span) \
+    if (fragments.program) _swrast_add_fragment_packet_span(ctx, &fragments, &span); \
+    else _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
 #endif
 

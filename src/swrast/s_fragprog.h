@@ -40,6 +40,24 @@ struct sw_fragment_rows {
     GLubyte attributes[FRAG_ATTRIB_MAX];
 };
 
+/* A triangle batch owns this queue. Inputs live in the prepared kernel's
+ * scratch, while only tested pixel coordinates survive span-array reuse. */
+struct sw_fragment_packet {
+    struct gl_program_fast *program;
+    GLuint count;
+    GLint x[4], y[4];
+};
+
+extern void
+_swrast_begin_fragment_packets(GLcontext *ctx, struct sw_fragment_packet *packet);
+
+extern void
+_swrast_add_fragment_packet_span(GLcontext *ctx, struct sw_fragment_packet *packet,
+                                 SWspan *span);
+
+extern void
+_swrast_end_fragment_packets(GLcontext *ctx, struct sw_fragment_packet *packet);
+
 /* Call after validating state parameters, before preparing vertices. */
 extern GLboolean
 _swrast_fragment_program_inputs(GLcontext *ctx, GLbitfield *inputs);

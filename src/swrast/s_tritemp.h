@@ -238,6 +238,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #ifdef TRIANGLE_BATCH
     const GLfloat backfaceSign = swrast->_BackfaceSign;
     const GLuint vertexStride = TRI_STRIDE;
+#ifdef TRIANGLE_FRAGMENT_PACKETS
+    struct sw_fragment_packet fragments;
+    _swrast_begin_fragment_packets(ctx, &fragments);
+#endif
     GLuint triangle;
     count -= count % 3;
     for (triangle = 0; triangle < count; triangle += 3) {
@@ -1459,8 +1463,12 @@ next_triangle:
     ;
     }
 #endif
+#ifdef TRIANGLE_FRAGMENT_PACKETS
+    _swrast_end_fragment_packets(ctx, &fragments);
+#endif
 }
 
+#undef TRIANGLE_FRAGMENT_PACKETS
 #undef TRIANGLE_BATCH
 #undef TRIANGLE_COMPACT
 #undef TRIANGLE_PREPARED

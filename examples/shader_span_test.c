@@ -9,6 +9,7 @@
  * --prepared-vertices compares reused vertices with/without prepared X/Y.
  * --offset-triangles compares deferred compact offset with ordinary setup.
  * --prepared-offset compares offset records with/without prepared X/Y.
+ * --fragment-packets compares cross-triangle shading with ordinary spans.
  */
 #define _POSIX_C_SOURCE 200809L
 #define GL_GLEXT_PROTOTYPES
@@ -25,6 +26,7 @@
 #define HEIGHT 65
 #define PIXELS (WIDTH * HEIGHT)
 #define CASES 39
+#define MAX_VERTICES 36
 
 static const char *names[CASES] = {
     "constant inputs", "affine derivatives", "varying input",
@@ -48,6 +50,7 @@ struct snapshot {
     GLfloat rgba[PIXELS][4];
     GLuint depth[PIXELS], samples;
     GLubyte stencil[PIXELS];
+    uint64_t draws;
 };
 
 static GLuint
@@ -270,7 +273,7 @@ static void
 array_draw(GLenum mode, const struct vertex_data *data, const GLuint *elements,
            GLuint count, int repeat)
 {
-    GLuint repeated[45], i;
+    GLuint repeated[MAX_VERTICES * 3], i;
     glEnableClientState(GL_VERTEX_ARRAY);
     glEnableClientState(GL_COLOR_ARRAY);
     glVertexPointer(4, GL_FLOAT, sizeof(*data), data[0].position);
@@ -297,8 +300,8 @@ array_draw(GLenum mode, const struct vertex_data *data, const GLuint *elements,
     glClientActiveTexture(GL_TEXTURE0);
 }
 
-static int
-record_draw(FILE *trace, struct snapshot *result)
+static uint64_t
+fingerprint_draw(struct snapshot *result)
 {
     /* The trace contains host-format fingerprints, followed by the sample
      * count at the end of each case. Compare runs of this same executable
@@ -319,13 +322,13 @@ record_draw(FILE *trace, struct snapshot *result)
             hash *= UINT64_C(1099511628211);
         }
     }
-    return fwrite(&hash, sizeof(hash), 1, trace) != 1;
+    return hash;
 }
 
 static int
 render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
        FILE *trace, int triangle_batch, int compact_vertices, int prepared_vertices,
-       int offset_triangles)
+       int offset_triangles, int fragment_packets)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
@@ -356,9 +359,13 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
     GLfloat xy[6];
     GLubyte stipple[128];
     GLuint query;
+    GLint red_bits = 0;
     unsigned i, j, state = 0x71ae47u;
+    result->draws = UINT64_C(1469598103934665603);
+    if (fragment_packets) glGetIntegerv(GL_RED_BITS, &red_bits);
     glPolygonMode(GL_FRONT_AND_BACK, test == 36 ? GL_LINE : GL_FILL);
     glDisable(GL_BLEND);
+    glDisable(GL_COLOR_LOGIC_OP);
     glDisable(GL_ALPHA_TEST);
     glDisable(GL_SCISSOR_TEST);
     glDisable(GL_STENCIL_TEST);
@@ -405,11 +412,12 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
     glBeginQuery(GL_SAMPLES_PASSED, query);
     for (i = 0; i < (shape_count + 24)*permutations; ++i) {
         const unsigned shape = i / permutations, permutation = i % permutations;
-        const unsigned count = triangle_batch && test != 34 && test != 35 ? 15u :
+        const unsigned count = triangle_batch && test != 34 && test != 35 ?
+                               (fragment_packets ? 3u * (9 + shape % 4) : 15u) :
                                test == 31 ? 6u : 3u;
         const unsigned arrays = compact_vertices ? shape % 3 : 0;
-        struct vertex_data data[18];
-        GLuint elements[15];
+        struct vertex_data data[MAX_VERTICES + 3];
+        GLuint elements[MAX_VERTICES];
         GLenum mode = test == 34 ? GL_LINE_STRIP : test == 35 ? GL_POINTS : GL_TRIANGLES;
         if (compact_vertices && test != 34 && test != 35) {
             /* Switch consumers without changing the program's input set. */
@@ -451,6 +459,18 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
         glUniform2f(glGetUniformLocation(p, "flags"),
                     shape % 3 == 0 ? -0.0f : shape % 3 == 1 ? 1.0f : -1.0f,
                     shape & 1 ? 1.0f : 0.0f);
+        if (fragment_packets && test == 7) {
+            glDepthMask(shape & 1 ? GL_TRUE : GL_FALSE);
+            glDepthFunc(shape & 2 ? GL_LEQUAL : GL_GREATER);
+        }
+        if (fragment_packets && test == 13) {
+            /* Include query work with every color channel disabled,
+             * and destination reads through masks and byte logic ops. */
+            glColorMask(shape % 3 != 0, GL_FALSE, shape % 3 != 0, GL_FALSE);
+            if (red_bits == 8 && (shape & 1)) glEnable(GL_COLOR_LOGIC_OP);
+            else glDisable(GL_COLOR_LOGIC_OP);
+            glLogicOp(GL_XOR);
+        }
         if (!arrays) glBegin(mode);
         /* Batch comparisons keep several different triangles in one draw,
          * with overlapping coverage and alternating winding. The first
@@ -461,16 +481,30 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
             const unsigned v = order[permutation][t & 1 ? 2 - j % 3 : j % 3];
             GLfloat x = xy[2*v], y = xy[2*v+1];
             if (t) { x += t * .125f; y -= t * .25f; }
+            if (fragment_packets) {
+                /* Full packets, partial tails and repeated coordinates
+                 * share a batch. A wide triangle forces a flush before an
+                 * ordinary span. Each primitive has different input and
+                 * depth planes, including opposite front/back facing. */
+                const unsigned pixel = t == 4 ? 2 : t == 8 ? 7 : t;
+                const GLfloat edge = t == 6 && (shape & 1) ? 4.25f : 1.25f;
+                x = 10 + (pixel * 5 + shape * 3) % 70 + (v == 1 ? edge : .125f);
+                y = 10 + (pixel * 3 + shape * 7) % 42 + (v == 2 ? edge : .125f);
+            }
             const unsigned index = 3 + (arrays == 2 ? (j * 7) % count : j);
             elements[j] = index;
-            vertex(test, x, y, shape, arrays ? data + index : NULL);
+            vertex(test, x, y, shape + (fragment_packets ? t : 0), arrays ? data + index : NULL);
         }
         if (!arrays) glEnd();
         else array_draw(mode, data, arrays == 2 ? elements : NULL, count, prepared_vertices);
         /* A per-draw trace catches changes that later overdraw would hide.
          * Run this executable against a saved library and the current one
          * to compare the shared triangle code, not just two current paths. */
-        if (trace && record_draw(trace, result)) return 1;
+        if (trace || fragment_packets) {
+            const uint64_t hash = fingerprint_draw(result);
+            result->draws = (result->draws ^ hash) * UINT64_C(1099511628211);
+            if (trace && fwrite(&hash, sizeof(hash), 1, trace) != 1) return 1;
+        }
     }
     glEndQuery(GL_SAMPLES_PASSED);
     glGetQueryObjectuiv(query, GL_QUERY_RESULT, &result->samples);
@@ -523,9 +557,10 @@ int main(int argc, char **argv)
     const int preparedOffset = nargs == 2 && !strcmp(argv[1], "--prepared-offset");
     const int prepared = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--prepared-vertices"));
     const int offset = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--offset-triangles"));
+    const int packets = nargs == 2 && !strcmp(argv[1], "--fragment-packets");
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
-    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset] [--snapshot FILE]\n", argv[0]);
+    if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets)) {
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset|--fragment-packets] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -538,6 +573,7 @@ int main(int argc, char **argv)
         for (enabled = 0; enabled < 2; ++enabled) {
             OSMesaContext ctx;
 #ifdef _WIN32
+            if (packets) _putenv_s("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1");
             if (offset) _putenv_s("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1");
             if (prepared) _putenv_s("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1");
             if (compact) _putenv_s("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1");
@@ -550,7 +586,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) _putenv_s("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1");
             if (inputs) _putenv_s("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1");
-            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && enabled ? "0" : "1");
+            _putenv_s("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && enabled ? "0" : "1");
             _putenv_s("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
@@ -558,6 +594,7 @@ int main(int argc, char **argv)
             if (!inputs) _putenv_s("OSMESA_DISABLE_SPAN_PLANS", plan && !enabled ? "1" : "0");
             _putenv_s("OSMESA_DISABLE_SHADER_SETUP", setup && !enabled ? "1" : "0");
 #else
+            if (packets) setenv("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1", 1);
             if (offset) setenv("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1", 1);
             if (prepared) setenv("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1", 1);
             if (compact) setenv("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1", 1);
@@ -570,7 +607,7 @@ int main(int argc, char **argv)
             }
             if (varyingPlans) setenv("OSMESA_DISABLE_VARYING_PLANS", enabled ? "0" : "1", 1);
             if (inputs) setenv("OSMESA_DISABLE_INPUT_PLANS", enabled ? "0" : "1", 1);
-            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && enabled ? "0" : "1", 1);
+            setenv("OSMESA_DISABLE_CONSTANT_SPANS", !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && enabled ? "0" : "1", 1);
             setenv("OSMESA_DISABLE_DIRECT_SPANS", (direct && enabled) || plan || emit || prune || inputs || varyingPlans ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
@@ -592,7 +629,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset, trace, triangleBatch || compact || prepared || offset, compact || prepared || offset, prepared || offset, offset);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets, trace, triangleBatch || compact || prepared || offset || packets, compact || prepared || offset || packets, prepared || offset || packets, offset || packets, packets);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;
@@ -604,7 +641,7 @@ int main(int argc, char **argv)
                          * gather, emit, pruning, input plans, scalar decoding and native
                          * packet fusion keep arithmetic,
                          * so compare bits. */
-                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch || compact || prepared || offset ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
+                        if (plan || gather || emit || prune || inputs || varyingPlans || scalar || nativeFragment || triangleBatch || compact || prepared || offset || packets ? memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)) != 0 :
                             !(delta <= (floating ? 2e-6f : 0.0f))) ++colors;
                         if (floating && actual->rgba[i][c] == 0.0f && r->rgba[i][c] == 0.0f &&
                             memcmp(actual->rgba[i] + c, r->rgba[i] + c, sizeof(GLfloat)))
@@ -617,6 +654,10 @@ int main(int argc, char **argv)
                 printf("%s: %u color, %u depth, %u stencil mismatches; "
                        "max delta %g; samples %u/%u\n", names[test], colors,
                        depths, stencils, maxDelta, actual->samples, r->samples);
+                if (packets && actual->draws != r->draws) {
+                    fprintf(stderr, "%s: per-draw fingerprints differ\n", names[test]);
+                    ++failures;
+                }
                 failures += colors || depths || stencils || actual->samples != r->samples;
             }
             OSMesaDestroyContext(ctx);

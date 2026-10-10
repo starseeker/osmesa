@@ -402,6 +402,100 @@ _swrast_fragment_program_inputs(GLcontext *ctx, GLbitfield *inputs)
     return _mesa_fast_fragment_inputs(prepare_fragment_program(ctx), inputs);
 }
 
+void
+_swrast_begin_fragment_packets(GLcontext *ctx, struct sw_fragment_packet *packet)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    struct gl_program_fast *program;
+    packet->program = NULL;
+    packet->count = 0;
+    /* Batched rasterizers already exclude extended float evaluation.
+     * Keep the original early-test proof and single color-buffer contract.
+     * No draw state or uniform snapshot may change before the final flush. */
+    if (swrast->FragProgPacketsDisabled || !ctx->Shader.CurrentProgram ||
+        !ctx->FragmentProgram._Current || ctx->Color.AlphaEnabled ||
+        swrast->_FogEnabled || swrast->_NumColorOutputs != 1 ||
+        ctx->DrawBuffer->_NumColorDrawBuffers[0] != 1)
+        return;
+    program = prepare_fragment_program(ctx);
+    if (_mesa_fragment_packet_supported(program, swrast->_FragmentInputsRead))
+        packet->program = program;
+}
+
+void
+_swrast_end_fragment_packets(GLcontext *ctx, struct sw_fragment_packet *packet)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    SWspan span;
+    GLfloat colors[4][4];
+    GLenum oldType;
+    GLuint i;
+    if (!packet->count) return;
+    _mesa_execute_fragment_packet(packet->program, packet->count, colors);
+    INIT_SPAN(span, GL_POLYGON, packet->count, 0,
+              SPAN_RGBA | SPAN_MASK | SPAN_XY | SPAN_SHADED | SPAN_TESTED);
+    span.x = span.y = 0;
+    oldType = span.array->ChanType;
+    span.array->ChanType = GL_FLOAT;
+    for (i = 0; i < packet->count; ++i) {
+        span.array->x[i] = packet->x[i];
+        span.array->y[i] = packet->y[i];
+        span.array->mask[i] = 1;
+        COPY_4V(span.array->attribs[FRAG_ATTRIB_COL0][i], colors[i]);
+    }
+    /* All coordinates are distinct. Blend/logic-op/color-mask reads can
+     * therefore share one pixel array without observing an earlier lane's
+     * write. Coverage, stencil, depth and queries have already run once. */
+    _swrast_write_rgba_span(ctx, &span);
+    span.array->ChanType = oldType;
+    if (swrast->FragProgStatsEnabled) {
+        ++swrast->FragProgPackets;
+        swrast->FragProgPacketFragments += packet->count;
+    }
+    packet->count = 0;
+}
+
+void
+_swrast_add_fragment_packet_span(GLcontext *ctx, struct sw_fragment_packet *packet,
+                                 SWspan *span)
+{
+    const GLbitfield originalInterp = span->interpMask;
+    const GLbitfield originalArray = span->arrayMask;
+    struct gl_fragment_span_inputs planes;
+    GLuint i;
+    GLboolean passed;
+    /* Flush before any ordinary invocation can overwrite kernel scratch
+     * or observe queued colors. Longer rows keep their existing adapters. */
+    if (span->end != 1 || !(span->interpMask & SPAN_W) || span->arrayMask) {
+        _swrast_end_fragment_packets(ctx, packet);
+        _swrast_write_rgba_span(ctx, span);
+        return;
+    }
+    span->array->mask[0] = 1;
+    span->arrayMask |= SPAN_MASK;
+    passed = _swrast_test_fragment_span(ctx, span);
+    span->interpMask = originalInterp;
+    span->arrayMask = originalArray;
+    if (!passed || !*((const GLuint *) ctx->Color.ColorMask)) return;
+    /* A repeated coordinate would make vector blend reads stale. Commit
+     * the preceding pixels before admitting that invocation. Depth tests
+     * can precede this flush: these pure kernels cannot affect their result. */
+    for (i = 0; i < packet->count; ++i)
+        if (packet->x[i] == span->x && packet->y[i] == span->y) {
+            _swrast_end_fragment_packets(ctx, packet);
+            break;
+        }
+    planes.start = span->attrStart;
+    planes.stepX = span->attrStepX;
+    planes.stepY = span->attrStepY;
+    planes.available = SWRAST_CONTEXT(ctx)->_FragmentInputsRead;
+    planes.facing = 1.0f - span->facing;
+    _mesa_gather_fragment_packet_lane(packet->program, &planes, packet->count);
+    packet->x[packet->count] = span->x;
+    packet->y[packet->count] = span->y;
+    if (++packet->count == 4) _swrast_end_fragment_packets(ctx, packet);
+}
+
 GLboolean
 _swrast_fragment_copies_primary_color(GLcontext *ctx)
 {

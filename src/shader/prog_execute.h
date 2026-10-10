@@ -162,6 +162,23 @@ struct gl_fragment_span_inputs {
     GLfloat facing;
 };
 
+/* Gather independent one-pixel spans into the existing four-lane scratch.
+ * The draw and its prepared uniform snapshot must remain fixed until flush.
+ * Only pure color kernels with generic inputs and analytic derivatives are
+ * accepted; textures, spatial quads and legacy input contracts are excluded.
+ * No other invocation may overwrite kernel scratch between gather and flush. */
+extern GLboolean
+_mesa_fragment_packet_supported(const struct gl_program_fast *program,
+                                 GLbitfield available);
+
+extern void
+_mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, GLuint lane);
+
+extern void
+_mesa_execute_fragment_packet(const struct gl_program_fast *program,
+                              GLuint count, GLfloat colors[4][4]);
+
 /* Execute color-only kernels directly from planes, including texture stages.
  * The caller initializes the associated machine's sampler callbacks and
  * derivative planes for this span. Rejection leaves colors untouched. */
