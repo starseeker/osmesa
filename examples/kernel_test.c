@@ -119,6 +119,102 @@ cache_policy(void)
     return 0;
 }
 
+/* Build the dependency graph directly so frontend simplification cannot
+ * remove operand aliases. Cover dying, shared and previously published
+ * operands, including GT/GE's reversed comparison order. Deliberately
+ * misalign scratch to keep resident-register optimizations independent
+ * of any alignment assumption about the memory fallback. */
+static int
+native_operand_chains(void)
+{
+    static const enum mesa_kernel_op ops[] = {
+        MESA_K_ADD, MESA_K_SUB, MESA_K_MUL, MESA_K_MIN, MESA_K_MAX,
+        MESA_K_EQ, MESA_K_NE, MESA_K_LT, MESA_K_LE, MESA_K_GT, MESA_K_GE,
+        MESA_K_NEG, MESA_K_INT
+    };
+    static const GLuint bits[] = {
+        0, 0x80000000, 0x3f800000, 0xbf800000, 0x3e000000, 0xbfa00000,
+        0x4b000001, 0xcb000001, 0x7f7fffff, 0xff7fffff, 0x00800000,
+        0x80800000, 1, 0x80000001, 0x7f800000, 0xff800000,
+        0x7fc01234, 0xffc05678, 0x3f800001, 0xbf7fffff
+    };
+    struct mesa_kernel k;
+    struct mesa_kernel_node nodes[7];
+    GLuint schedule[7] = {0, 1, 2, 3, 4, 5, 6};
+    GLfloat reference[7][4], *storage;
+    GLfloat (*actual)[4];
+    GLuint op, layout, shift, offset, i, c, lane, cases = 0, hash = 2166136261u;
+    if (!_mesa_kernel_native_enabled()) return 0;
+    storage = (GLfloat *) malloc(sizeof(reference) + 5 * sizeof(GLfloat));
+    CHECK(storage);
+    actual = (GLfloat (*)[4]) (storage + 1);
+    for (op = 0; op < sizeof(ops) / sizeof(ops[0]); ++op)
+        for (layout = 0; layout < 6; ++layout) {
+            memset(&k, 0, sizeof(k));
+            memset(nodes, 0, sizeof(nodes));
+            memset(k.output, 0xff, sizeof(k.output));
+            k.nodes = nodes;
+            k.schedule = schedule;
+            k.count = 7;
+            k.input_count = 2;
+            k.simd = GL_TRUE;
+            nodes[0].op = nodes[1].op = MESA_K_INPUT;
+            nodes[2].op = nodes[3].op = nodes[5].op = MESA_K_NEG;
+            nodes[2].src[0] = 0;
+            nodes[3].src[0] = 1;
+            nodes[4].op = ops[op];
+            nodes[4].src[0] = 2;
+            nodes[4].src[1] = layout == 1 ? 2 : 3;
+            nodes[5].src[0] = 4;
+            nodes[6].op = MESA_K_ADD;
+            nodes[6].src[0] = layout == 2 ? 2 : layout == 3 ? 3 : 5;
+            nodes[6].src[1] = 0;
+            k.output[0][0] = 5;
+            k.output[0][1] = 6;
+            k.output[0][2] = layout == 4 ? 2 : 4;
+            k.output[0][3] = layout == 5 ? 3 : 1;
+            _mesa_kernel_native_create(&k);
+            CHECK(k.native);
+            for (shift = 0; shift < sizeof(bits) / sizeof(bits[0]); ++shift)
+                for (offset = 0; offset < sizeof(bits) / sizeof(bits[0]); ++offset) {
+                    memset(storage, 0xa5, sizeof(reference) + 5 * sizeof(GLfloat));
+                    memset(reference, 0xac, sizeof(reference));
+                    for (i = 0; i < 2; ++i)
+                        for (lane = 0; lane < 4; ++lane) {
+                            const GLuint sample = (shift + lane + i * offset) %
+                                (sizeof(bits) / sizeof(bits[0]));
+                            memcpy(reference[i] + lane, bits + sample, sizeof(GLfloat));
+                        }
+                    memcpy(actual, reference, sizeof(reference));
+                    _mesa_kernel_run(&k, reference);
+                    _mesa_kernel_execute(&k, actual);
+                    CHECK(!memcmp(actual, reference, 2 * sizeof(*actual)));
+                    for (c = 0; c < 4; ++c)
+                        for (lane = 0; lane < 4; ++lane) {
+                            const GLuint id = k.output[0][c];
+                            const GLfloat want = reference[id][lane], got = actual[id][lane];
+                            const GLboolean arithmetic = id == 6 ||
+                                ((id == 4 || id == 5) && (ops[op] == MESA_K_ADD ||
+                                  ops[op] == MESA_K_SUB || ops[op] == MESA_K_MUL));
+                            GLuint word;
+                            CHECK((arithmetic && want != want && got != got) ||
+                                  !memcmp(&want, &got, sizeof(got)));
+                            memcpy(&word, &got, sizeof(word));
+                            hash = (hash ^ word) * 16777619u;
+                        }
+                    for (i = 0; i < sizeof(GLfloat); ++i)
+                        CHECK(((const GLubyte *) storage)[i] == 0xa5);
+                    for (i = 0; i < 4 * sizeof(GLfloat); ++i)
+                        CHECK(((const GLubyte *) (actual + k.count))[i] == 0xa5);
+                    ++cases;
+                }
+            _mesa_kernel_native_destroy(&k);
+        }
+    free(storage);
+    printf("Native operand chains: %u packets, hash %08x\n", cases, hash);
+    return 0;
+}
+
 static GLuint native_fragment_cases;
 
 /* Compare fused gather/shading/store with the ordinary native entry.
@@ -1841,6 +1937,7 @@ int main(void)
     CHECK(interned_chains() == 0);
     CHECK(portable_packets() == 0);
     CHECK(uniform_guard_packets() == 0);
+    CHECK(native_operand_chains() == 0);
     CHECK(native_fragment_component_guards() == 0);
     CHECK(indexed_power_packets() == 0);
     CHECK(bounded_loop_packets() == 0);

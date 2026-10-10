@@ -11,7 +11,9 @@ kernel_x64_load(struct kernel_assembler *Dst, GLuint value, GLint target)
 {
     GLint reg = Dst->registers[value];
     if (reg >= 0) {
-        | movaps xmm(target), xmm(reg)
+        if (reg != target) {
+            | movaps xmm(target), xmm(reg)
+        }
     } else {
         | movups xmm(target), [rax + value * 16]
     }
@@ -284,6 +286,10 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         const struct mesa_kernel_node *n = k->nodes + id;
         const GLboolean uniform_select = n->op == MESA_K_SELECT &&
             k->nodes[n->src[0]].uniform;
+        const GLboolean binary = (n->op >= MESA_K_ADD && n->op <= MESA_K_MAX) ||
+            (n->op >= MESA_K_EQ && n->op <= MESA_K_GE);
+        GLuint left = n->src[0], right = n->src[1];
+        GLint result = 0, operand = 1;
 #ifndef _WIN32
         GLuint slot = 10;
 #endif
@@ -308,9 +314,27 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                 | je =>skip
             }
         }
+        /* GT/GE already use reversed LT/LE operands in the SSE2 sequence.
+         * All other operations keep their original order, including ADD
+         * and MUL: exchanging operands can change a NaN's payload. */
+        if (n->op == MESA_K_GT || n->op == MESA_K_GE) {
+            left = n->src[1];
+            right = n->src[0];
+        }
+        if (binary || n->op == MESA_K_NEG || n->op == MESA_K_INT) {
+            /* Only overwrite an operand at its last scheduled use. Values
+             * needed by later guards/ranges or final batch stores stay live.
+             * Windows has no resident values and keeps its leaf convention. */
+            if (Dst->registers[left] >= 6 && Dst->last_use[left] == step)
+                result = Dst->registers[left];
+        }
+        if (binary && Dst->registers[right] >= 6)
+            operand = Dst->registers[right];
         if (!uniform_select) {
-            kernel_x64_load(Dst, n->src[0], 0);
-            if (n->op > MESA_K_RSQ) kernel_x64_load(Dst, n->src[1], 1);
+            kernel_x64_load(Dst, left, result);
+            /* Scratch need not be aligned: keep MOVUPS for memory operands
+             * instead of folding them into alignment-requiring SSE2 ops. */
+            if (n->op > MESA_K_RSQ) kernel_x64_load(Dst, right, operand);
         }
         switch (n->op) {
         case MESA_K_QDX:
@@ -326,7 +350,7 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
             | subps xmm0, xmm1
             break;
         case MESA_K_NEG:
-            | xorps xmm0, xmm5
+            | xorps xmm(result), xmm5
             break;
         case MESA_K_ABS:
             | movaps xmm1, xmm5
@@ -372,8 +396,8 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
             | divps xmm0, xmm1
             break;
         case MESA_K_INT:
-            | cvttps2dq xmm0, xmm0
-            | cvtdq2ps xmm0, xmm0
+            | cvttps2dq xmm(result), xmm(result)
+            | cvtdq2ps xmm(result), xmm(result)
             break;
         case MESA_K_POW:
 #ifdef _WIN32
@@ -413,45 +437,37 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
             break;
 #endif
         case MESA_K_ADD:
-            | addps xmm0, xmm1
+            | addps xmm(result), xmm(operand)
             break;
         case MESA_K_SUB:
-            | subps xmm0, xmm1
+            | subps xmm(result), xmm(operand)
             break;
         case MESA_K_MUL:
-            | mulps xmm0, xmm1
+            | mulps xmm(result), xmm(operand)
             break;
         case MESA_K_MIN:
-            | minps xmm0, xmm1
+            | minps xmm(result), xmm(operand)
             break;
         case MESA_K_MAX:
-            | maxps xmm0, xmm1
+            | maxps xmm(result), xmm(operand)
             break;
         case MESA_K_EQ:
-            | cmpps xmm0, xmm1, 0
-            | andps xmm0, xmm4
+            | cmpps xmm(result), xmm(operand), 0
+            | andps xmm(result), xmm4
             break;
         case MESA_K_NE:
-            | cmpps xmm0, xmm1, 4
-            | andps xmm0, xmm4
+            | cmpps xmm(result), xmm(operand), 4
+            | andps xmm(result), xmm4
             break;
         case MESA_K_LT:
-            | cmpps xmm0, xmm1, 1
-            | andps xmm0, xmm4
+        case MESA_K_GT:
+            | cmpps xmm(result), xmm(operand), 1
+            | andps xmm(result), xmm4
             break;
         case MESA_K_LE:
-            | cmpps xmm0, xmm1, 2
-            | andps xmm0, xmm4
-            break;
-        case MESA_K_GT:
-            | cmpps xmm1, xmm0, 1
-            | movaps xmm0, xmm1
-            | andps xmm0, xmm4
-            break;
         case MESA_K_GE:
-            | cmpps xmm1, xmm0, 2
-            | movaps xmm0, xmm1
-            | andps xmm0, xmm4
+            | cmpps xmm(result), xmm(operand), 2
+            | andps xmm(result), xmm4
             break;
         case MESA_K_SELECT:
             if (uniform_select) {
@@ -496,6 +512,9 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
             }
             if (Dst->resident[i] == MESA_KERNEL_NONE) slot = i;
         }
+        /* A coalesced operand was just expired above. Keep its register
+         * instead of moving the result to another newly free slot. */
+        if (result >= 6) slot = result - 6;
         if (slot == 10) {
             slot = 0;
             for (i = 1; i < 10; ++i)
@@ -507,11 +526,13 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         }
         Dst->resident[slot] = id;
         Dst->registers[id] = slot + 6;
-        | movaps xmm(slot + 6), xmm0
+        if (result != (GLint) slot + 6) {
+            | movaps xmm(slot + 6), xmm(result)
+        }
         if ((!vertex && !fragment && Dst->outputs[id]) ||
             (Dst->last_use[id] >= block_end &&
              ((!vertex && !fragment) || block_end < end || !Dst->outputs[id]))) {
-            | movups [rax + id * 16], xmm0
+            | movups [rax + id * 16], xmm(result)
         }
 #endif
     }

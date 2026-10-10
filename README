@@ -283,6 +283,8 @@ selection. OSMESA_SHADER_KERNEL=0 selects decoded execution. To explicitly
 request the component SSE2 interpreter, set OSMESA_SHADER_KERNEL=1 and
 OSMESA_KERNEL_JIT=0. Generated functions
 retain intermediate values in registers and spill to caller-owned scratch.
+Simple arithmetic consumes resident operands directly and can overwrite an
+operand at its last use, preserving operand order and unaligned scratch.
 Executable memory is first writable, then sealed read/execute; allocation
 or protection failures retain the interpreter. Automatic selection accepts
 native programs or proven C copy/color shortcuts; it retains the VM for
@@ -4796,6 +4798,77 @@ programs, and from 35.83/48.63 us to 34.25/49.73 us for two ftransform()
 programs. Those fixtures do not isolate compilation of the larger Obol
 fragment. Its additional cold-start cost remains unquantified under the
 host's variable load; the packet savings apply after compilation.
+
+Reuse of resident native operands
+
+Simple binary arithmetic and comparisons now read resident second operands
+directly, avoiding a copy into a temporary register. When the first operand
+has reached its last scheduled use, its register can also hold the result.
+Negation and integer conversion use the same last-use rule. Other operands
+retain their existing loads and result allocation. Scratch loads still use
+MOVUPS, since callers need not provide 16-byte alignment. Windows retains
+its volatile-register-only leaf convention; no new ISA is required.
+
+Operand order is unchanged, including ADD/MUL NaN payload selection and
+MIN/MAX signed-zero behavior. GT/GE retain their existing reversed LT/LE
+sequence. Values needed beyond a guard or texture range still spill, and
+batch outputs remain live through their final stores. Previously published
+ordinary outputs can release their register while retaining the stored
+value. No arithmetic approximation, reassociation or FMA is introduced.
+
+The new direct fixture covers 31,200 packets across thirteen operations,
+six operand-lifetime layouts and exceptional float combinations. Scratch
+is deliberately offset by one float, with input and boundary checks.
+Each result is compared with the scalar reference, allowing different NaN
+payloads only for arithmetic that can produce them. The same fixture linked
+with the a50c035 emitter also produces the identical complete-output hash
+over 499,200 words, including those arithmetic NaN payloads. Existing
+register-pressure, uniform-guard, texture-range, helper-call and native
+vertex/fragment fixtures pass with the new allocation choices.
+
+All 181 JIT tests pass, along with six focused non-JIT checks and 31
+ASan/UBSan checks. Valgrind reports no errors or leaks in the full direct
+kernel fixture. Clang and non-SSE2 compilation succeed; all 1,007 exports
+are unchanged. Four parent/current span trace pairs preserve 149,760 draw
+hashes and 624 sample counts with automatic, fusion-disabled, reference
+and explicit native execution. All 32 automatic/native Obol consumer
+images match the saved preceding stage. Obol passes 474 tests with six
+skips under both automatic and fusion-disabled settings.
+
+Debugger inspection of Obol's normal shader pair finds 330 fewer MOVAPS
+instructions across the complete generated allocations, including both
+ordinary and fused entries. Vertex code shrinks from 3,624 to 3,050 bytes
+and fragment code from 9,987 to 9,423 bytes. Their static MOVUPS counts
+remain unchanged; this workload's reduction is in register copies.
+
+Six alternating repetitions compare a50c035 with this change on CPU 2 of
+the i7-8700K, GCC 13.3 at -O3, 512x512, two warmups and seven timed frames.
+All build, test, debugger and other measurement processes finish first.
+All 120 render hashes and ten saved image pairs match. Small/dense scenes
+have 2,048/524,288 triangles. Warm-frame medians in ms and reductions in
+retired process instructions, which also include startup and warmups:
+
+Workload                    Small before/after   Dense before/after   Instructions small/dense
+--------------------------- -------------------- -------------------- ------------------------
+GLSL normal / native             5.686 /  5.782       66.309 /  63.555       2.45% / 3.36%
+GLSL face / native               9.139 /  8.319       72.167 /  69.421       4.25% / 3.40%
+GLSL unlit / native              2.553 /  2.470       44.807 /  44.432       0.03% / 1.70%
+GLSL normal / SSE2              15.602 / 15.598      123.542 / 125.689       0.00% / 0.00%
+Classic unlit                    2.406 /  2.399       41.231 /  41.832       0.00% / 0.00%
+
+Dense normal/face frame medians improve 4.2%/3.8% in this series. Small
+face improves 9.0%, but small normal is 1.7% slower despite fewer process
+instructions and cycles. Unchanged SSE2/classic control medians move by
+up to 1.7%, and these frame-time results do not imply a universal gain.
+
+The preceding stage's isolated normal-lighting packet harness is linked
+with each version's actual production objects. Six alternating process
+pairs run on CPU 2; each process internally alternates sixteen pairs of
+200,000-call batches per column pattern, using thread CPU time. Comparing
+the per-process medians gives 18.6-19.6% lower fused-packet CPU time and
+10.2-11.3% lower ordinary-packet CPU time across consecutive, scattered
+and repeated columns. Every process pair improves in both modes. These
+local savings are separate from the whole-frame measurements above.
 
 The next stages should address the costs the measurements leave exposed:
 
