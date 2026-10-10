@@ -5,8 +5,11 @@ Upstream: https://github.com/LuaJIT/LuaJIT
 Revision: c6ffc141a8762b41703f9287d63d93622a13dd8f
 License: MIT; see COPYRIGHT and the notice in dynasm.lua.
 
-The dasm_* files and dynasm.lua are unmodified copies from upstream's
-dynasm directory. minilua.c is copied from src/host/minilua.c. It is a
+The dasm_* files and dynasm.lua are copied from upstream's dynasm
+directory. dasm_x86.h has one local portability fix: dasm_setup keeps an
+unallocated section's biased buffer null, avoiding even zero-offset
+pointer arithmetic on null before the first instruction is emitted.
+minilua.c is copied from src/host/minilua.c. It is a
 build-time tool for generating the shader emitter, not a library runtime
 dependency. Its source uses standard C library headers and supports MSVC
 as well as GCC/Clang. LuaJIT's upstream MSVC build also compiles this file.
