@@ -103,10 +103,20 @@ static void queue_triangle(GLuint p, unsigned draw)
 static GLuint queue_program(void)
 {
     GLuint p = glCreateProgram();
-    GLuint vs = compile(GL_VERTEX_SHADER, "varying vec4 v; void main() {"
-        "gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex; v = gl_MultiTexCoord0; }");
-    GLuint fs = compile(GL_FRAGMENT_SHADER, "varying vec4 v; uniform float gain;"
-        "void main() { gl_FragColor = v * gain; }");
+    /* Keep the resulting color unchanged while uniform control swaps the
+     * live components of two generic vectors. Both vectors remain present
+     * and their combined live-component count is fixed, so captured input
+     * lists must retain the component mapping rather than just the mask. */
+    GLuint vs = compile(GL_VERTEX_SHADER,
+        "varying vec3 a; varying vec3 b; varying vec4 v; void main() {"
+        "gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;"
+        "a = gl_MultiTexCoord0.xyz; b = gl_MultiTexCoord0.yxz;"
+        "v = gl_MultiTexCoord0; }");
+    GLuint fs = compile(GL_FRAGMENT_SHADER,
+        "varying vec3 a; varying vec3 b; varying vec4 v; uniform float gain;"
+        "void main() { vec4 c;"
+        "if (gain > .6) c = vec4(a.xy, b.z, v.w);"
+        "else c = vec4(b.yx, a.z, v.w); gl_FragColor = c * gain; }");
     GLint ok;
     glAttachShader(p,vs); glAttachShader(p,fs); glLinkProgram(p);
     glDeleteShader(vs); glDeleteShader(fs);

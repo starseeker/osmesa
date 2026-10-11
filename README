@@ -7926,6 +7926,63 @@ interruptions, observer metadata and matched samples remain in
 .build-short-packet-evidence/. No external compiler runtime, additional
 build dependency or generated source is introduced.
 
+Rejected compact component-prefix records
+
+A private draw-local census of both imported CAD models finds one XYZ
+varying plus one full vector in authored-normal shading, and two XYZ
+varyings plus one full vector with derived normals. Ignoring offset's
+reserved raw X/Y words, shortening their records would change twelve
+floats to eleven, and sixteen to fourteen. Prepared offset records change
+fourteen to thirteen and eighteen to sixteen: 7.14/11.11% fewer bytes.
+These counts include audits and warmup; the instrumented timings are not
+performance evidence.
+
+A C prototype overlapped only unobserved suffixes of generic varying
+fields. Four-float copies and SIMD gradient math remained intact; the
+last field retained four words to bound every load and store. Draw-local
+component masks included analytic derivatives, while computed spatial
+quads and legacy contracts retained full records. Cached emission maps
+tracked actual offsets even when a uniform change preserved total size.
+Captured workers owned the component layout and actual record stride.
+
+The first version passed 34 focused tests but failed Obol's repeated-draw
+image audit before timing. Parallel row-band filtering still derived the
+old full-vector stride. Passing the captured stride to filtering resolves
+that failure; sixteen focused retries and the complete matched pilot pass.
+The incomplete attempt retains one unpaired parent run separately, outside
+the matched totals.
+
+Two alternating pairs for fourteen cases produce 56 runs and 1,344 exact
+timed images. Dense queued park-bench authored/derived-normal frame
+instructions increase 1.413/1.282%; temple increases 0.960/1.136%.
+Ordinary park-bench increases 0.738/1.058%, ordinary temple 0.752/0.880%,
+small temple 0.085/0.072%, and procedural 0.771/1.185%. Classic remains
+within 0.001%. All eight ordinary pairs meet the predeclared 15%
+sibling activity criterion, with CPU median regressions of 1.10/1.11%
+for park-bench and 0.56/2.64% for temple. No queued dense pair qualifies.
+Classic CPU medians regress 1.85/1.99%, so timing also contains control
+variation.
+
+The prototype is rejected. Reducing the record footprint leaves the
+number of SIMD setup groups unchanged, and adds component preparation and
+address resolution. Further component-liveness work should change the
+plane/consumer contract so that fewer components also remove work.
+All twelve production files are restored; rebuilding reproduces the
+c118c55 renderer byte for byte.
+
+The retained queue fixture strengthens uniform component-mapping coverage.
+Two distinct, swizzled varying vectors trade live component sets while
+preserving their combined component count, attribute mask and final color.
+Draws with both uniform choices remain queued together. The same expanded
+fixture passes against the corrected private layout library and fails
+against its original wrong-stride version, which the earlier fixture
+missed. The expanded fixture passes nine GCC, seven JIT-disabled, nine
+Clang and nine ASan/UBSan queue/worker checks. Each compiler's renderer
+library is unchanged by the fixture rebuild, and the sanitizer's existing
+native-entry function probe exclusion remains; no suppression is added.
+Sources, libraries, census results, incomplete attempt, matched samples
+and validation logs remain in .build-component-layout-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
