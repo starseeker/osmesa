@@ -8561,6 +8561,79 @@ Sources, frozen libraries, oracles, compiler results, raw timing records,
 complete images and independent verification remain in
 .build-minimal-coverage-evidence/.
 
+Rejected packed short-coverage admission
+
+A follow-up prototype moved the two-through-seven-row coverage test into
+the existing four-triangle geometry preparation, before scalar edge
+materialization. It retained only a four-bit proof mask, used the original
+full-precision divisions and signed half-away edge-step rounding, and
+preserved surviving interpolation. Unknown signed conversion ranges
+deferred to scalar handling, with unsafe values masked before conversion.
+It used the existing culling policy and strict geometry contract.
+
+Fresh diagnostic profiles of the retained parent put 20-37% of sampled
+cycles in the prepared walker and 5-11% in packed geometry preparation
+across the four dense CAD cases. Reports use the measured-loop boundaries,
+verified CPU 5 placement and the matching renderer build ID. Their 2,400
+checked frames and 24 saved states are separate from before/after timing;
+sampled cost distributions do not establish an optimization's benefit.
+
+The prototype passed GCC 271, JIT-disabled 190, Clang 106 and ASan/UBSan
+106 checks, plus Obol's 475 supported rendering tests with six existing
+skips. The expanded geometry oracle covered all four rounding modes, FTZ,
+both edge halves and signed coordinate limits, including 9,344 unknown
+conversion ranges without an added invalid exception. It rejected three
+deliberate mutations: keeping empty lanes, resetting the major edge at
+the split and converting unmasked out-of-range steps. Four normalized
+fallback translation units matched the parent. This is source evidence,
+not runtime qualification of other platforms. Exports and dependencies
+remained unchanged.
+
+A serial pilot used four alternating pairs per case and 48 checked frames
+per run. Qualified dense GLSL CPU medians fell 1.10-3.77%, with two through
+four qualified pairs per case. The expanded 14-case matrix used 24 frames
+for dense/procedural cases and 240 for small scenes. Its qualified dense
+serial results against the retained parent were:
+
+Model/normal mode     Instructions      Process CPU     Qualified pairs
+Park-bench authored         0.96%            3.28%                 3/4
+Park-bench derived          1.15%            1.72%                 3/4
+Temple authored             3.20%            3.39%                 3/4
+Temple derived              2.98%            2.08%                 3/4
+
+Dense queued instruction medians fell 0.88-3.12%, but only one pair per
+case qualified for CPU timing. Procedural authored/derived cases had two
+qualified pairs each, with CPU reductions of 1.54/2.29% and instruction
+reductions of 2.87/2.96%. Small queued temple instruction counts rose about
+0.01-0.02%; no small-scene CPU pair qualified. External activity and
+insufficient observer brackets remain explicit limitations. Every raw
+pair is retained under the same affinity and activity rules as above.
+
+The prototype failed the declared classic regression criterion. Classic
+temple CPU time rose in all four qualified short pairs, with a median
+increase of 0.85%. The predeclared 240-frame follow-up repeated the increase
+in all four qualified pairs, with a 0.69% median. Park-bench medians reduced
+CPU 1.11% in the expanded series and 0.12% in the longer series, with mixed
+pair signs and four/three qualified pairs. The earlier pilot had mixed
+classic signs. Classic instruction counts remained essentially unchanged.
+Fourteen inspected classic functions matched after normalizing link
+addresses and comparing referenced constants, but several hot triangle
+functions moved. This is consistent with a layout effect; it does not
+prove the cause or whole-library equivalence.
+
+The prototype and its fixture changes were discarded, and the retained
+sources and renderer were restored. A further implementation should
+isolate packed geometry compilation from classic raster code and measure
+the resulting call/data costs. Shrinking records or tuning link alignment
+alone does not establish a robust performance improvement.
+
+The three timing series contain 176 executions, 12,288 checked frames and
+992 saved complete image states. An independent audit reconstructs raw
+placement, activity, counter medians and qualified pairs, and compares
+complete image bytes across variants, repetitions and overlapping cases.
+Frozen sources/libraries, compiler results, mutations, profiles, timing
+records and rejection evidence remain in .build-post-coverage-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
