@@ -8192,6 +8192,68 @@ no new suppression is added. All 1,007 exports and the libc/libm
 dependencies match the parent. Vendored minilua regenerates the DynASM
 header in the build tree; no generated source is tracked.
 
+Current raster setup census
+
+Six delayed cycle profiles refresh the cost picture against ab6fffa after
+native derivative packet gathering. All 3,600 frames pass the consumer's
+image checks, and the six saved complete states per run match the ordinary
+renderer. One perf status message split a frame label in the merged log;
+the raw log and profile remain intact. Removing only perf's status text
+recovers all 600 contiguous frame records. The completed profile was not
+restarted. Profiles identify sampled work, not before/after frame timing.
+
+Ordinary authored/derived-normal temple profiles put 31.64/31.86% of
+samples in preparation and walking together. Whole-process sibling CPU
+activity is 13.11/1.10%; this observation is not the matched timing
+collector's verified post-pin window. Park-bench gives 44.23/51.95% but
+encounters 97.84/99.32% sibling activity. Queued profiles also encounter
+heavy activity and cannot establish uncontended timing. These samples
+continue to identify setup as a useful target; their percentages do not
+measure a gain from the last stage.
+
+A private ordinary-render library counts triangles immediately before
+reciprocal-W and attribute-plane setup, after the existing geometry and
+one-row rejections. It records visited rows, raw nonempty submissions and
+exactly once tested rows. Per-triangle assertions match the major-edge row
+count and submissions to tests. All eight final diagnostic executions
+match the unmodified renderer's six complete image states. Both normal
+modes give the same coverage counts; their active attribute counts differ.
+The census includes startup image audits, warmup and six checked frames,
+and its instrumented timings are not performance evidence.
+
+Census of surviving prepared triangles:
+
+Model       Prepared triangles   No nonempty row   Empty with 2-7 rows
+Park-bench           2,002,577            42.53%                40.33%
+Temple                 971,696            62.72%                60.67%
+
+No visited row has negative Y, so these no-submission triangles have
+zero-width spans rather than suppressed negative-Y coverage. Across all
+visited rows, 77.92% are zero-width for park-bench and 66.44% for temple.
+Including later coverage/depth/stencil rejection, 56.65/85.90% of prepared
+triangles have no surviving fragment. These fractions count work; they do
+not predict CPU reductions because triangle costs vary and a pretest adds
+work to survivors.
+
+The next experiment should reject bounded empty multi-row triangles before
+offset, depth and attribute-plane setup. Two to seven major-edge rows cover
+most of the observed no-submission cases. A first implementation can use
+the already computed fixed edge starts and steps, carry the major edge
+across the minor-edge change, and retain a triangle as soon as any row has
+right > left under the existing fixed-point bias. It must not replace the
+walker's coverage rule or recompute visible interpolants with different
+rounding. Taller triangles and unsupported float contracts keep their
+existing paths. Packed rejection can be evaluated after this contract is
+proved and measured against an independent control.
+
+This evidence favors coverage rejection before attempting lazy
+interpolation after depth tests: most of the observed waste has no covered
+row at all. Visible-triangle arithmetic, depth/stencil/query ordering and
+draw snapshot ownership remain required invariants. Production sources
+and the renderer remain unchanged and byte-identical to ab6fffa. Profiles,
+private probes, raw logs, exact images and row-accounting verification
+remain in .build-raster-contract-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
