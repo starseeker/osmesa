@@ -139,6 +139,81 @@ pressure_program(struct source_program *source, GLboolean power)
 }
 
 static int
+compare_facing_only_spans(void)
+{
+    static const GLuint counts[] = {0, 1, 3, 4, 7, 17};
+    struct source_program source;
+    struct prog_instruction *inst;
+    struct gl_fragment_span_inputs planes;
+    GLfloat start[FRAG_ATTRIB_MAX][4] = {{0}}, dx[FRAG_ATTRIB_MAX][4] = {{0}};
+    GLfloat (*saved)[4], (*expected)[4];
+    GLubyte mask[17];
+    size_t bytes;
+    GLuint facing, pattern, n, lane, total = 0;
+    CHECK(!source_create(&source));
+    _mesa_destroy_fast_program(source.fast);
+    _mesa_kernel_cache_invalidate(source.program);
+    source.program->InputsRead = 1u << FRAG_ATTRIB_FOGC;
+    source.program->NumInstructions = 2;
+    inst = source.program->Instructions;
+    instruction(inst, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[0].SrcReg[0].Index = FRAG_ATTRIB_FOGC;
+    inst[0].SrcReg[0].Swizzle = SWIZZLE_YYYY;
+    inst[0].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+    inst[0].SrcReg[1].Index = 1;
+    instruction(inst + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+    source.fast = _mesa_create_fast_program(source.ctx, source.program, source.machine);
+    CHECK(source.fast && source.fast->kernel && source.fast->kernel->native_span);
+    source_uniforms(&source, 0);
+    CHECK(!source.fast->kernelSpanPlan || !source.fast->kernelSpanPlan->count);
+    bytes = source.fast->kernel->count * sizeof(*saved);
+    saved = (GLfloat (*)[4]) malloc(bytes);
+    expected = (GLfloat (*)[4]) malloc(bytes);
+    CHECK(saved && expected);
+    memcpy(saved, source.fast->kernelValues, bytes);
+    start[FRAG_ATTRIB_WPOS][3] = 1;
+    dx[FRAG_ATTRIB_WPOS][3] = .03125f;
+    planes.start = (const GLfloat (*)[4]) start;
+    planes.stepX = (const GLfloat (*)[4]) dx;
+    /* Facing has no perspective numerator or derivative. The C adapter
+     * never reads a Y plane for this contract, even with varying Q. */
+    planes.stepY = NULL;
+    planes.available = ~0u;
+    for (facing = 0; facing < 2; ++facing)
+        for (pattern = 0; pattern < 5; ++pattern)
+            for (n = 0; n < sizeof(counts) / sizeof(counts[0]); ++n) {
+                struct span_image old, actual;
+                int old_flags, actual_flags;
+                planes.facing = (GLfloat) facing;
+                for (lane = 0; lane < counts[n]; ++lane)
+                    mask[lane] = pattern == 0 ? 1 : pattern == 1 ? 0 :
+                        pattern == 2 ? lane % 3 != 0 : pattern == 3 ? lane >= 4 :
+                        lane + 1 < counts[n];
+                memset(&old, 0xa5, sizeof(old));
+                actual = old;
+                memcpy(source.fast->kernelValues, saved, bytes);
+                feclearexcept(FE_ALL_EXCEPT);
+                feraiseexcept(FE_DIVBYZERO);
+                CHECK(reference_span(source.fast, &planes, mask, counts[n], old.colors));
+                old_flags = fetestexcept(FE_ALL_EXCEPT);
+                memcpy(expected, source.fast->kernelValues, bytes);
+                memcpy(source.fast->kernelValues, saved, bytes);
+                feclearexcept(FE_ALL_EXCEPT);
+                feraiseexcept(FE_DIVBYZERO);
+                CHECK(generated_span(source.fast, &planes, mask, counts[n], actual.colors));
+                actual_flags = fetestexcept(FE_ALL_EXCEPT);
+                CHECK(old_flags == actual_flags && !memcmp(&old, &actual, sizeof(old)));
+                CHECK(!memcmp(expected, source.fast->kernelValues, bytes));
+                ++total;
+            }
+    free(saved);
+    free(expected);
+    source_destroy(&source);
+    printf("PASS %u facing-only spans without Y planes\n", total);
+    return 0;
+}
+
+static int
 compare_spans(struct source_program *source)
 {
     static const GLuint counts[] = {0, 1, 2, 3, 4, 5, 7, 15, 16, 17, 32, 33, 97, 512, 513};
@@ -598,6 +673,7 @@ main(int argc, char **argv)
 #endif
     if (!uncached) CHECK(!snapshot_spans(&source));
     source_destroy(&source);
+    CHECK(!compare_facing_only_spans());
     CHECK(!fesetenv(&environment));
 #if MESA_FAST_PROGRAM_SIMD
     _mm_setcsr(mxcsr);

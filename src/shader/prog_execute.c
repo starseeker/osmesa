@@ -1748,11 +1748,136 @@ fast_span_nonfinite(GLfloat current, GLfloat step, GLfloat dy)
     return _mm_cmpeq_epi32(_mm_and_si128(bits, exponent), exponent);
 }
 
-#define SPAN_EXECUTE_FUNCTION fast_execute_native_fragment_span
-#define SPAN_EXECUTE_STORAGE static
-#define SPAN_EXECUTE_NATIVE 1
-#define SPAN_EXECUTE_BLOCKS 0
-#include "prog_execute_span.h"
+static GLboolean
+fast_execute_native_fragment_span(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, const GLubyte *mask,
+    GLuint count, GLfloat (*colors)[4])
+{
+    const struct mesa_kernel *k = program->kernel;
+    const struct fast_span_plan *plan = program->kernelSpanPlan;
+    struct fast_span_plan uncached;
+    struct mesa_kernel_span_packet packet;
+    GLfloat current[FRAG_ATTRIB_MAX][4];
+    GLfloat q, dq, dqy;
+    __m128i nonfinite = _mm_setzero_si128();
+    GLuint input, base, lane;
+
+    if (!k || !program->kernelFragmentBatch || k->quad || k->output_count != 1 ||
+        k->output_attributes[0] != FRAG_RESULT_COLR ||
+        (k->inputs & ~span->available)) return GL_FALSE;
+    for (lane = 0; lane < 4; ++lane)
+        if (k->output[FRAG_RESULT_COLR][lane] == MESA_KERNEL_NONE) return GL_FALSE;
+
+    q = span->start[FRAG_ATTRIB_WPOS][3];
+    dq = span->stepX[FRAG_ATTRIB_WPOS][3];
+    /* Keep the C adapter's fixed-Q proof and exceptional-value behavior.
+     * Even a nonzero step can round back to the same starting value. */
+    if (q != 0.0f && fast_span_fixed(q, dq)) {
+        const GLfloat inverse = 1.0f / q;
+        if (!IS_INF_OR_NAN(inverse))
+            return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
+    }
+    if (!plan) {
+        if (!fast_bind_span_plan(&uncached, fast_kernel_input_bindings(program)))
+            return GL_FALSE;
+        plan = &uncached;
+    }
+    if (!plan->count)
+        return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
+    dqy = span->stepY[FRAG_ATTRIB_WPOS][3];
+    for (input = 0; input < plan->count; ++input) {
+        const struct fast_span_binding *leaf = plan->inputs + input;
+        const GLuint attr = leaf->attribute, c = leaf->component;
+        /* Only the mutable numerator needs a private copy. Generated code
+         * reads gradients at its compile-time attribute/component offsets;
+         * neither descriptors nor a pointer table are rebuilt per span. */
+        current[attr][c] = span->start[attr][c];
+        nonfinite = _mm_or_si128(nonfinite, fast_span_nonfinite(current[attr][c],
+            span->stepX[attr][c], span->stepY[attr][c]));
+    }
+    /* Preserve NaN payload selection and FP flags through the C reference.
+     * Classification uses integer operations, including for signaling NaNs. */
+    nonfinite = _mm_or_si128(nonfinite, fast_span_nonfinite(q, dq, dqy));
+    if (_mm_movemask_ps(_mm_castsi128_ps(nonfinite)))
+        return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
+    packet.current = current;
+    packet.stepX = span->stepX;
+    packet.stepY = span->stepY;
+    if (plan->facing != MESA_KERNEL_NONE)
+        for (lane = 0; lane < 4; ++lane)
+            program->kernelValues[plan->facing][lane] = span->facing;
+
+    for (base = 0; base < count; base += 4) {
+        const GLuint lanes = MIN2(4, count - base);
+        GLuint bits = 0;
+        GLfloat w[4];
+        __m128 inverseQ;
+        for (lane = 0; lane < lanes; ++lane)
+            if (mask[base + lane]) bits |= 1u << lane;
+        if (!bits) {
+            /* Rejected packets still advance each aliased numerator once,
+             * in the C adapter's order and with exactly its repeated adds. */
+            for (lane = 0; lane < lanes; ++lane) q += dq;
+            for (input = 0; input < plan->count; ++input) {
+                const struct fast_span_binding *leaf = plan->inputs + input;
+                for (lane = 0; lane < lanes; ++lane)
+                    current[leaf->attribute][leaf->component] +=
+                        span->stepX[leaf->attribute][leaf->component];
+            }
+            continue;
+        }
+        fast_span_four(&q, dq, lanes, w);
+        inverseQ = _mm_div_ps(_mm_set1_ps(1.0f), _mm_loadu_ps(w));
+        if (lanes == 4 || program->kernelNativeSpanTail) {
+            _mm_storeu_ps(packet.inverseQ, inverseQ);
+            if (bits == 15)
+                k->native_span(program->kernelValues, &packet, colors + base);
+            else {
+                GLfloat result[4][4];
+                if (lanes == 4)
+                    k->native_span(program->kernelValues, &packet, result);
+                else {
+                    packet.lanes = lanes;
+                    k->native_span_tail(program->kernelValues, &packet, result);
+                }
+                for (lane = 0; lane < lanes; ++lane)
+                    if (bits & (1u << lane)) COPY_4V(colors[base + lane], result[lane]);
+            }
+            continue;
+        }
+        /* Disabling native tails keeps full packets native. Supply the same
+         * partial interpolation to the ordinary shader entry, without
+         * restarting the span's fixed-Q proof at its advanced Q value. */
+        for (input = 0; input < plan->count; ++input) {
+            const struct fast_span_binding *leaf = plan->inputs + input;
+            const GLuint attr = leaf->attribute, c = leaf->component;
+            const GLfloat step = span->stepX[attr][c];
+            GLfloat raw[4];
+            __m128 value;
+            fast_span_four(&current[attr][c], step, lanes, raw);
+            value = _mm_mul_ps(_mm_loadu_ps(raw), inverseQ);
+            if (leaf->value[0] != MESA_KERNEL_NONE)
+                _mm_storeu_ps(program->kernelValues[leaf->value[0]], value);
+            if (leaf->value[1] != MESA_KERNEL_NONE)
+                _mm_storeu_ps(program->kernelValues[leaf->value[1]],
+                    _mm_mul_ps(_mm_sub_ps(_mm_set1_ps(step),
+                        _mm_mul_ps(value, _mm_set1_ps(dq))), inverseQ));
+            if (leaf->value[2] != MESA_KERNEL_NONE)
+                _mm_storeu_ps(program->kernelValues[leaf->value[2]],
+                    _mm_mul_ps(_mm_sub_ps(_mm_set1_ps(span->stepY[attr][c]),
+                        _mm_mul_ps(value, _mm_set1_ps(dqy))), inverseQ));
+        }
+        fast_kernel_execute_fragment(program, bits);
+        {
+            GLfloat result[4][4];
+            fast_kernel_store_packet(program, k->output[FRAG_RESULT_COLR],
+                (GLubyte *) result, sizeof(result[0]));
+            for (lane = 0; lane < lanes; ++lane)
+                if (bits & (1u << lane)) COPY_4V(colors[base + lane], result[lane]);
+        }
+    }
+    return GL_TRUE;
+}
 #endif
 
 GLboolean

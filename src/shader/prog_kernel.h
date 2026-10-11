@@ -85,12 +85,14 @@ struct mesa_kernel_span_interpolant {
     GLboolean fixed;
 };
 
-/* Call-local views of the active numerator records. Generated code tests
- * uniform input guards before reading a pointer, so inactive slots need
- * no initialization. No pointer from this packet survives the call. */
+/* Call-local numerators and borrowed read-only gradient planes. Generated
+ * code knows the attribute/component mapping and tests uniform guards before
+ * reading a numerator, so inactive slots need no initialization. Current
+ * values are private to the span; no pointer survives the call. */
 struct mesa_kernel_span_packet {
-    struct mesa_kernel_span_interpolant *inputs[FRAG_ATTRIB_MAX][4];
-    GLfloat inverseQ[4], dq, dqy;
+    GLfloat (*current)[4];
+    const GLfloat (*stepX)[4], (*stepY)[4];
+    GLfloat inverseQ[4];
     GLuint lanes; /* Only the partial entry reads this: one to three. */
 };
 

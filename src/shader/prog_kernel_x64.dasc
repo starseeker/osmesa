@@ -97,11 +97,15 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
     GLuint mapping[FRAG_ATTRIB_MAX][4][3];
     GLuint i, attr, c, kind;
     const GLuint inverse = offsetof(struct mesa_kernel_span_packet, inverseQ);
-    const GLuint dq = offsetof(struct mesa_kernel_span_packet, dq);
-    const GLuint dqy = offsetof(struct mesa_kernel_span_packet, dqy);
-    const GLuint current = offsetof(struct mesa_kernel_span_interpolant, current);
-    const GLuint step = offsetof(struct mesa_kernel_span_interpolant, step);
-    const GLuint dy = offsetof(struct mesa_kernel_span_interpolant, dy);
+    const GLuint qstep = (4 * FRAG_ATTRIB_WPOS + 3) * sizeof(GLfloat);
+    const GLuint current = offsetof(struct mesa_kernel_span_packet, current);
+    const GLuint stepX = offsetof(struct mesa_kernel_span_packet, stepX);
+    const GLuint stepY = offsetof(struct mesa_kernel_span_packet, stepY);
+    /* These bases stay live only through input interpolation. Both x64
+     * ABIs make them volatile; helper calls in the shader body may reuse them. */
+    | mov r10, [r9 + current]
+    | mov r11, [r9 + stepX]
+    | mov rdx, [r9 + stepY]
     memset(mapping, 0xff, sizeof(mapping));
     for (i = 0; i < k->input_group_count; ++i) {
         const struct mesa_kernel_input *input = k->input_groups + i;
@@ -114,8 +118,7 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
         for (c = 0; c < 4; ++c) {
             const GLuint *values = mapping[attr][c];
             const GLuint done = labels + 5 * (4 * attr + c);
-            const GLuint pointer = offsetof(struct mesa_kernel_span_packet, inputs) +
-                (4 * attr + c) * sizeof(void *);
+            const GLuint offset = (4 * attr + c) * sizeof(GLfloat);
             GLuint guards[3];
             GLboolean present = GL_FALSE, unconditional = GL_FALSE;
             GLboolean mixed = GL_FALSE;
@@ -130,7 +133,7 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
                 unconditional |= guards[kind] == MESA_KERNEL_NONE;
             }
             if (!present) continue;
-            /* The C binder supplies only active records. Test the union of
+            /* The C binder copies only active numerators. Test the union of
              * their guards before reading an otherwise uninitialized slot. */
             if (!unconditional) {
                 if (!mixed) {
@@ -146,9 +149,8 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
                     |=>done + 1:
                 }
             }
-            | mov r10, [r9 + pointer]
-            | movss xmm0, dword [r10 + current]
-            | movss xmm1, dword [r10 + step]
+            | movss xmm0, dword [r10 + offset]
+            | movss xmm1, dword [r11 + offset]
             /* Advance exactly the real samples before padding. Extra adds
              * can change rounding and raise exceptions outside a C tail. */
             if (lanes >= 2) {
@@ -165,7 +167,7 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
             }
             | movaps xmm5, xmm(lanes == 1 ? 0 : lanes)
             | addss xmm5, xmm1
-            | movss dword [r10 + current], xmm5
+            | movss dword [r10 + offset], xmm5
             if (lanes == 1) {
                 | pshufd xmm0, xmm0, 0
             } else {
@@ -192,13 +194,19 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
                 if (!kind) {
                     | movups [rax + values[kind] * 16], xmm0
                 } else {
-                    const GLuint gradient = kind == 1 ? dq : dqy;
-                    const GLuint numerator = kind == 1 ? step : dy;
                     | movaps xmm1, xmm0
-                    | movss xmm2, dword [r9 + gradient]
+                    if (kind == 1) {
+                        | movss xmm2, dword [r11 + qstep]
+                    } else {
+                        | movss xmm2, dword [rdx + qstep]
+                    }
                     | pshufd xmm2, xmm2, 0
                     | mulps xmm1, xmm2
-                    | movss xmm2, dword [r10 + numerator]
+                    if (kind == 1) {
+                        | movss xmm2, dword [r11 + offset]
+                    } else {
+                        | movss xmm2, dword [rdx + offset]
+                    }
                     | pshufd xmm2, xmm2, 0
                     | subps xmm2, xmm1
                     | mulps xmm2, xmm5

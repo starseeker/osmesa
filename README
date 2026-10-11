@@ -7483,6 +7483,55 @@ and instruction savings; it does not claim those component CPU gains for
 whole frames. Sources, raw samples, comparison libraries, profiles and
 validation logs remain in .build-raster-next-evidence/.
 
+Native spans with borrowed gradient planes
+
+The native varying-W adapter now owns a flat array of active numerator
+scalars and borrows the original read-only X/Y gradient planes. Generated
+code uses attribute/component offsets, removing per-span interpolant
+descriptors, value-ID copies and the input pointer table. Uniform guards
+still precede inactive numerator reads. Each aliased numerator advances
+once through the same repeated additions. Fixed-Q, empty-input and
+nonfinite cases retain the C adapter, and disabling native tails still
+leaves full packets native with the existing C partial interpolation.
+
+A facing-only shader requires no interpolation Y plane. A private probe
+found that the first prototype read Y before recognizing this contract;
+the retained adapter defers that read. Sixty new cases cover both facing
+values, five masks and six lengths with a null Y plane, comparing complete
+colors, scratch, canaries and FP flags against C. Across fourteen span
+configurations and GCC, Clang and strict ASan/UBSan, all 9,046,152 exact
+span/frontier, independent shader and facing-only comparisons pass.
+Validation also passes 264 GCC tests, all 187 no-JIT cases, thirty focused
+Clang and thirty sanitizer tests, and 475 Obol cases with six unsupported
+cases skipped. No-JIT executable and constant-data sections remain
+byte-identical to the baseline, and all 1,007 defined exports match.
+
+Six same-process component datasets use separate old/new C modules with
+matching private JITs and 8,448 alternating pairs. Colors, scratch, canaries
+and input planes match outside timing. At lengths 1-3, ordinary varying-W
+CPU medians improve 8.72-13.32%, with 9.59-11.62% fewer instructions.
+The twelve-component pressure fixture improves 16.29-19.50% in CPU time
+and 17.52-20.52% in instructions. Fixed-W and C/SSE controls retain
+identical instruction counts. Ordinary length-128/512 instructions fall
+2.381/2.035%. The GCC native C adapter shrinks from 6,092 to 2,886 bytes
+and its stack reservation from 3,496 to 2,184 bytes; generated ordinary
+shader code grows from 5,974 to 6,018 bytes.
+
+The fixed/flexible-placement Obol comparison passes 224 runs and 5,376
+exact timed image checks. Queued dense temple authored/derivative
+instructions fall 1.214/1.552%; park-bench falls 0.111/0.163%. Small temple
+reductions are 0.994/1.043%, and procedural reductions are 0.048/0.062%.
+Default temple saves 0.010/0.012%; default park-bench and classic controls
+retain identical instruction counts. CPU results remain mixed: pinned
+dense temple medians regress 2.09/0.55%, while flexible placement improves
+4.14/0.32% with wide ranges and order differences. These results establish
+short-span component gains and lower frame instruction counts, without
+establishing a general frame-time improvement. Further C binding and
+validation work remains. Sources, libraries, raw samples and validation
+logs are preserved in .build-native-plane-evidence/, including the initial
+facing-only failure and two no-JIT tests interrupted by library inspection;
+both interrupted cases pass when rerun after the inspection finished.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -7516,10 +7565,10 @@ The next stages should address the costs the measurements leave exposed:
   per-span validation costs still need work against the matched controls.
 * Extend the span-invariance proof and direct interpolation to more input
   contracts. Reduce per-span machine setup and packet overhead before moving
-  ordinary arithmetic shaders to tiles. Native span setup still copies
-  interpolation descriptors and builds a pointer table even though generated
-  code knows the input mapping; consuming the original planes directly is
-  a next experiment. Preserve repeated additions, exceptional-value fallback,
+  ordinary arithmetic shaders to tiles. Native span setup now borrows the
+  original gradient planes and copies only active numerator scalars. Compile
+  the remaining input-binding and finite-classification work where justified
+  by measurements. Preserve repeated additions, exceptional-value fallback,
   partial packets and conditional input guards. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.

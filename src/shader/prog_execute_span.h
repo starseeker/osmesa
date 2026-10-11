@@ -4,9 +4,6 @@
  * large-batch branches. Included as needed; intentionally no include guard.
  */
 
-#ifndef SPAN_EXECUTE_NATIVE
-#define SPAN_EXECUTE_NATIVE 0
-#endif
 #ifndef SPAN_EXECUTE_STORAGE
 #define SPAN_EXECUTE_STORAGE
 #endif
@@ -30,10 +27,6 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
     GLuint facing = MESA_KERNEL_NONE;
     GLfloat q, dq, reciprocal[4] = {0.0f};
     GLboolean fixedQ, firstPacket;
-#if SPAN_EXECUTE_NATIVE
-    struct mesa_kernel_span_packet nativePacket;
-    __m128i nonfinite = _mm_setzero_si128();
-#endif
 #if SPAN_EXECUTE_BLOCKS
     GLuint queued = 0, masks[MESA_KERNEL_BATCH_PACKETS], columns[MESA_KERNEL_BATCH_PACKETS];
     const GLuint capacity = program ? program->kernelBlockPackets : 0;
@@ -59,10 +52,6 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
     }
     /* Every fixed leaf requires fixedQ. Otherwise no invariant can be
      * removed, so omit the first-packet descriptor compaction entirely. */
-#if SPAN_EXECUTE_NATIVE
-    if (fixedQ)
-        return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
-#endif
     firstPacket = fixedQ;
     if (program->kernelSpanPlan) {
         const struct fast_span_plan *plan = program->kernelSpanPlan;
@@ -80,11 +69,6 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
             dst->value[0] = leaf->value[0];
             dst->value[1] = leaf->value[1];
             dst->value[2] = leaf->value[2];
-#if SPAN_EXECUTE_NATIVE
-            nativePacket.inputs[leaf->attribute][leaf->component] = dst;
-            nonfinite = _mm_or_si128(nonfinite,
-                fast_span_nonfinite(dst->current, dst->step, dst->dy));
-#endif
         }
     } else {
         /* Validate and bind every leaf before writing colors. The small plan
@@ -114,29 +98,11 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
                     inputs[slot].fixed = fixedQ &&
                         fast_span_fixed(inputs[slot].current, inputs[slot].step);
                     memset(inputs[slot].value, 0xff, sizeof(inputs[slot].value));
-#if SPAN_EXECUTE_NATIVE
-                    nativePacket.inputs[attr][c] = inputs + slot;
-                    nonfinite = _mm_or_si128(nonfinite,
-                        fast_span_nonfinite(inputs[slot].current,
-                                            inputs[slot].step, inputs[slot].dy));
-#endif
                 }
                 inputs[slot].value[kind] = input->value[c];
             }
         }
     }
-#if SPAN_EXECUTE_NATIVE
-    if (!inputCount)
-        return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
-    nativePacket.dq = dq;
-    nativePacket.dqy = span->stepY[FRAG_ATTRIB_WPOS][3];
-    /* Compilers may commute C operands, changing the winning NaN payload
-     * even between a complete packet and its C tail. Keep uncommon nonfinite
-     * planes on the original C adapter, including its repeated additions. */
-    nonfinite = _mm_or_si128(nonfinite, fast_span_nonfinite(q, dq, nativePacket.dqy));
-    if (_mm_movemask_ps(_mm_castsi128_ps(nonfinite)))
-        return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
-#endif
     if (facing != MESA_KERNEL_NONE) {
         for (lane = 0; lane < 4; ++lane)
             program->kernelValues[facing][lane] = span->facing;
@@ -183,25 +149,6 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
             if (!fixedQ)
                 for (lane = 0; lane < 4; ++lane) reciprocal[lane] = 1.0f / w[lane];
         }
-#if SPAN_EXECUTE_NATIVE
-        if (lanes == 4 || program->kernelNativeSpanTail) {
-            _mm_storeu_ps(nativePacket.inverseQ, inverseQ);
-            if (bits == 15)
-                k->native_span(program->kernelValues, &nativePacket, colors + base);
-            else {
-                GLfloat result[4][4];
-                if (lanes == 4)
-                    k->native_span(program->kernelValues, &nativePacket, result);
-                else {
-                    nativePacket.lanes = lanes;
-                    k->native_span_tail(program->kernelValues, &nativePacket, result);
-                }
-                for (lane = 0; lane < 4; ++lane)
-                    if (bits & (1u << lane)) COPY_4V(colors[base + lane], result[lane]);
-            }
-            continue;
-        }
-#endif
         for (input = 0; input < inputCount; ++input) {
             struct mesa_kernel_span_interpolant *src = inputs + input;
             GLfloat raw[4];
@@ -299,5 +246,4 @@ SPAN_EXECUTE_FUNCTION(const struct gl_program_fast *program,
 #undef SPAN_EXECUTE_FUNCTION
 #undef SPAN_EXECUTE_BLOCKS
 
-#undef SPAN_EXECUTE_NATIVE
 #undef SPAN_EXECUTE_STORAGE
