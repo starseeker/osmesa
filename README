@@ -8057,6 +8057,61 @@ Sources, libraries, mutations, incomplete sanitizer attempts, both
 matched baselines, exact images and final validation remain in
 .build-numerator-evidence/ and .build-grammar-empty-append-evidence/.
 
+Rejected one-row geometry endpoint reuse
+
+A follow-up prototype retained the exact left endpoint, integer right
+endpoint and sample Y already computed by packed one-row rejection.
+Eligible covered rows bypassed scalar edge divisions, endpoint setup and
+repeated coverage checks. Their original lower vertex, subpixel
+adjustment, offset and interpolation expressions remained. Taller
+triangles, scalar tails and unsupported builds retained their existing
+paths. No draw snapshot or vertex format changed.
+
+The expanded independent geometry oracle compared the retained endpoints
+as well as the existing sort, deltas, inverse area and classification.
+All 1,048,576 classifications pass across four rounding modes and FTZ
+on/off, including all masks and orders. Twenty-nine focused GCC checks
+pass, including offset, texture, queue and worker paths. A private
+mutation adding a pixel to the reused endpoint makes the existing
+single-row rendering fixture fail; the correct library passes. Four
+simulated compiler configurations retain matching complete preprocessed
+triangle translation units: extended evaluation, FMA, fast math and
+reciprocal math. These are source fallback proofs, not target-runtime
+tests.
+
+Thirty-two CAD audit executions match the parent's six complete image
+states, covering both models, normal modes, ordinary and queued
+rendering, and geometry/single-row fallback switches. Two alternating
+pairs for fourteen cases retain 56 matched runs and 1,344 exact timed
+images. Dense queued park-bench authored/derived-normal instructions
+fall 0.247/0.277%; temple falls 0.165/0.161%. Ordinary park-bench saves
+0.228/0.253%, temple 0.141/0.128%, small temple 0.040/0.033%, and
+procedural 0.283/0.279%. Classic stays within 0.001%.
+
+All eight ordinary dense pairs meet the predeclared 15% sibling-activity
+criterion. Their CPU median reductions are -0.33/+1.79% for park-bench
+and -0.19/-0.58% for temple: three cases regress. One queued dense pair
+qualifies and regresses 0.60%. Classic CPU medians improve 1.11% for
+park-bench and regress 0.92% for temple. These timings do not establish
+a consistent gain attributable to endpoint reuse.
+
+A private ordinary-render census finds eligible one-row lanes in 14.19%
+of surviving packed park-bench triangles and 7.21% of temple triangles,
+for either normal mode. All census images match the parent. These counts
+include audits and warmup and are not timing evidence. Removing scalar
+edge setup from that subset saves too little recurring work to justify
+the extra packet storage and routing. The prototype and expanded fixture
+are discarded; all three experimental files are restored. Rebuilding
+reproduces the b5cac33 renderer byte for byte, and seven restored
+geometry, walker, single-row, offset and worker checks pass.
+
+Sources, libraries, mutation results, source proofs, census and matched
+measurements remain in .build-one-row-reuse-evidence/. The next
+input-gather experiment should replace recurring short-packet binding
+loops with generated fixed-offset loads and stores, while honoring
+conditional live inputs, derivative arithmetic and independently
+captured draw state.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
