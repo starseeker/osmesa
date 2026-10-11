@@ -881,21 +881,27 @@ fast_destination_pointer(const struct prog_dst_register *destination,
 }
 
 static GLboolean
-fast_copy_kernel_candidate(const struct gl_program *program)
+fast_shortcut_kernel_candidate(const struct gl_program *program)
 {
-    GLuint pc;
+    GLuint pc, textures = 0;
     if (program->Target != GL_VERTEX_PROGRAM_ARB &&
         program->Target != GL_FRAGMENT_PROGRAM_ARB)
         return GL_FALSE;
     /* Avoid compiling general shaders merely to decide whether to use the
-     * kernel. This cheap filter admits only direct moves; the component
-     * compiler still has to prove the final output contract below. Swizzles
-     * and partial writes can resolve to copies without any arithmetic. */
+     * kernel. Admit direct moves and at most one unconditional fragment
+     * sample; the component compiler must still prove a copy or complete,
+     * unmodified texture result below. This also admits GLSL's temporary
+     * coordinate/color moves without compiling general arithmetic. */
     for (pc = 0; pc < program->NumInstructions; ++pc) {
         const struct prog_instruction *inst = program->Instructions + pc;
         if (inst->Opcode == OPCODE_NOP || inst->Opcode == OPCODE_END)
             continue;
-        if (inst->Opcode != OPCODE_MOV || inst->CondUpdate ||
+        if (inst->Opcode != OPCODE_MOV &&
+            !(program->Target == GL_FRAGMENT_PROGRAM_ARB &&
+              (inst->Opcode == OPCODE_TEX || inst->Opcode == OPCODE_TXP ||
+               inst->Opcode == OPCODE_TXB) && ++textures == 1))
+            return GL_FALSE;
+        if (inst->CondUpdate ||
             inst->DstReg.CondMask != COND_TR ||
             inst->SaturateMode != SATURATE_OFF || inst->SrcReg[0].RelAddr ||
             inst->SrcReg[0].NegateBase || inst->SrcReg[0].Abs ||
@@ -1074,7 +1080,7 @@ compile_kernel:
         const char *enable = getenv("OSMESA_SHADER_KERNEL");
         const GLboolean automatic = !enable || !strcmp(enable, "auto");
         const GLboolean requested = automatic ?
-            (_mesa_kernel_native_enabled() || fast_copy_kernel_candidate(program)) :
+            (_mesa_kernel_native_enabled() || fast_shortcut_kernel_candidate(program)) :
             enable[0] && enable[0] != '0';
         const char *disable;
         if (requested)
@@ -1084,12 +1090,12 @@ compile_kernel:
         if (automatic && fast->kernel) {
             const struct mesa_kernel *k = fast->kernel;
             /* Native code has passed the emitter's complete support check.
-             * Otherwise retain only the proven C copy/color shortcuts;
+             * Otherwise retain proven C copy/color and sampling shortcuts;
              * unsupported programs and failed executable allocations keep
              * the VM. Retain cached rejections to avoid recompilation. */
             const GLboolean copy = program->Target == GL_VERTEX_PROGRAM_ARB ?
                 k->count == k->uniform_count + k->input_count :
-                k->color_input >= 0 || k->uniform_color;
+                k->color_input >= 0 || k->uniform_color || k->texture_color;
             if (!copy && !k->native_code) fast->kernel = NULL;
         }
         if (fast->kernel && !fast->kernel->native_code &&

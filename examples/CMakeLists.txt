@@ -75,6 +75,7 @@ foreach(variant automatic reference decoded portable sse2 native)
   endif()
   add_test(NAME osmesa_shader_matrices_${variant} COMMAND shader_matrix_test)
 endforeach()
+
 set_tests_properties(osmesa_shader_matrices_reference PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 set_tests_properties(osmesa_shader_matrices_decoded PROPERTIES
@@ -563,6 +564,22 @@ set_tests_properties(osmesa_single_row_texture_kernel PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_KERNEL_JIT=0")
 set_tests_properties(osmesa_single_row_texture_portable PROPERTIES
   ENVIRONMENT "OSMESA_SHADER_KERNEL=1;OSMESA_DISABLE_KERNEL_SIMD=1")
+# Automatic sampling shortcuts must work without native arithmetic code.
+foreach(variant default portable native)
+  if(variant STREQUAL "native" AND NOT OSMESA_ENABLE_SHADER_JIT)
+    continue()
+  endif()
+  add_test(NAME osmesa_shader_texture_automatic_${variant}
+    COMMAND shader_texture_test --automatic)
+endforeach()
+set_tests_properties(osmesa_shader_texture_automatic_default PROPERTIES
+  ENVIRONMENT "OSMESA_KERNEL_JIT=0")
+set_tests_properties(osmesa_shader_texture_automatic_portable PROPERTIES
+  ENVIRONMENT "OSMESA_KERNEL_JIT=0;OSMESA_DISABLE_KERNEL_SIMD=1")
+if(OSMESA_ENABLE_SHADER_JIT)
+  set_tests_properties(osmesa_shader_texture_automatic_native PROPERTIES
+    ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+endif()
 add_test(NAME osmesa_shader_texture COMMAND shader_texture_test)
 add_test(NAME osmesa_shader_texture_scalar COMMAND shader_texture_test --scalar)
 add_test(NAME osmesa_shader_texture_portable COMMAND shader_texture_test)

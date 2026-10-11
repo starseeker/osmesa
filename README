@@ -121,12 +121,16 @@ Simple MOV-only programs now use component kernels automatically when
 the compiler proves that vertices only copy input/uniform components, or
 that fragments return one complete input vector or a uniform color.
 These paths use C copies and fills, without native code generation.
+Automatic selection also retains a proven complete, unmodified texture
+result through the existing C sampling shortcut. A conservative candidate
+filter admits direct moves and one unconditional TEX, TXP or TXB; the
+component compiler must prove the final output and coordinate contract.
 With the optional native backend enabled, automatic selection also admits
 programs that successfully compile to native code. Otherwise arithmetic,
 relative addressing, predicated writes and source modifiers retain the
 decoded VM. When native execution is disabled or unavailable, a cheap
 instruction filter avoids compiling general programs just to reject them;
-the component compiler then checks each copy candidate's output contract.
+the component compiler checks each copy or sample candidate's output contract.
 Swizzled or mixed-input fragment colors keep the VM unless uniform or
 part of a native program.
 `OSMESA_SHADER_KERNEL=0` (or an empty value) disables this automatic
@@ -8738,7 +8742,7 @@ partial execution is counted separately. Frozen sources, libraries, compiler
 results, mutations, rejected variants and every timing series remain in
 .build-independent-geometry-evidence/.
 
-Current GLSL performance assessment, 2026-10-11
+GLSL performance assessment before sampling admission, 2026-10-11
 
 A consolidated comparison uses commit 4ea183c, one frozen JIT-enabled GCC
 RelWithDebInfo library, OSMESA_FAST=ON and an Intel Core i7-8700K Linux x64
@@ -8826,6 +8830,70 @@ qualified by GCC 271, no-JIT 190, Clang 110 and ASan/UBSan 110 tests, plus
 Obol's 475 passes and six existing skips. Sources, raw records, instrumentation,
 dispatch probes and the selection finding remain in
 .build-glsl-final-assessment/.
+
+Automatic complete texture-result admission, 2026-10-11
+
+Automatic selection now retains the existing compiler-proven sampling
+shortcut even when there is no native arithmetic code. Without native
+compilation, a cheap candidate filter admits direct moves and at most one
+unconditional fragment TEX, TXP or TXB. The component compiler must still
+prove a complete, unmodified texture result with eligible coordinates.
+Modified outputs, partial colors, broader arithmetic and uncertain
+predicates retain their existing fallback. No shader arithmetic, sampler,
+raster contract or generated native instructions change.
+
+The direct adapter fixture now checks actual automatic admission and explicit
+disable behavior for twelve copy/sample and rejection cases, with native
+code disabled. The same fixture passes against the candidate and fails
+against the parent selection code. The public texture fixture compares
+automatic selection with disabled kernels across 37 GLSL and three ARB
+cases, seven sampler/state changes and byte/float outputs, including depth,
+stencil and sample counts. Runtime probes confirm successful execution of
+the actual sampling shortcut in JIT-enabled and no-JIT libraries.
+
+Qualification passes GCC 274 and no-JIT 192 tests. Clang and ASan/UBSan each
+pass 31 selected sampling, kernel, snapshot and lifecycle checks, including
+all three automatic-selection variants. Obol passes 475 tests with six
+existing skips under each default JIT-enabled and no-JIT configuration;
+process maps verify the frozen candidate renderer. An initial filesystem-
+restricted Obol attempt could not write diagnostic images and is archived
+separately; rerunning with artifact access passes. No new sanitizer
+suppression is added. All 1,007 exports and libc/libm dependencies remain.
+
+Four alternating parent/current pairs use the same synthetic harness and
+qualification rules as the assessment above. Every targeted pair qualifies
+and all saved images match. Qualified median nanoseconds per pixel and the
+median paired time reduction are:
+
+Automatic sample setting       Parent     Current     Reduction     Pairs
+--------------------------     ------     -------     ---------     -----
+JIT-enabled, grid 1              58.66       17.30        70.62%       4/4
+JIT-enabled, grid 32             65.12       25.56        60.81%       4/4
+No JIT, grid 32                  65.58       25.68        60.84%       4/4
+Portable C, grid 32              66.37       27.25        58.71%       4/4
+
+These are 2.4-3.4x sampling speedups, not general shader gains. Arithmetic,
+disabled-kernel, copy and classic synthetic controls have mixed timing
+signs. Qualified median time increases are 0.93/3.16/0.96% for arithmetic,
+disabled and copy controls, with two/three/three qualified pairs. Classic
+lighting rises 0.41% with three pairs, while unlit is effectively unchanged
+with four; individual signs remain mixed. These results are retained rather
+than being treated as additional improvements.
+
+Four paired dense Obol cases retain effectively unchanged frame instructions.
+Their qualified CPU medians rise 0.28-0.70%, with three or four pairs and
+mixed signs in every case. The classic park-bench/temple controls reduce
+CPU 0.17% and increase it 0.37%, respectively, with four qualified pairs
+and mixed signs. No CAD or classic CPU improvement is attributed to this
+sampling change. The preceding assessment remains the broader backend
+comparison; this change corrects its one-texture automatic-selection gap.
+
+The 120 comparison executions contain 2,880 checked CAD frames, 2,752
+rendered synthetic frames and 360 saved complete images. An independent
+audit reconstructs every raw counter, image, placement, activity decision
+and paired median. Frozen sources/libraries, compiler records, positive
+and negative selection evidence, the restricted Obol attempt and all
+performance controls remain in .build-auto-texture-evidence/.
 
 The next stages should address the costs the measurements leave exposed:
 

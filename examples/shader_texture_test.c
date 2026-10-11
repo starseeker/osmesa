@@ -464,8 +464,9 @@ int main(int argc, char **argv)
     int repeat = argc == 2 && !strcmp(argv[1], "--repeat");
     int lod = argc == 2 && !strcmp(argv[1], "--lod");
     int singleRow = argc == 2 && !strcmp(argv[1], "--single-row");
-    if (argc != 1 && !scalar && !direct && !span && !blocks && !plan && !gather && !emit && !prune && !sampler && !filter && !lod && !repeat && !singleRow) {
-        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--blocks|--plan|--gather|--emit|--varyings|--sampler|--filter|--lod|--repeat|--single-row]\n", argv[0]);
+    int automatic = argc == 2 && !strcmp(argv[1], "--automatic");
+    if (argc != 1 && !scalar && !direct && !span && !blocks && !plan && !gather && !emit && !prune && !sampler && !filter && !lod && !repeat && !singleRow && !automatic) {
+        fprintf(stderr, "usage: %s [--scalar|--direct|--span|--blocks|--plan|--gather|--emit|--varyings|--sampler|--filter|--lod|--repeat|--single-row|--automatic]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -490,8 +491,10 @@ int main(int argc, char **argv)
             OSMesaContext ctx;
             GLuint objects[5][2];
             unsigned target;
+            const char *selection = automatic ? (enabled ? "auto" : "0") :
+                (enabled || direct || span || blocks || plan || gather ? "1" : "0");
 #ifdef _WIN32
-            if (!sampler && !filter && !lod && !repeat && !emit && !prune && !singleRow) _putenv_s("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan || gather ? "1" : "0");
+            if (!sampler && !filter && !lod && !repeat && !emit && !prune && !singleRow) _putenv_s("OSMESA_SHADER_KERNEL", selection);
             if (singleRow) _putenv_s("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1");
             if (prune) _putenv_s("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1");
             if (emit) _putenv_s("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1");
@@ -505,7 +508,7 @@ int main(int argc, char **argv)
             if (repeat) _putenv_s("OSMESA_DISABLE_REPEAT_SAMPLER", enabled ? "0" : "1");
             if (lod) _putenv_s("OSMESA_FORCE_TEXTURE_LOD", enabled ? "0" : "1");
 #else
-            if (!sampler && !filter && !lod && !repeat && !emit && !prune && !singleRow) setenv("OSMESA_SHADER_KERNEL", enabled || direct || span || blocks || plan || gather ? "1" : "0", 1);
+            if (!sampler && !filter && !lod && !repeat && !emit && !prune && !singleRow) setenv("OSMESA_SHADER_KERNEL", selection, 1);
             if (singleRow) setenv("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1", 1);
             if (prune) setenv("OSMESA_DISABLE_VARYING_PRUNE", enabled ? "0" : "1", 1);
             if (emit) setenv("OSMESA_DISABLE_FLOAT_VERTEX_EMIT", enabled ? "0" : "1", 1);
@@ -562,7 +565,7 @@ int main(int argc, char **argv)
                     glDeleteProgramsARB(1, &p);
                 } else glDeleteProgram(p);
             }
-            if (floating && enabled && !scalar) {
+            if (floating && enabled && !scalar && !automatic) {
                 const char *kernel = getenv("OSMESA_SHADER_KERNEL");
                 glViewport(0, 0, WIDTH, HEIGHT);
                 /* The ordinary VM's sampler comparison does not opt into

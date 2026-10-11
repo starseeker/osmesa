@@ -713,6 +713,83 @@ uniform_branch(void)
     return 0;
 }
 
+/* Selection must retain a proven sampling shortcut without native code,
+ * including the temporary moves introduced by GLSL lowering. Reject output
+ * changes and broader programs even when the cheap opcode filter admits
+ * them; the component proof, not the filter, establishes the contract. */
+static int
+automatic_texture_shortcuts(void)
+{
+    const char *oldJIT = getenv("OSMESA_KERNEL_JIT");
+    char *savedJIT = oldJIT ? (char *) malloc(strlen(oldJIT) + 1) : NULL;
+    GLuint test;
+    CHECK(!oldJIT || savedJIT);
+    if (oldJIT) strcpy(savedJIT, oldJIT);
+    option("OSMESA_KERNEL_JIT", "0");
+    for (test = 0; test < 12; ++test) {
+        struct source_program source;
+        struct gl_program *p;
+        struct prog_instruction *inst;
+        GLuint disabled;
+        CHECK(!source_create(&source));
+        _mesa_destroy_fast_program(source.fast);
+        source.fast = NULL;
+        _mesa_kernel_cache_invalidate(source.program);
+        p = source.program;
+        inst = p->Instructions;
+        p->NumInstructions = 4;
+        p->InputsRead = 1u << FRAG_ATTRIB_VAR0;
+        instruction(inst, OPCODE_MOV, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+        instruction(inst + 1, OPCODE_TEX, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+        inst[1].SrcReg[0].File = PROGRAM_TEMPORARY;
+        inst[1].SrcReg[0].Index = 0;
+        inst[1].TexSrcTarget = TEXTURE_2D_INDEX;
+        instruction(inst + 2, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+        inst[2].SrcReg[0].File = PROGRAM_TEMPORARY;
+        inst[2].SrcReg[0].Index = 1;
+        switch (test) {
+        case 1: inst[1].Opcode = OPCODE_TXP; break;
+        case 2: inst[1].Opcode = OPCODE_TXB; break;
+        case 3: inst[0].SrcReg[0].Swizzle = SWIZZLE_XXXX; break;
+        case 4: inst[2].SrcReg[0].Swizzle = SWIZZLE_YYYY; break;
+        case 5: inst[2].DstReg.WriteMask = WRITEMASK_XYZ; break;
+        case 6: inst[0].Opcode = OPCODE_ADD; break;
+        case 7: inst[0].SrcReg[0].NegateBase = NEGATE_XYZW; break;
+        case 8: inst[1].DstReg.CondMask = COND_NE; break;
+        case 9: inst[2].Opcode = OPCODE_MUL; break;
+        case 10:
+            inst[3] = inst[2];
+            inst[2] = inst[1];
+            inst[2].DstReg.Index = 2;
+            inst[3].SrcReg[0].Index = 2;
+            p->NumInstructions = 5;
+            break;
+        case 11:
+            instruction(inst + 3, OPCODE_MOV, PROGRAM_OUTPUT, FRAG_RESULT_DEPR, WRITEMASK_Z);
+            p->OutputsWritten |= 1u << FRAG_RESULT_DEPR;
+            p->NumInstructions = 5;
+            break;
+        }
+        instruction(inst + p->NumInstructions - 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+        for (disabled = 0; disabled < 2; ++disabled) {
+            option("OSMESA_SHADER_KERNEL", disabled ? "0" : NULL);
+            source.fast = _mesa_create_fast_program(source.ctx, p, source.machine);
+            CHECK((source.fast && source.fast->kernel) == (!disabled && test < 4));
+            if (source.fast && source.fast->kernel) {
+                CHECK(source.fast->kernel->texture_color);
+                CHECK(!source.fast->kernel->native_code);
+            }
+            _mesa_destroy_fast_program(source.fast);
+            source.fast = NULL;
+        }
+        source_destroy(&source);
+        option("OSMESA_SHADER_KERNEL", "1");
+    }
+    option("OSMESA_KERNEL_JIT", savedJIT);
+    free(savedJIT);
+    return 0;
+}
+
 int main(void)
 {
     option("OSMESA_SHADER_KERNEL", "1");
@@ -730,6 +807,7 @@ int main(void)
     CHECK(!lifecycle(GL_TRUE));
     CHECK(!rejections());
     CHECK(!uniform_branch());
+    CHECK(!automatic_texture_shortcuts());
     printf("Fragment snapshots: uniform edits, replacement, deletion, allocation failures and worker clones passed\n");
     return 0;
 }
