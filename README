@@ -7690,6 +7690,42 @@ variability remain material, so these measured medians are not a universal
 frame-time guarantee. Sources, libraries, raw samples, direct checks and
 complete validation logs remain in .build-live-plane-evidence/.
 
+SMT contention in CAD frame measurements
+
+The retained Linux hardware-counter consumer pins single-thread draws to
+CPU 2 after its initial warmup, even when its worker-placement option is
+disabled. On this six-core/twelve-thread host, CPU 8 shares CPU 2's physical
+core. Pinning the render thread therefore does not isolate its execution
+resources. Process CPU time excludes descheduling but still includes time
+spent executing more slowly while the sibling competes for those resources.
+
+Sixteen repetitions of the unchanged current library and consumer reproduce
+the ordinary park-bench timing bins. Thirteen runs with low sibling activity
+have a median of 23.782 ms; three with a fully busy sibling have a median of
+41.994 ms. Median frame instructions remain 230,640,751 and 230,640,769,
+respectively, while cycles per instruction rise from 0.442 to 0.781.
+The observer runs on CPU 0 and samples /proc/stat every 50 ms. Activity
+measurements cover the post-pinning phase, including warmup and audits;
+the frame clocks and unmultiplexed counters come from the unchanged
+consumer's timed draw intervals.
+
+A separate eight-run experiment alternates an owned integer/memory load
+confined to CPU 8 with unloaded runs. The four controlled-load runs have a
+median of 35.741 ms versus 23.845 ms for three quiet unloaded runs, about
+50% more CPU time with effectively unchanged frame instructions. The
+remaining unloaded run encounters an already busy sibling and takes
+41.869 ms. The driver terminates and waits for each owned load before the
+next run; no other process affinity or system setting is changed.
+
+All 576 timed images and all six audited states per run match exactly.
+This confirms sibling contention as a source of large CPU-time changes
+in this workload; it does not assign every earlier timing outlier to that
+cause. Future comparisons should record actual thread affinity and sibling
+activity, with acceptance criteria chosen before inspecting speed changes.
+The old fixed/flexible labels describe worker placement, not distinct
+single-thread placement. Sources, hashes, raw frame counters, CPU samples
+and process maps remain in .build-bimodal-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
