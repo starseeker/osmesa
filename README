@@ -8365,10 +8365,87 @@ timings, profiles, code comparisons and independent offline verification
 remain in .build-classic-regression-evidence/.
 
 The result establishes further removable work within the self-contained C
-implementation, not a retained speedup. The next focused experiment should
-separate shader raster code and policy setup from shared compilation
-units, then compare both pipelines before reintroducing the pretest.
-Code placement remains a hypothesis; speculative padding is not a fix.
+implementation, not a retained speedup. It motivates testing separate
+shader raster and policy compilation units before reintroducing the
+pretest. Code placement remains a hypothesis; speculative padding is not
+a fix. The following experiment tests that source-organization approach.
+
+Rejected shader raster source separation
+
+Three organization-only variants fail to provide a suitable performance
+baseline for the short-coverage pretest. None is retained, and the pretest
+is not reintroduced in this experiment. The six modified tracked files
+are restored exactly; the two new experimental C files are archived and
+removed. The rebuilt renderer is byte-identical to the retained library.
+
+Each variant moves GLSL triangle template instances and batch adapters
+into an independently compiled C file after classic rendering code. Three
+private cross-unit entries retain their direct function-pointer selection
+and identity checks, without per-triangle forwarding wrappers. An optional
+template linkage macro defaults to the previous static linkage. Moved
+function bodies are byte-identical after reversing only the private names
+and linkage declarations. Their preprocessed definitions also match under
+normal evaluation and four fallback configurations; these source checks
+are not target-runtime portability claims.
+
+The first variant also compiles the entire raster context independently
+and moves queued raster execution out of its unity batch. It passes all
+267 existing GCC tests but regresses classic temple CPU time in all four
+qualified pairs. The second restores the context's unity membership and
+extracts its complete environment-option block into a cold C initializer.
+The third extracts only the five existing triangle policies, preserving
+the remaining option setup. Both narrower variants pass eight focused
+geometry, span, shader, native-kernel and worker checks. The original
+option declarations and assignments are preserved; the final grouping
+only changes their initialization order across independent policy groups.
+
+Each variant is compared with the retained parent over four alternating
+pairs per case, 24 checked frames per run, both dense CAD models, authored
+and derived GLSL normals, and classic rendering. Material edits and six
+moving-view states remain active at 512x512. The corrected consumer and
+observer require CPU 5 frame endpoints, one observed thread with CPU 5
+affinity throughout a bracketed measured loop, and at most 15% mean
+external activity on CPU 5 and sibling CPU 11 in both paired runs. No
+owned build, test, debugger, profile or other benchmark overlaps timing.
+Qualified classic process CPU increases are:
+
+Variant                   Park-bench / pairs         Temple / pairs
+Entire context isolated         0.19% / 4/4            1.35% / 4/4
+All options extracted           2.61% / 4/4            1.66% / 3/4
+Triangle options extracted      1.10% / 3/4            3.03% / 3/4
+
+Park-bench results in the first variant vary in sign. Every qualified
+park-bench pair in the other variants regresses, as does every qualified
+temple pair in the first and third variants. The second variant's temple
+pairs include one improvement and two regressions. Case instruction
+medians change less than 0.01%; no shading algorithm changes. GLSL CPU
+results vary, and some cases have only one or two qualifying pairs. These
+results do not establish a general performance benefit from separation.
+
+The three series contain 144 executions and 3,456 checked frames. All 864
+saved complete image states match their retained references. An offline
+audit reconstructs measured windows, CPU activity, counter medians and
+qualified pair summaries from raw records. All three libraries retain the
+same 1,007 exports and libc/libm dependencies. The final variant's fourteen
+inspected classic functions match in decoded instructions, direct targets,
+scalar/SIMD constants at their decoded widths, and printable error
+strings after link addresses are normalized. Their positions differ. The
+initial conservative comparison leaves string references unresolved and
+compares excess adjacent bytes for a scalar load; resolving those cases
+removes the apparent differences. Neither comparison proves whole-library
+equivalence or identifies the regression's cause.
+
+Full compiler and Obol suite qualification is not pursued after rejection.
+The restored renderer passes geometry, span-stream, native-kernel and
+worker checks. Sources, frozen libraries, raw timing records, complete
+images, preprocessing checks, code comparisons and decisions remain in
+.build-shader-triangle-evidence/.
+
+The next experiment should minimize integration changes: evaluate bounded
+coverage admission under the existing captured empty-cull policy, without
+a new context flag or wholesale source movement. Independent coverage
+oracles, span/framebuffer comparisons and classic performance gates remain
+necessary. The tested source separations alone do not resolve the issue.
 
 The next stages should address the costs the measurements leave exposed:
 
