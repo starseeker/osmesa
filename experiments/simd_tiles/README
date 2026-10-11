@@ -98,10 +98,12 @@ Validation and measurement
   python3 experiments/simd_tiles/measure.py /tmp/osmesa-simd-tiles tiles
 
 Finish builds, captures, validation and any debugger/profile jobs before
-timing. Run the two timing series sequentially. They pin the replay to
-CPU 5 and observe from CPU 0, retaining raw loop placement and external
-activity on CPU 5 and its SMT sibling CPU 11. These CPU IDs describe the
-current i7-8700K host; adapt the observer for other topology before use.
+timing. Run the two timing series sequentially. They default to CPU 5
+and observe from CPU 0, retaining raw loop placement and external activity
+on the replay CPU and its detected SMT sibling. An optional final CPU
+argument selects another physical core; results use distinct CPU-named
+directories and record the topology. The observer requires a two-thread
+SMT core separate from CPU 0. These defaults describe the i7-8700K host.
 Four alternating/rotated repetitions retain all runs and qualification
 counts. Compilation, capture and correctness checks remain outside timing.
 The verifier requires deliberate arithmetic and primitive-order mutants

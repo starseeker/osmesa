@@ -13,7 +13,15 @@ experiment = Path(__file__).resolve().parent
 repo = experiment.parents[1]
 root = Path(sys.argv[1]).resolve()
 series = sys.argv[2]
-out = root / ('measured-' + series)
+replay_cpu = int(sys.argv[3]) if len(sys.argv) > 3 else 5
+observer_cpu = 0
+siblings = Path(f'/sys/devices/system/cpu/cpu{replay_cpu}/topology/thread_siblings_list').read_text().strip()
+siblings = [int(x) for part in siblings.split(',') for x in
+            (range(int(part.split('-')[0]), int(part.split('-')[1]) + 1)
+             if '-' in part else [int(part)])]
+assert len(siblings) == 2 and observer_cpu not in siblings
+sibling_cpu = next(x for x in siblings if x != replay_cpu)
+out = root / f'measured-{series}-cpu{replay_cpu}'
 out.mkdir(exist_ok=True)
 sha = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
 captures = root / 'captures-frame11'
@@ -33,6 +41,7 @@ else:
     metric = 'ms_per_replay'
 binary = root / ('arithmetic' if series == 'arithmetic' else 'tiles')
 metadata = dict(series=series, cases=cases, variants=variants, repetitions=4,
+                replay_cpu=replay_cpu, sibling_cpu=sibling_cpu, observer_cpu=observer_cpu,
                 metric=metric, binary_sha256=sha(binary),
                 experiment_sources={p.name: sha(p) for p in experiment.iterdir() if p.is_file()},
                 captures={c['capture']: sha(captures / c['capture']) for c in cases},
@@ -57,10 +66,10 @@ for rep in range(4):
             if any(x['rep'] == rep and x['case'] == case and x['variant'] == variant for x in records):
                 continue
             prefix = out / f'{rep}-{index}-{variant}'
-            args = ['taskset', '-c', '5', str(binary), str(captures / case['capture'])]
+            args = ['taskset', '-c', str(replay_cpu), str(binary), str(captures / case['capture'])]
             args += ([variant, str(case['active']), str(case['gather']), str(case['iterations'])]
                      if series == 'arithmetic' else [variant, str(case['iterations'])])
-            result, activity = run_observed(args, base, prefix)
+            result, activity = run_observed(args, base, prefix, replay_cpu, sibling_cpu, observer_cpu)
             records.append(dict(rep=rep, case=case, variant=variant, result=result,
                                 activity=activity, prefix=prefix.name))
             (out / 'runs.json').write_text(json.dumps(records, indent=2) + '\n')
