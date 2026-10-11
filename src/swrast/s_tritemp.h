@@ -934,7 +934,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
                 const GLuint hmax = MAX_GLUINT / 2;
                 z = tmp < (GLfloat) hmax ? (GLuint) (GLfixed) tmp : hmax;
             } else {
-                z = (GLuint) (z0 + span.attrStepX[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjx)
+                /* Extrapolated depth can be negative before entering the
+                 * triangle. Convert through a signed type wide enough for
+                 * all 32-bit depths, then preserve the modular edge bits. */
+                z = (GLuint) (GLint64EXT) (z0 + span.attrStepX[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjx)
                                + span.attrStepY[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjy));
             }
             span.x = FixedToInt(singleRowEdge->fsx - FIXED_EPSILON);
@@ -1205,7 +1208,8 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 			    fdzOuter = SignedFloatToFixed(span.attrStepY[FRAG_ATTRIB_WPOS][2] + dxOuter * span.attrStepX[FRAG_ATTRIB_WPOS][2]);
 			} else {
 			    /* interpolate depth values w/out scaling */
-			    zLeft = (GLuint)(z0 + span.attrStepX[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjx)
+			    /* Preserve negative extrapolated depth modulo 32 bits. */
+			    zLeft = (GLuint)(GLint64EXT)(z0 + span.attrStepX[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjx)
 					     + span.attrStepY[FRAG_ATTRIB_WPOS][2] * FixedToFloat(adjy));
 			    fdzOuter = (GLint)(span.attrStepY[FRAG_ATTRIB_WPOS][2] + dxOuter * span.attrStepX[FRAG_ATTRIB_WPOS][2]);
 			}
