@@ -118,7 +118,7 @@ void vbo_rebase_prims(GLcontext *ctx,
 	/* Unfortunately need to adjust each index individually.
 	 */
 	GLboolean map_ib = ib->obj->Name && !ib->obj->Pointer;
-	void *ptr;
+	const void *ptr;
 
 	if (map_ib)
 	    ctx->Driver.MapBuffer(ctx,
@@ -127,7 +127,9 @@ void vbo_rebase_prims(GLcontext *ctx,
 				  ib->obj);
 
 
-	ptr = ADD_POINTERS(ib->obj->Pointer, ib->ptr);
+	/* Client indices are already an address; only buffer indices are offsets.
+	 * Do not add a client address to the null buffer object's base. */
+	ptr = ib->obj->Name ? ADD_POINTERS(ib->obj->Pointer, ib->ptr) : ib->ptr;
 
 	/* Some users might prefer it if we translated elements to
 	 * GLuints here.  Others wouldn't...

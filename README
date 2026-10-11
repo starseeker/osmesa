@@ -7416,6 +7416,31 @@ measurements, logs and manifests remain in
 .build-native-input-register-evidence/. The committed stage changes tests
 and this account; it makes no rendering performance claim.
 
+Defined vertex offsets and client array addresses
+
+Expanded strict sanitizer checks of the raster paths exposed two older
+forms of null-pointer arithmetic. Vertex setup computed member offsets
+through a null SWvertex pointer. It now uses standard offsetof for fixed
+members, with a separate element-size calculation for runtime varying
+indices. An independent probe compares all 25 emitted field offsets with
+addresses in a real object under GCC, Clang and ASan/UBSan for 8-, 16- and
+32-bit channels: all 225 checks pass.
+
+Client index rebasing, TNL index binding and split-copy replay also added
+actual client addresses to the null buffer object's base. These paths now
+use client addresses directly and add offsets only for named buffer
+objects, matching the existing guarded array-binding convention. Buffer
+mapping, vertex layouts and public interfaces retain their contracts.
+
+The combined raster-stage validation passes all 264 GCC and 187 no-JIT
+tests, plus 16 focused Clang and 16 strict ASan/UBSan rendering tests.
+The sanitizer build retains only the documented exclusion for Clang's
+incompatible JIT function-entry probe; undefined-behavior reports still
+halt execution. Obol passes 475 rendering cases with six unsupported cases
+skipped. The failures that motivated these fixes and the successful reruns
+are preserved separately in .build-raster-next-evidence/. These fixes make
+no performance claim.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

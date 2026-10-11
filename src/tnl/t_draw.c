@@ -264,7 +264,7 @@ static void bind_indices(GLcontext *ctx,
     TNLcontext *tnl = TNL_CONTEXT(ctx);
     struct vertex_buffer *VB = &tnl->vb;
     GLuint i;
-    void *ptr;
+    const void *ptr;
 
     if (!ib) {
 	VB->Elts = NULL;
@@ -282,7 +282,8 @@ static void bind_indices(GLcontext *ctx,
 	assert(ib->obj->Pointer);
     }
 
-    ptr = ADD_POINTERS(ib->obj->Pointer, ib->ptr);
+    /* Client indices already name their data; only buffer indices are offsets. */
+    ptr = ib->obj->Name ? ADD_POINTERS(ib->obj->Pointer, ib->ptr) : ib->ptr;
 
     if (ib->type == GL_UNSIGNED_INT) {
 	VB->Elts = (GLuint *) ptr;

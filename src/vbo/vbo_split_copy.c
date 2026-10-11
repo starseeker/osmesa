@@ -396,8 +396,9 @@ static void replay_init(struct copy_context *copy)
 				      GL_WRITE_ONLY, /* XXX */
 				      vbo);
 
-	    copy->varying[j].src_ptr = ADD_POINTERS(vbo->Pointer,
-						    copy->array[i]->Ptr);
+	    copy->varying[j].src_ptr = vbo->Name ?
+		ADD_POINTERS(vbo->Pointer, copy->array[i]->Ptr) :
+		(const GLubyte *) copy->array[i]->Ptr;
 
 	    copy->dstarray_ptr[i] = &copy->varying[j].dstarray;
 	}
@@ -413,7 +414,8 @@ static void replay_init(struct copy_context *copy)
 			      GL_WRITE_ONLY, /* XXX */
 			      copy->ib->obj);
 
-    srcptr = (const GLubyte *)ADD_POINTERS(copy->ib->obj->Pointer, copy->ib->ptr);
+    srcptr = copy->ib->obj->Name ?
+        ADD_POINTERS(copy->ib->obj->Pointer, copy->ib->ptr) : copy->ib->ptr;
 
     switch (copy->ib->type) {
 	case GL_UNSIGNED_BYTE:

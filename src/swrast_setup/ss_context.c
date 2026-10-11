@@ -26,6 +26,7 @@
  */
 
 #include "glheader.h"
+#include <stddef.h>
 #include "imports.h"
 #include "colormac.h"
 #include "ss_context.h"
@@ -93,15 +94,20 @@ _swsetup_RenderPrimitive(GLcontext *ctx, GLenum mode)
 /**
  * Helper macros for setup_vertex_format()
  */
-#define SWZ ((SWvertex *)0)
-#define SWOffset(MEMBER) (((char *)&(SWZ->MEMBER)) - ((char *)SWZ))
-
 #define EMIT_ATTR( ATTR, STYLE, MEMBER )	\
 do {						\
    map[e].attrib = (ATTR);			\
    map[e].format = (enum tnl_attr_format)(STYLE);			\
-   map[e].offset = SWOffset(MEMBER);	       	\
+   map[e].offset = offsetof(SWvertex, MEMBER);	\
    e++;						\
+} while (0)
+
+/* Keep runtime array indices outside offsetof, whose member offset is
+ * constant. The sizeof operand is unevaluated and does not access an object. */
+#define EMIT_VARYING( ATTR, STYLE, INDEX ) \
+do { \
+   EMIT_ATTR(ATTR, STYLE, attrib); \
+   map[e - 1].offset += (INDEX) * sizeof(((SWvertex *)0)->attrib[0]); \
 } while (0)
 
 
@@ -213,14 +219,14 @@ setup_vertex_format(GLcontext *ctx, GLboolean prepare)
 
 	if (RENDERINPUTS_TEST(index_bitset, _TNL_ATTRIB_FOG)) {
 	    const GLint emit = ctx->FragmentProgram._Current ? EMIT_4F : EMIT_1F;
-	    EMIT_ATTR(_TNL_ATTRIB_FOG, emit, attrib[FRAG_ATTRIB_FOGC]);
+	    EMIT_VARYING(_TNL_ATTRIB_FOG, emit, FRAG_ATTRIB_FOGC);
 	}
 
 	if (RENDERINPUTS_TEST_RANGE(index_bitset, _TNL_FIRST_TEX, _TNL_LAST_TEX)) {
 	    for (i = 0; i < MAX_TEXTURE_COORD_UNITS; i++) {
 		if (RENDERINPUTS_TEST(index_bitset, _TNL_ATTRIB_TEX(i))) {
-		    EMIT_ATTR(_TNL_ATTRIB_TEX(i), EMIT_4F,
-			      attrib[FRAG_ATTRIB_TEX0 + i]);
+		    EMIT_VARYING(_TNL_ATTRIB_TEX(i), EMIT_4F,
+			         FRAG_ATTRIB_TEX0 + i);
 		}
 	    }
 	}
@@ -230,8 +236,8 @@ setup_vertex_format(GLcontext *ctx, GLboolean prepare)
 				    _TNL_FIRST_GENERIC, _TNL_LAST_GENERIC)) {
 	    for (i = 0; i < ctx->Const.MaxVarying; i++) {
 		if (RENDERINPUTS_TEST(index_bitset, _TNL_ATTRIB_GENERIC(i))) {
-		    EMIT_ATTR(_TNL_ATTRIB_GENERIC(i), VARYING_EMIT_STYLE,
-			      attrib[FRAG_ATTRIB_VAR0 + i]);
+		    EMIT_VARYING(_TNL_ATTRIB_GENERIC(i), VARYING_EMIT_STYLE,
+			         FRAG_ATTRIB_VAR0 + i);
 		}
 	    }
 	}
