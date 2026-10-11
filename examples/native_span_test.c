@@ -86,7 +86,7 @@ span_planes(GLfloat start[][4], GLfloat dx[][4], GLfloat dy[][4],
         memcpy(&dx[FRAG_ATTRIB_WPOS][3], bits + 1, sizeof(GLfloat));
         memcpy(&dy[FRAG_ATTRIB_WPOS][3], bits + 2, sizeof(GLfloat));
     }
-    for (a = FRAG_ATTRIB_VAR0; a < FRAG_ATTRIB_VAR0 + 2; ++a)
+    for (a = FRAG_ATTRIB_VAR0; a < FRAG_ATTRIB_VAR0 + 3; ++a)
         for (c = 0; c < 4; ++c) {
             start[a][c] = .125f * (a + c + 1);
             dx[a][c] = c == 0 ? 0 : .03125f * (c + 1);
@@ -102,6 +102,40 @@ span_planes(GLfloat start[][4], GLfloat dx[][4], GLfloat dy[][4],
     for (i = 0; i < count; ++i)
         mask[i] = pattern == 0 ? 1 : pattern == 1 ? 0 :
             pattern == 2 ? i % 3 != 0 : pattern == 3 ? i >= 4 : i + 1 < count;
+}
+
+static void
+pressure_program(struct source_program *source, GLboolean power)
+{
+    struct prog_instruction *inst = source->program->Instructions;
+    const GLuint output = power ? 4 : 3;
+    /* Twelve input components remain live while arithmetic claims registers.
+     * Reuse an input after POW to check caller clobbers. */
+    source->program->InputsRead = (1u << FRAG_ATTRIB_VAR0) |
+        (1u << (FRAG_ATTRIB_VAR0 + 1)) | (1u << (FRAG_ATTRIB_VAR0 + 2));
+    source->program->NumInstructions = output + 2;
+    instruction(inst, OPCODE_MUL, PROGRAM_TEMPORARY, 0, WRITEMASK_XYZW);
+    inst[0].SrcReg[1].Index = FRAG_ATTRIB_VAR0 + 1;
+    instruction(inst + 1, OPCODE_MAD, PROGRAM_TEMPORARY, 1, WRITEMASK_XYZW);
+    inst[1].SrcReg[1].Index = FRAG_ATTRIB_VAR0 + 2;
+    inst[1].SrcReg[2].File = PROGRAM_TEMPORARY;
+    inst[1].SrcReg[2].Index = 0;
+    instruction(inst + 2, OPCODE_MAD, PROGRAM_TEMPORARY, 2, WRITEMASK_XYZW);
+    inst[2].SrcReg[0].Index = FRAG_ATTRIB_VAR0 + 1;
+    inst[2].SrcReg[2].File = PROGRAM_TEMPORARY;
+    inst[2].SrcReg[2].Index = 1;
+    if (power) {
+        instruction(inst + 3, OPCODE_POW, PROGRAM_TEMPORARY, 3, WRITEMASK_XYZW);
+        inst[3].SrcReg[0].File = PROGRAM_TEMPORARY;
+        inst[3].SrcReg[0].Index = 2;
+        inst[3].SrcReg[1].File = PROGRAM_LOCAL_PARAM;
+        inst[3].SrcReg[1].Index = 1;
+    }
+    instruction(inst + output, OPCODE_ADD, PROGRAM_OUTPUT, FRAG_RESULT_COLR, WRITEMASK_XYZW);
+    inst[output].SrcReg[0].File = PROGRAM_TEMPORARY;
+    inst[output].SrcReg[0].Index = power ? 3 : 2;
+    inst[output].SrcReg[1].Index = FRAG_ATTRIB_VAR0 + 2;
+    instruction(inst + output + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
 }
 
 static int
@@ -187,6 +221,77 @@ compare_spans(struct source_program *source)
     free(saved);
     free(expected);
     printf("PASS %u exact span/color/scratch/canary/input/FP comparisons\n", total);
+    return 0;
+}
+
+static int
+compare_shader_reference(struct source_program *source)
+{
+    static const GLuint counts[] = {0, 1, 2, 3, 4, 5, 7, 15, 16, 17, 32, 33, 97, 512, 513};
+    static const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    struct mesa_kernel *kernel = (struct mesa_kernel *) source->fast->kernel;
+    void (*native)(GLfloat (*)[4]) = kernel->native;
+    const size_t bytes = kernel->count * sizeof(*source->fast->kernelValues);
+    GLfloat (*saved)[4] = (GLfloat (*)[4]) malloc(bytes);
+    GLuint r, ftz, epoch, q, pattern, n, total = 0;
+    CHECK(saved && native);
+    /* The interpolation matrix shares the native shader's spill contract.
+     * Independently check its math against C/SSE too, including input reuse
+     * after POW. Scratch policies differ, so compare colors and flags here. */
+    for (r = 0; r < 4; ++r)
+        for (ftz = 0; ftz < 2; ++ftz) {
+            CHECK(!fesetround(rounding[r]));
+#if MESA_FAST_PROGRAM_SIMD
+            _mm_setcsr((_mm_getcsr() & ~0x8040u) | (ftz ? 0x8040u : 0));
+#else
+            if (ftz) continue;
+#endif
+            for (epoch = 0; epoch < 3; ++epoch) {
+                source_uniforms(source, epoch);
+                memcpy(saved, source->fast->kernelValues, bytes);
+                for (q = 0; q < 2; ++q)
+                    for (pattern = 0; pattern < 5; ++pattern)
+                        for (n = 0; n < sizeof(counts) / sizeof(counts[0]); ++n) {
+                            GLfloat start[FRAG_ATTRIB_MAX][4], dx[FRAG_ATTRIB_MAX][4];
+                            GLfloat dy[FRAG_ATTRIB_MAX][4];
+                            GLubyte mask[513];
+                            struct gl_fragment_span_inputs planes;
+                            struct span_image old, actual;
+                            GLboolean old_ok, actual_ok;
+                            int old_flags, actual_flags;
+                            span_planes(start, dx, dy, mask, counts[n], q, 0, pattern);
+                            planes.start = (const GLfloat (*)[4]) start;
+                            planes.stepX = (const GLfloat (*)[4]) dx;
+                            planes.stepY = (const GLfloat (*)[4]) dy;
+                            planes.available = ~0u;
+                            planes.facing = 1;
+                            memset(&old, 0xa5, sizeof(old));
+                            actual = old;
+                            memcpy(source->fast->kernelValues, saved, bytes);
+                            feclearexcept(FE_ALL_EXCEPT);
+                            feraiseexcept(FE_DIVBYZERO);
+                            kernel->native = NULL;
+                            old_ok = reference_span(source->fast, &planes, mask, counts[n], old.colors);
+                            kernel->native = native;
+                            old_flags = fetestexcept(FE_ALL_EXCEPT);
+                            memcpy(source->fast->kernelValues, saved, bytes);
+                            feclearexcept(FE_ALL_EXCEPT);
+                            feraiseexcept(FE_DIVBYZERO);
+                            actual_ok = generated_span(source->fast, &planes, mask, counts[n], actual.colors);
+                            actual_flags = fetestexcept(FE_ALL_EXCEPT);
+                            if (!old_ok || old_ok != actual_ok || old_flags != actual_flags ||
+                                memcmp(&old, &actual, sizeof(old))) {
+                                fprintf(stderr, "independent shader mismatch: round=%u ftz=%u "
+                                    "epoch=%u q=%u mask=%u count=%u flags=%x/%x\n",
+                                    r, ftz, epoch, q, pattern, counts[n], old_flags, actual_flags);
+                                return 1;
+                            }
+                            ++total;
+                        }
+            }
+        }
+    free(saved);
+    printf("PASS %u independent C/SSE shader comparisons\n", total);
     return 0;
 }
 
@@ -402,6 +507,7 @@ main(int argc, char **argv)
     fenv_t environment;
     GLboolean pow_shader = GL_FALSE, uncached = GL_FALSE, disabled = GL_FALSE;
     GLboolean tails_disabled = GL_FALSE;
+    GLboolean pressure = GL_FALSE;
     GLboolean mixed_guards = GL_FALSE, unconditional = GL_FALSE;
     int i, result;
 #if MESA_FAST_PROGRAM_SIMD
@@ -412,6 +518,7 @@ main(int argc, char **argv)
         else if (!strcmp(argv[i], "--uncached")) uncached = GL_TRUE;
         else if (!strcmp(argv[i], "--disabled")) disabled = GL_TRUE;
         else if (!strcmp(argv[i], "--tails-disabled")) tails_disabled = GL_TRUE;
+        else if (!strcmp(argv[i], "--register-pressure")) pressure = GL_TRUE;
         else if (!strcmp(argv[i], "--mixed-guards")) mixed_guards = GL_TRUE;
         else if (!strcmp(argv[i], "--unconditional")) unconditional = GL_TRUE;
         else { fprintf(stderr, "unknown option: %s\n", argv[i]); return 1; }
@@ -425,10 +532,11 @@ main(int argc, char **argv)
     option("OSMESA_DISABLE_NATIVE_SPAN_TAILS", tails_disabled ? "1" : "0");
     CHECK(!fegetenv(&environment));
     CHECK(!source_create(&source));
-    if (pow_shader || mixed_guards || unconditional) {
+    if (pow_shader || mixed_guards || unconditional || pressure) {
         _mesa_destroy_fast_program(source.fast);
         _mesa_kernel_cache_invalidate(source.program);
-        if (pow_shader) source.program->Instructions[8].Opcode = OPCODE_POW;
+        if (pressure) pressure_program(&source, pow_shader);
+        else if (pow_shader) source.program->Instructions[8].Opcode = OPCODE_POW;
         /* One numerator has value/DDX under one arm and DDY under the other.
          * The generated input union must bind it for either uniform epoch. */
         if (mixed_guards)
@@ -481,6 +589,8 @@ main(int argc, char **argv)
         native_calls, pow_shader, uncached, disabled, mixed_guards, unconditional);
     printf("NATIVE partial calls 1=%u 2=%u 3=%u (disabled=%u)\n",
         tail_calls[1], tail_calls[2], tail_calls[3], tails_disabled);
+    printf("NATIVE register pressure=%u\n", pressure);
+    if (pressure) CHECK(!compare_shader_reference(&source));
     CHECK(!compare_overflow_frontiers());
     CHECK(!fesetround(FE_TONEAREST));
 #if MESA_FAST_PROGRAM_SIMD
