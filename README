@@ -8254,6 +8254,92 @@ and the renderer remain unchanged and byte-identical to ab6fffa. Profiles,
 private probes, raw logs, exact images and row-accounting verification
 remain in .build-raster-contract-evidence/.
 
+Rejected bounded short-coverage pretest
+
+A two-to-seven-row pretest finds substantial removable GLSL setup work,
+but its integrated library regresses classic rendering. The experiment is
+not retained. All ten changed production and fixture files are restored
+from verified parent copies, and the rebuilt renderer is byte-identical
+to the previous retained implementation.
+
+The prototype tests the existing biased fixed-point edge endpoints before
+polygon offset, depth and attribute-plane setup. It carries the major
+edge through both halves, restarts the minor edge at the middle vertex,
+and retains a triangle as soon as any row has right > left. Covered
+triangles keep their original walker and floating-point interpolation.
+The integer-only helper uses unsigned advances and does not alter edge
+records. Its context policy is copied into captured draws and workers.
+Taller triangles and unsupported float contracts keep their existing
+paths. This experiment uses the existing strict SSE2 preparation guard;
+it does not establish performance on other architectures.
+
+An independent wide-integer oracle checks 262,144 coverage decisions over
+both edge halves, signed coordinate limits, four rounding modes and FTZ
+off/on, including sticky floating-point flags. Resetting the major edge
+at the split deliberately fails this oracle. The existing 1,048,576
+geometry classifications still match. Four public span-fixture modes
+compare complete color, depth, stencil and query results for slivers,
+vertex permutations, clipping and state changes. Private snapshot and
+worker probes detect deliberately lost capture/replay policy assignments.
+Four preprocessed fallback configurations retain the previous triangle
+translation unit after removing only the added private policy field;
+this is a source check, not a target-runtime claim.
+
+The actual span-stream fixture initially reports fewer setup calls for
+empty prepared triangles. A private diagnostic confirms that visible
+rows match while setup/cleanup pairs decrease. The revised fixture keeps
+every emitted span and interpolation bit exact, requires balanced setup
+and cleanup, and permits fewer setups only for enabled prepared adapters.
+Disabled adapters retain the original counts. All three color-width
+variants pass and require actual short-triangle setup skips.
+
+Initial CPU 2 comparisons encounter external activity. An idle check also
+finds that CPU busy without our benchmark, so sibling-only qualification
+is insufficient. The final serial comparison instead inherits CPU 5
+affinity with consumer repinning disabled. Its observer subtracts the
+child process's ticks from CPU 5 activity and checks sibling CPU 11 too.
+Both processes must show less than 15% mean external activity on the
+assigned CPU and its sibling in the observed windows, which include audits
+and warmup. Every final pair qualifies. No owned build, test, debugger or
+other benchmark overlaps timed collection.
+
+Inlining the pretest and placing it in a shared C function are both
+evaluated. Moving the diagnostic flag into existing trailing byte-flag
+padding preserves the parent context's size and 24 checked member
+offsets, but does not resolve the performance concern. The final shared
+pretest comparison uses four alternating pairs, 24 checked frames per
+run, 16 scene instances, material updates and six moving-view states.
+Ordinary dense CAD reductions against the parent are:
+
+Model/normal mode     Instructions      Process CPU
+Park-bench authored         7.89%            7.32%
+Park-bench derived         10.69%            8.76%
+Temple authored             9.69%            8.54%
+Temple derived             10.41%            8.33%
+
+The same-binary enabled/disabled control saves 7.98/10.79/9.81/10.52% of
+instructions and 5.96/7.49/8.55/8.33% of CPU time in those cases. However,
+the parent comparison regresses classic park-bench/temple CPU medians
+1.22/2.13%, with essentially unchanged instruction counts. All four
+park-bench pairs regress, as do three temple pairs; the remaining large
+temple outlier stays included. Same-binary classic control medians
+improve 0.52/0.89%. The integration therefore fails the predeclared
+no-repeatable-CPU-regression criterion. Code or data placement is a
+possible explanation, not an established cause.
+
+Seven preserved timing series contain 504 executions and 12,096 checked
+frames. Saved complete image states match across variants and series;
+frozen renderer and source hashes match collection metadata. Older CPU 2
+timings are diagnostic rather than final retention evidence. Full
+compiler qualification is not pursued after rejection. The source
+prototypes, patches, oracles, private probes, raw logs, images and decision
+remain in .build-short-coverage-evidence/. The restored renderer passes
+focused geometry, span-stream, native-kernel and worker checks.
+
+The result establishes further removable work within the self-contained C
+implementation, not a retained speedup. Profile the classic regression
+before attributing it to layout or revisiting packed coverage admission.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
