@@ -8293,52 +8293,82 @@ and cleanup, and permits fewer setups only for enabled prepared adapters.
 Disabled adapters retain the original counts. All three color-width
 variants pass and require actual short-triangle setup skips.
 
-Initial CPU 2 comparisons encounter external activity. An idle check also
-finds that CPU busy without our benchmark, so sibling-only qualification
-is insufficient. The final serial comparison instead inherits CPU 5
-affinity with consumer repinning disabled. Its observer subtracts the
-child process's ticks from CPU 5 activity and checks sibling CPU 11 too.
-Both processes must show less than 15% mean external activity on the
-assigned CPU and its sibling in the observed windows, which include audits
-and warmup. Every final pair qualifies. No owned build, test, debugger or
-other benchmark overlaps timed collection.
+Correction to the original timing qualification: the private consumer
+unconditionally repinned serial work to CPU 2, even with repinning
+disabled. The old observer selected early samples with CPU 5 affinity and
+ignored the later mismatch. All 144 purported CPU 5 executions in the
+three final series therefore lack valid idle-core timing qualification.
+Their images and instruction counts remain useful, but their CPU times
+must not be used as qualified CPU 5 retention evidence. The original
+archives remain unchanged; the audit is preserved separately.
+
+A corrected private consumer preserves inherited serial affinity when
+repinning is disabled. It records CPU identities outside each frame's
+counters and CLOCK_MONOTONIC boundaries around the measured loop. The
+observer requires contiguous CPU 5 frame records, one thread with CPU 5
+affinity throughout that loop, and samples bracketing both boundaries.
+It subtracts the child's ticks from CPU 5 activity and checks sibling CPU
+11 too. Both runs must have at most 15% mean external activity on both
+CPUs; an insufficient window cannot qualify. Startup audits and warmup
+are excluded apart from one sampling interval at each boundary. A
+deliberately restored CPU 2 repin is rejected despite CPU 5 startup.
+The fixed consumer passes all 33 existing consumer tests.
 
 Inlining the pretest and placing it in a shared C function are both
 evaluated. Moving the diagnostic flag into existing trailing byte-flag
 padding preserves the parent context's size and 24 checked member
 offsets, but does not resolve the performance concern. The final shared
-pretest comparison uses four alternating pairs, 24 checked frames per
-run, 16 scene instances, material updates and six moving-view states.
-Ordinary dense CAD reductions against the parent are:
+pretest comparison is repeated with the corrected consumer and observer:
+four alternating pairs, 24 checked frames per run, 16 scene instances,
+material updates and six moving-view states at 512x512. Qualified medians
+of paired reductions against the retained parent are:
 
-Model/normal mode     Instructions      Process CPU
-Park-bench authored         7.89%            7.32%
-Park-bench derived         10.69%            8.76%
-Temple authored             9.69%            8.54%
-Temple derived             10.41%            8.33%
+Model/normal mode     Instructions      Process CPU     Qualified pairs
+Park-bench authored         7.89%            7.91%                 3/4
+Park-bench derived         10.69%            6.77%                 4/4
+Temple authored             9.69%            7.60%                 4/4
+Temple derived             10.41%            8.34%                 4/4
 
 The same-binary enabled/disabled control saves 7.98/10.79/9.81/10.52% of
-instructions and 5.96/7.49/8.55/8.33% of CPU time in those cases. However,
-the parent comparison regresses classic park-bench/temple CPU medians
-1.22/2.13%, with essentially unchanged instruction counts. All four
-park-bench pairs regress, as do three temple pairs; the remaining large
-temple outlier stays included. Same-binary classic control medians
-improve 0.52/0.89%. The integration therefore fails the predeclared
-no-repeatable-CPU-regression criterion. Code or data placement is a
-possible explanation, not an established cause.
+instructions and 6.48/6.78/8.13/8.42% of CPU time in those cases; all four
+pairs per case qualify. However, the parent comparison regresses classic
+park-bench/temple CPU medians 2.10/2.70%, with essentially unchanged
+instruction counts. All four qualified park-bench pairs regress, as do
+all three qualified temple pairs. Same-binary classic control medians
+improve 0.37/0.90%, with four qualified pairs per model. The integration
+still fails the predeclared no-repeatable-CPU-regression criterion. No
+owned build, test, debugger, profile or other benchmark overlaps timing.
 
 Seven preserved timing series contain 504 executions and 12,096 checked
 frames. Saved complete image states match across variants and series;
-frozen renderer and source hashes match collection metadata. Older CPU 2
-timings are diagnostic rather than final retention evidence. Full
-compiler qualification is not pursued after rejection. The source
-prototypes, patches, oracles, private probes, raw logs, images and decision
+frozen renderer and source hashes match collection metadata. Their CPU
+timings are diagnostic rather than final retention evidence. The fresh
+corrected series add 96 executions and 2,304 checked frames. All saved
+complete image states match the original references. Full compiler
+qualification is not pursued after rejection. The source prototypes,
+patches, oracles, private probes, raw logs, images and original decision
 remain in .build-short-coverage-evidence/. The restored renderer passes
 focused geometry, span-stream, native-kernel and worker checks.
 
+Four separate classic profiles add 2,400 checked frames, with exact saved
+image states and verified CPU placement. CLOCK_MONOTONIC perf reports
+select only the measured loop and lose no samples. These profiles show
+sampled cost distributions, not before/after timing evidence. Smooth
+triangle walking and two-sided polygon-offset setup remain the largest
+classic costs. Thirteen checked classic functions, including those two
+and the span writer, match in decoded instructions and referenced
+constants after link addresses are normalized. Function positions differ.
+The queue flusher differs in a private batch query-byte displacement.
+This comparison is not a proof of whole-library equivalence or of the
+regression's cause. The corrected consumer, negative affinity proof,
+timings, profiles, code comparisons and independent offline verification
+remain in .build-classic-regression-evidence/.
+
 The result establishes further removable work within the self-contained C
-implementation, not a retained speedup. Profile the classic regression
-before attributing it to layout or revisiting packed coverage admission.
+implementation, not a retained speedup. The next focused experiment should
+separate shader raster code and policy setup from shared compilation
+units, then compare both pipelines before reintroducing the pretest.
+Code placement remains a hypothesis; speculative padding is not a fix.
 
 The next stages should address the costs the measurements leave exposed:
 
