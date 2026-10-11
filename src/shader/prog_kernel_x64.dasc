@@ -91,11 +91,63 @@ kernel_x64_span_supported(const struct mesa_kernel *k)
 }
 
 static void
+kernel_x64_span_mapping(const struct mesa_kernel *k,
+                         GLuint mapping[FRAG_ATTRIB_MAX][4][3])
+{
+    GLuint i, c;
+    memset(mapping, 0xff, FRAG_ATTRIB_MAX * 4 * 3 * sizeof(GLuint));
+    for (i = 0; i < k->input_group_count; ++i) {
+        const struct mesa_kernel_input *input = k->input_groups + i;
+        if (input->attribute < FRAG_ATTRIB_TEX0) continue; /* facing is prebound */
+        for (c = 0; c < 4; ++c)
+            if (input->value[c] != MESA_KERNEL_NONE)
+                mapping[input->attribute][c][input->op - MESA_K_INPUT] = input->value[c];
+    }
+}
+
+/* Initialization and interpolation must agree on the union of value/DDX/DDY
+ * demand. Skip inactive planes before either entry reads their storage. */
+static GLboolean
+kernel_x64_span_guards(struct kernel_assembler *Dst, const struct mesa_kernel *k,
+                       const GLuint values[3], GLuint done, GLuint guards[3],
+                       GLboolean *mixed, GLboolean *unconditional)
+{
+    GLuint kind, common = MESA_KERNEL_NONE;
+    GLboolean present = GL_FALSE;
+    *mixed = *unconditional = GL_FALSE;
+    for (kind = 0; kind < 3; ++kind) {
+        guards[kind] = MESA_KERNEL_NONE;
+        if (values[kind] == MESA_KERNEL_NONE) continue;
+        guards[kind] = k->guards ? k->guards[values[kind]] : MESA_KERNEL_NONE;
+        if (!present) common = guards[kind];
+        else if (common != guards[kind]) *mixed = GL_TRUE;
+        present = GL_TRUE;
+        *unconditional |= guards[kind] == MESA_KERNEL_NONE;
+    }
+    if (!present) return GL_FALSE;
+    if (!*unconditional) {
+        if (!*mixed) {
+            | cmp dword [rax + common * 16], 0
+            | je =>done
+        } else {
+            for (kind = 0; kind < 3; ++kind)
+                if (values[kind] != MESA_KERNEL_NONE) {
+                    | cmp dword [rax + guards[kind] * 16], 0
+                    | jne =>done + 1
+                }
+            | jmp =>done
+            |=>done + 1:
+        }
+    }
+    return GL_TRUE;
+}
+
+static void
 kernel_x64_span_inputs(struct kernel_assembler *Dst,
                        const struct mesa_kernel *k, GLuint labels, GLuint lanes)
 {
     GLuint mapping[FRAG_ATTRIB_MAX][4][3];
-    GLuint i, attr, c, kind;
+    GLuint attr, c, kind;
     const GLuint inverse = offsetof(struct mesa_kernel_span_packet, inverseQ);
     const GLuint qstep = (4 * FRAG_ATTRIB_WPOS + 3) * sizeof(GLfloat);
     const GLuint current = offsetof(struct mesa_kernel_span_packet, current);
@@ -106,49 +158,16 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
     | mov r10, [r9 + current]
     | mov r11, [r9 + stepX]
     | mov rdx, [r9 + stepY]
-    memset(mapping, 0xff, sizeof(mapping));
-    for (i = 0; i < k->input_group_count; ++i) {
-        const struct mesa_kernel_input *input = k->input_groups + i;
-        if (input->attribute < FRAG_ATTRIB_TEX0) continue; /* facing is prebound */
-        for (c = 0; c < 4; ++c)
-            if (input->value[c] != MESA_KERNEL_NONE)
-                mapping[input->attribute][c][input->op - MESA_K_INPUT] = input->value[c];
-    }
+    kernel_x64_span_mapping(k, mapping);
     for (attr = FRAG_ATTRIB_TEX0; attr < FRAG_ATTRIB_MAX; ++attr)
         for (c = 0; c < 4; ++c) {
             const GLuint *values = mapping[attr][c];
             const GLuint done = labels + 5 * (4 * attr + c);
             const GLuint offset = (4 * attr + c) * sizeof(GLfloat);
             GLuint guards[3];
-            GLboolean present = GL_FALSE, unconditional = GL_FALSE;
-            GLboolean mixed = GL_FALSE;
-            GLuint common = MESA_KERNEL_NONE;
-            for (kind = 0; kind < 3; ++kind) {
-                guards[kind] = MESA_KERNEL_NONE;
-                if (values[kind] == MESA_KERNEL_NONE) continue;
-                guards[kind] = k->guards ? k->guards[values[kind]] : MESA_KERNEL_NONE;
-                if (!present) common = guards[kind];
-                else if (common != guards[kind]) mixed = GL_TRUE;
-                present = GL_TRUE;
-                unconditional |= guards[kind] == MESA_KERNEL_NONE;
-            }
-            if (!present) continue;
-            /* The C binder copies only active numerators. Test the union of
-             * their guards before reading an otherwise uninitialized slot. */
-            if (!unconditional) {
-                if (!mixed) {
-                    | cmp dword [rax + common * 16], 0
-                    | je =>done
-                } else {
-                    for (kind = 0; kind < 3; ++kind)
-                        if (values[kind] != MESA_KERNEL_NONE) {
-                            | cmp dword [rax + guards[kind] * 16], 0
-                            | jne =>done + 1
-                        }
-                    | jmp =>done
-                    |=>done + 1:
-                }
-            }
+            GLboolean mixed, unconditional;
+            if (!kernel_x64_span_guards(Dst, k, values, done, guards,
+                                        &mixed, &unconditional)) continue;
             | movss xmm0, dword [r10 + offset]
             | movss xmm1, dword [r11 + offset]
             /* Advance exactly the real samples before padding. Extra adds
@@ -218,6 +237,121 @@ kernel_x64_span_inputs(struct kernel_assembler *Dst,
             }
             |=>done:
         }
+}
+
+/* Canonical guard unions identify adjacent components that can share one
+ * branch and one SIMD load. An absent component must break the run: callers
+ * need not initialize inactive planes, even within a live attribute. */
+static GLuint
+kernel_x64_span_guard_key(const struct mesa_kernel *k, const GLuint values[3],
+                          GLuint key[3])
+{
+    GLuint kind, count = 0;
+    for (kind = 0; kind < 3; ++kind) {
+        GLuint guard, i, j;
+        if (values[kind] == MESA_KERNEL_NONE) continue;
+        guard = k->guards ? k->guards[values[kind]] : MESA_KERNEL_NONE;
+        if (guard == MESA_KERNEL_NONE) return 0; /* always demanded */
+        for (i = 0; i < count && key[i] < guard; ++i) {}
+        if (i < count && key[i] == guard) continue;
+        for (j = count; j > i; --j) key[j] = key[j - 1];
+        key[i] = guard;
+        ++count;
+    }
+    return count ? count : MESA_KERNEL_NONE;
+}
+
+static void
+kernel_x64_span_initialize(struct kernel_assembler *Dst,
+                           const struct mesa_kernel *k, GLuint label)
+{
+    GLuint mapping[FRAG_ATTRIB_MAX][4][3];
+    GLuint attr, c;
+    const GLuint current = offsetof(struct mesa_kernel_span_packet, current);
+    const GLuint stepX = offsetof(struct mesa_kernel_span_packet, stepX);
+    const GLuint stepY = offsetof(struct mesa_kernel_span_packet, stepY);
+    const GLuint start = offsetof(struct mesa_kernel_span_packet, start);
+    |.code
+    |=>label:
+    |.byte 0xf3, 0x0f, 0x1e, 0xfa
+#ifdef _WIN32
+    | mov rax, rcx
+    | mov r9, rdx
+#else
+    | mov rax, rdi
+    | mov r9, rsi
+#endif
+    | mov r10, [r9 + current]
+    | mov r11, [r9 + stepX]
+    | mov rdx, [r9 + stepY]
+    | mov r8, [r9 + start]
+    | mov ecx, 0x7f800000
+    | movd xmm4, ecx
+    | pshufd xmm4, xmm4, 0
+    | pxor xmm3, xmm3
+    kernel_x64_span_mapping(k, mapping);
+    for (attr = FRAG_ATTRIB_TEX0; attr < FRAG_ATTRIB_MAX; ++attr)
+        for (c = 0; c < 4;) {
+            const GLuint done = label + 1 + 5 * (4 * attr + c);
+            GLuint offset = (4 * attr + c) * sizeof(GLfloat);
+            GLuint guards[3], key[3], next[3], width = 1, remaining;
+            const GLuint count = kernel_x64_span_guard_key(k, mapping[attr][c], key);
+            GLboolean mixed, unconditional;
+            if (count == MESA_KERNEL_NONE) {
+                ++c;
+                continue;
+            }
+            while (c + width < 4 &&
+                   kernel_x64_span_guard_key(k, mapping[attr][c + width], next) == count &&
+                   !memcmp(key, next, count * sizeof(GLuint))) ++width;
+            if (!kernel_x64_span_guards(Dst, k, mapping[attr][c], done, guards,
+                                        &mixed, &unconditional)) return;
+            /* Copy only contiguous components with the same demand. All
+             * moves preserve NaN payloads and denormals without FP arithmetic;
+             * MOVQ and MOVSS also zero their unused classification lanes. */
+            for (remaining = width; remaining;) {
+                const GLuint lanes = remaining == 4 ? 4 : remaining >= 2 ? 2 : 1;
+                if (lanes == 4) {
+                    | movups xmm0, [r8 + offset]
+                    | movups xmm1, [r11 + offset]
+                    | movups xmm2, [rdx + offset]
+                    | movups [r10 + offset], xmm0
+                } else if (lanes == 2) {
+                    | movq xmm0, qword [r8 + offset]
+                    | movq xmm1, qword [r11 + offset]
+                    | movq xmm2, qword [rdx + offset]
+                    | movq qword [r10 + offset], xmm0
+                } else {
+                    | movss xmm0, dword [r8 + offset]
+                    | movss xmm1, dword [r11 + offset]
+                    | movss xmm2, dword [rdx + offset]
+                    | movss dword [r10 + offset], xmm0
+                    | unpcklps xmm0, xmm1
+                    | movlhps xmm0, xmm2
+                }
+                | pand xmm0, xmm4
+                | pcmpeqd xmm0, xmm4
+                | por xmm3, xmm0
+                if (lanes > 1) {
+                    | pand xmm1, xmm4
+                    | pcmpeqd xmm1, xmm4
+                    | por xmm3, xmm1
+                    | pand xmm2, xmm4
+                    | pcmpeqd xmm2, xmm4
+                    | por xmm3, xmm2
+                }
+                remaining -= lanes;
+                offset += lanes * sizeof(GLfloat);
+            }
+            |=>done:
+            c += width;
+        }
+    /* All scratch reads are complete before RAX becomes the boolean result.
+     * This leaf uses only volatile GPRs and XMM0-4 on both supported ABIs. */
+    | movmskps eax, xmm3
+    | test eax, eax
+    | sete al
+    | ret
 }
 
 /* Keep the common full-packet entry free of a lane-count test. These
@@ -791,6 +925,8 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
         3 + 3 * k->count + 6 * k->input_group_count + k->output_count : 0);
     const GLuint span_tail_label = span_label + 2 + 3 * k->count +
         5 * FRAG_ATTRIB_MAX * 4;
+    const GLuint span_init_label = span_tail_label + 4 +
+        3 * 5 * FRAG_ATTRIB_MAX * 4;
     GLboolean emitted = GL_FALSE;
     memset(Dst->registers, 0xff, k->count * sizeof(GLint));
     memset(Dst->resident, 0xff, sizeof(Dst->resident));
@@ -809,8 +945,8 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     dasm_init(Dst, 1);
     dasm_setupglobal(Dst, NULL, 0);
     dasm_setup(Dst, kernel_actions);
-    dasm_growpc(Dst, span ? span_tail_label + 4 +
-        3 * 5 * FRAG_ATTRIB_MAX * 4 : span_label);
+    dasm_growpc(Dst, span ? span_init_label + 1 +
+        5 * FRAG_ATTRIB_MAX * 4 : span_label);
     if (!k->texture_count) {
         if (!kernel_x64_emit_range(Dst, k, first, k->count, 0, labels, GL_FALSE, GL_FALSE, GL_FALSE))
             return GL_FALSE;
@@ -837,6 +973,12 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
                                       vertex_label + 3, vertex, fragment, GL_FALSE)) return GL_FALSE;
             if (vertex) Dst->vertex_label = vertex_label;
             else Dst->fragment_label = vertex_label;
+        }
+        if (span) {
+            /* Append initialization so existing shader and interpolation
+             * entry offsets do not move within the generated allocation. */
+            kernel_x64_span_initialize(Dst, k, span_init_label);
+            Dst->span_init_label = span_init_label;
         }
         return GL_TRUE;
     }

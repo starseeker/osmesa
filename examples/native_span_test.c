@@ -19,6 +19,16 @@ static GLuint native_calls;
 static void (*tail_entry)(GLfloat (*)[4],
     const struct mesa_kernel_span_packet *, GLfloat (*)[4]);
 static GLuint tail_calls[4];
+static GLboolean (*init_entry)(const GLfloat (*)[4],
+    const struct mesa_kernel_span_packet *);
+static GLuint init_calls;
+
+static GLboolean
+count_init_call(const GLfloat (*values)[4], const struct mesa_kernel_span_packet *packet)
+{
+    ++init_calls;
+    return init_entry(values, packet);
+}
 
 static void
 count_native_call(GLfloat (*values)[4], const struct mesa_kernel_span_packet *packet,
@@ -136,6 +146,151 @@ pressure_program(struct source_program *source, GLboolean power)
     inst[output].SrcReg[0].Index = power ? 3 : 2;
     inst[output].SrcReg[1].Index = FRAG_ATTRIB_VAR0 + 2;
     instruction(inst + output + 1, OPCODE_END, PROGRAM_UNDEFINED, 0, 0);
+}
+
+static int
+compare_span_initialization(struct source_program *source)
+{
+    static const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    static const GLuint finite[] = {0x80000000u, 1, 0x007fffffu, 0x3f800000u,
+                                   0x7f7fffffu, 0xff7fffffu};
+    static const GLuint injected[] = {0x80000000u, 0x7fc12345u, 0x7f812345u,
+                                     0x7f800000u, 0xff800000u};
+    const GLuint poison = 0x7f854321u;
+    struct init_image {
+        GLuint before[8];
+        GLfloat current[FRAG_ATTRIB_MAX][4];
+        GLuint after[8];
+    } blank;
+    struct mesa_kernel_span_packet packet;
+    struct fast_span_plan plan;
+    struct gl_program_fast *program = source->fast;
+    const size_t bytes = program->kernel->count * sizeof(*program->kernelValues);
+    GLfloat (*saved)[4] = (GLfloat (*)[4]) malloc(bytes);
+    GLfloat planes[3][FRAG_ATTRIB_MAX][4], base[3][FRAG_ATTRIB_MAX][4];
+    GLboolean active[FRAG_ATTRIB_MAX][4];
+    GLuint r, ftz, epoch, input, field, kind, attr, c, total = 0;
+    fenv_t environment;
+#if MESA_FAST_PROGRAM_SIMD
+    const unsigned int mxcsr = _mm_getcsr();
+#endif
+    CHECK(saved && program->kernel->native_span_init && !fegetenv(&environment));
+    memset(&blank, 0xa5, sizeof(blank));
+    for (r = 0; r < 4; ++r)
+        for (ftz = 0; ftz < 2; ++ftz) {
+            CHECK(!fesetround(rounding[r]));
+#if MESA_FAST_PROGRAM_SIMD
+            _mm_setcsr((_mm_getcsr() & ~0x8040u) | (ftz ? 0x8040u : 0));
+#else
+            if (ftz) continue;
+#endif
+            for (epoch = 0; epoch < 3; ++epoch) {
+                source_uniforms(source, epoch);
+                /* The production C binder is independent of generated guard
+                 * emission. Poison every inactive field with a signaling NaN. */
+                CHECK(fast_bind_span_plan(&plan, fast_kernel_input_bindings(program)));
+                CHECK(plan.count);
+                memcpy(saved, program->kernelValues, bytes);
+                memset(active, 0, sizeof(active));
+                for (field = 0; field < 3; ++field)
+                    for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr)
+                        for (c = 0; c < 4; ++c)
+                            memcpy(&base[field][attr][c], &poison, sizeof(poison));
+                for (input = 0; input < plan.count; ++input) {
+                    const struct fast_span_binding *leaf = plan.inputs + input;
+                    active[leaf->attribute][leaf->component] = GL_TRUE;
+                    for (field = 0; field < 3; ++field) {
+                        const GLuint bits = finite[(input + field) % 6];
+                        memcpy(&base[field][leaf->attribute][leaf->component], &bits, sizeof(bits));
+                    }
+                }
+                for (input = 0; input < plan.count; ++input)
+                    for (field = 0; field < 3; ++field)
+                        for (kind = 0; kind < 5; ++kind) {
+                            const struct fast_span_binding *leaf = plan.inputs + input;
+                            struct init_image actual = blank, expected = blank;
+                            GLfloat before[3][FRAG_ATTRIB_MAX][4];
+                            GLboolean result;
+                            int flags;
+                            memcpy(planes, base, sizeof(planes));
+                            memcpy(&planes[field][leaf->attribute][leaf->component],
+                                   injected + kind, sizeof(GLfloat));
+                            memcpy(before, planes, sizeof(before));
+                            for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr)
+                                for (c = 0; c < 4; ++c)
+                                    if (active[attr][c])
+                                        memcpy(&expected.current[attr][c], &planes[0][attr][c], sizeof(GLfloat));
+                            memset(&packet, 0, sizeof(packet));
+                            packet.current = actual.current;
+                            packet.start = (const GLfloat (*)[4]) planes[0];
+                            packet.stepX = (const GLfloat (*)[4]) planes[1];
+                            packet.stepY = (const GLfloat (*)[4]) planes[2];
+                            feclearexcept(FE_ALL_EXCEPT);
+                            feraiseexcept(FE_DIVBYZERO);
+                            flags = fetestexcept(FE_ALL_EXCEPT);
+                            result = program->kernel->native_span_init(
+                                (const GLfloat (*)[4]) program->kernelValues, &packet);
+                            CHECK(result == (kind == 0) && fetestexcept(FE_ALL_EXCEPT) == flags);
+                            CHECK(!memcmp(program->kernelValues, saved, bytes));
+                            CHECK(!memcmp(before, planes, sizeof(before)));
+                            CHECK(!memcmp(actual.before, blank.before, sizeof(blank.before)));
+                            CHECK(!memcmp(actual.after, blank.after, sizeof(blank.after)));
+                            if (result) CHECK(!memcmp(&actual, &expected, sizeof(actual)));
+                            else for (attr = 0; attr < FRAG_ATTRIB_MAX; ++attr)
+                                for (c = 0; c < 4; ++c)
+                                    if (!active[attr][c])
+                                        CHECK(!memcmp(&actual.current[attr][c], &blank.current[attr][c], sizeof(GLfloat)));
+                            ++total;
+                        }
+            }
+        }
+    free(saved);
+    CHECK(!fesetenv(&environment));
+#if MESA_FAST_PROGRAM_SIMD
+    _mm_setcsr(mxcsr);
+#endif
+    printf("PASS %u guarded initialization/bit-copy/FP comparisons\n", total);
+    return 0;
+}
+
+static int
+compare_sparse_initialization(void)
+{
+    static const GLuint swizzles[] = {
+        MAKE_SWIZZLE4(SWIZZLE_X, SWIZZLE_X, SWIZZLE_Y, SWIZZLE_Y),
+        MAKE_SWIZZLE4(SWIZZLE_Y, SWIZZLE_Y, SWIZZLE_Z, SWIZZLE_Z),
+        MAKE_SWIZZLE4(SWIZZLE_Z, SWIZZLE_Z, SWIZZLE_W, SWIZZLE_W),
+        MAKE_SWIZZLE4(SWIZZLE_X, SWIZZLE_Z, SWIZZLE_Z, SWIZZLE_Z),
+        MAKE_SWIZZLE4(SWIZZLE_X, SWIZZLE_W, SWIZZLE_W, SWIZZLE_W),
+        SWIZZLE_YYYY
+    };
+    GLuint pattern, mixed;
+    for (pattern = 0; pattern < sizeof(swizzles) / sizeof(swizzles[0]); ++pattern)
+        for (mixed = 0; mixed < 2; ++mixed) {
+            struct source_program source;
+            GLuint i, arg;
+            CHECK(!source_create(&source));
+            _mesa_destroy_fast_program(source.fast);
+            _mesa_kernel_cache_invalidate(source.program);
+            /* Exercise pairs at each offset, gaps and a singleton. Sharing
+             * an attribute across arms also gives adjacent components
+             * different value/derivative guard unions. */
+            for (i = 0; i < source.program->NumInstructions; ++i)
+                for (arg = 0; arg < 3; ++arg) {
+                    struct prog_src_register *reg = source.program->Instructions[i].SrcReg + arg;
+                    if (reg->File != PROGRAM_INPUT || reg->Index < FRAG_ATTRIB_VAR0) continue;
+                    reg->Swizzle = swizzles[pattern];
+                    if (mixed && (i == 5 || i == 6)) {
+                        reg->Index = FRAG_ATTRIB_VAR0;
+                        reg->Swizzle = SWIZZLE_XYZW;
+                    }
+                }
+            source.fast = _mesa_create_fast_program(source.ctx, source.program, source.machine);
+            CHECK(source.fast && source.fast->kernel && source.fast->kernel->native_span_init);
+            CHECK(!compare_span_initialization(&source));
+            source_destroy(&source);
+        }
+    return 0;
 }
 
 static int
@@ -527,6 +682,7 @@ snapshot_spans(struct source_program *source)
     snapshot = _mesa_capture_fragment_snapshot(source->fast, ~0u);
     CHECK(snapshot && snapshot->program.kernelNativeSpan == source->fast->kernelNativeSpan);
     CHECK(snapshot->program.kernelNativeSpanTail == source->fast->kernelNativeSpanTail);
+    CHECK(snapshot->program.kernelNativeSpanInit == source->fast->kernelNativeSpanInit);
     planes.start = (const GLfloat (*)[4]) start;
     planes.stepX = (const GLfloat (*)[4]) dx;
     planes.stepY = (const GLfloat (*)[4]) dy;
@@ -582,6 +738,7 @@ main(int argc, char **argv)
     fenv_t environment;
     GLboolean pow_shader = GL_FALSE, uncached = GL_FALSE, disabled = GL_FALSE;
     GLboolean tails_disabled = GL_FALSE;
+    GLboolean init_disabled = GL_FALSE;
     GLboolean pressure = GL_FALSE;
     GLboolean mixed_guards = GL_FALSE, unconditional = GL_FALSE;
     int i, result;
@@ -593,6 +750,7 @@ main(int argc, char **argv)
         else if (!strcmp(argv[i], "--uncached")) uncached = GL_TRUE;
         else if (!strcmp(argv[i], "--disabled")) disabled = GL_TRUE;
         else if (!strcmp(argv[i], "--tails-disabled")) tails_disabled = GL_TRUE;
+        else if (!strcmp(argv[i], "--init-disabled")) init_disabled = GL_TRUE;
         else if (!strcmp(argv[i], "--register-pressure")) pressure = GL_TRUE;
         else if (!strcmp(argv[i], "--mixed-guards")) mixed_guards = GL_TRUE;
         else if (!strcmp(argv[i], "--unconditional")) unconditional = GL_TRUE;
@@ -605,6 +763,7 @@ main(int argc, char **argv)
     option("OSMESA_DISABLE_SPAN_PLANS", uncached ? "1" : "0");
     option("OSMESA_DISABLE_NATIVE_SPANS", disabled ? "1" : "0");
     option("OSMESA_DISABLE_NATIVE_SPAN_TAILS", tails_disabled ? "1" : "0");
+    option("OSMESA_DISABLE_NATIVE_SPAN_INIT", init_disabled ? "1" : "0");
     CHECK(!fegetenv(&environment));
     CHECK(!source_create(&source));
     if (pow_shader || mixed_guards || unconditional || pressure) {
@@ -626,18 +785,21 @@ main(int argc, char **argv)
         CHECK(source.fast);
     }
     kernel = (struct mesa_kernel *) source.fast->kernel;
-    if (!kernel || !kernel->native_span || !kernel->native_span_tail) {
+    if (!kernel || !kernel->native_span || !kernel->native_span_tail || !kernel->native_span_init) {
         source_destroy(&source);
         puts("SKIP native span backend unavailable for this program/platform");
         return 77;
     }
     CHECK(source.fast->kernelNativeSpan == !disabled);
     CHECK(source.fast->kernelNativeSpanTail == !(disabled || tails_disabled));
+    CHECK(source.fast->kernelNativeSpanInit == !(disabled || init_disabled));
     CHECK((source.fast->kernelSpanPlan == NULL) == uncached);
     native_entry = kernel->native_span;
     kernel->native_span = count_native_call;
     tail_entry = kernel->native_span_tail;
     kernel->native_span_tail = count_tail_call;
+    init_entry = kernel->native_span_init;
+    kernel->native_span_init = count_init_call;
     {
         struct gl_fragment_span_inputs unavailable;
         struct span_image colors, before;
@@ -649,22 +811,29 @@ main(int argc, char **argv)
         GLuint count;
         for (count = 1; count <= 4; ++count) {
             CHECK(!generated_span(source.fast, &unavailable, mask, count, colors.colors));
-            CHECK(!memcmp(&before, &colors, sizeof(colors)) && !native_calls);
+            CHECK(!memcmp(&before, &colors, sizeof(colors)) && !native_calls && !init_calls);
             CHECK(!tail_calls[1] && !tail_calls[2] && !tail_calls[3]);
         }
     }
     result = compare_spans(&source);
     kernel->native_span = native_entry;
     kernel->native_span_tail = tail_entry;
+    kernel->native_span_init = init_entry;
     CHECK(!result);
     CHECK(disabled ? !native_calls : native_calls != 0);
     for (i = 1; i <= 3; ++i)
         CHECK(disabled || tails_disabled ? !tail_calls[i] : tail_calls[i] != 0);
+    /* POW consumes one interpolated component in the ordinary fixture;
+     * scalar initialization deliberately stays in C. */
+    CHECK(disabled || init_disabled || (pow_shader && !pressure) ? !init_calls : init_calls != 0);
+    printf("NATIVE initialization calls %u (disabled=%u)\n", init_calls, init_disabled);
     printf("NATIVE span calls %u (pow=%u uncached=%u disabled=%u mixed=%u unconditional=%u)\n",
         native_calls, pow_shader, uncached, disabled, mixed_guards, unconditional);
     printf("NATIVE partial calls 1=%u 2=%u 3=%u (disabled=%u)\n",
         tail_calls[1], tail_calls[2], tail_calls[3], tails_disabled);
     printf("NATIVE register pressure=%u\n", pressure);
+    CHECK(!compare_span_initialization(&source));
+    CHECK(!compare_sparse_initialization());
     if (pressure) CHECK(!compare_shader_reference(&source));
     CHECK(!compare_overflow_frontiers());
     CHECK(!fesetround(FE_TONEAREST));

@@ -7532,6 +7532,64 @@ logs are preserved in .build-native-plane-evidence/, including the initial
 facing-only failure and two no-JIT tests interrupted by library inspection;
 both interrupted cases pass when rerun after the inspection finished.
 
+Generated initialization for native spans
+
+Native varying-W spans now use an appended initialization entry to copy
+active numerators and classify their start/X/Y planes with integer SSE2
+operations. Adjacent components with the same value/DDX/DDY guard union
+share a branch and two- or four-component moves. Gaps and differing guards
+break those groups. Bit copies preserve signaling-NaN payloads, signed
+zero and subnormals without changing FP flags or shader scratch. Existing
+shader/interpolation entry offsets and bodies are unchanged.
+
+The adapter classifies reciprocal-W planes first and retains C handling
+for fixed-Q, empty-input and exceptional cases. Single-component plans
+also initialize in C: an initial grouped prototype regressed ordinary
+POW spans because its extra native call cost more than the scalar work.
+OSMESA_DISABLE_NATIVE_SPAN_INIT=1 restores C initialization for every plan
+while retaining the same compiled shader and interpolation entries. Draw
+snapshots copy this setting; the generated entry belongs to the existing
+shared, sealed allocation and needs no new runtime dependency.
+
+Sparse-layout checks cover pairs at each component offset, gaps,
+singletons and adjacent components with different guard unions. Inactive
+planes contain signaling NaNs. Direct checks compare active bit copies,
+canaries, input/scratch preservation and exception flags under every
+rounding mode and both FTZ/DAZ settings. Across sixteen span configurations
+and GCC, Clang and strict ASan/UBSan, all 10,830,528 exact span/frontier,
+independent shader, facing-only and initialization comparisons pass.
+Validation also passes 266 GCC tests, 187 no-JIT tests, 32 focused Clang
+and 32 sanitizer cases, and 475 Obol tests with six existing skips.
+
+Eight component datasets retain 11,264 alternating pairs with exact
+colors, scratch, canaries and input planes. Six compare disabled/enabled
+initialization in one module, asserting byte-identical generated code;
+two compare the saved parent and current modules. In the same-module
+comparison, twelve-component varying-W spans of lengths 1/2/3 reduce CPU
+time by 17.94/16.60/15.62% and instructions by 28.02/25.77/24.20%.
+Ordinary spans save 2.52-2.79% of instructions at those lengths, with mixed
+CPU results. Scalar POW admission still adds about 0.28-0.29% instructions
+at lengths 1-4 versus the disabled setting, but avoids the initial
+prototype's 1.8-1.9% instruction regression. Fixed-Q and C/SSE2 control
+instruction medians remain unchanged. Ordinary generated code grows from
+6,018 to 6,347 bytes; the twelve-component kernel grows from 4,798 to 5,051.
+Their complete preceding code bytes remain identical to the parent.
+
+Three frame series compare the same-library initializer toggle and the
+saved parent/current libraries with fixed or flexible thread placement:
+336 runs and 8,064 exact timed images. Dense queued temple authored/
+derivative instructions fall 0.658/1.401% with the toggle and
+0.691/1.433% against the parent. Parent/current small-temple reductions
+are 0.759/1.122%; park-bench saves 0.056/0.141%. Default temple saves only
+0.006/0.010%, while default park-bench and classic controls stay within
+0.001%. CPU results remain mixed: dense-temple toggle medians regress
+1.64/1.77%, fixed parent comparisons improve 1.62/1.13%, and flexible
+placement improves 3.73/8.41%, with wide ranges and order differences.
+These results establish wider-plan component gains and reduced frame
+work, without a general frame-time speedup. Sources, libraries, rejected
+trials, raw samples and validation logs remain in
+.build-native-span-init-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -7566,10 +7624,12 @@ The next stages should address the costs the measurements leave exposed:
 * Extend the span-invariance proof and direct interpolation to more input
   contracts. Reduce per-span machine setup and packet overhead before moving
   ordinary arithmetic shaders to tiles. Native span setup now borrows the
-  original gradient planes and copies only active numerator scalars. Compile
-  the remaining input-binding and finite-classification work where justified
-  by measurements. Preserve repeated additions, exceptional-value fallback,
-  partial packets and conditional input guards. Extend computed derivatives
+  original gradient planes and copies only active numerator scalars. Reduce
+  the remaining packet control and masked-packet advancement where justified
+  by measurements. Wider active plans now use generated initialization with
+  grouped finite checks; scalar plans retain C initialization. Preserve
+  repeated additions, exceptional-value fallback, partial packets and
+  conditional input guards. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
 * Extend sampler specialization and implicit LOD for computed inputs.

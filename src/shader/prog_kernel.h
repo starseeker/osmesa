@@ -94,6 +94,7 @@ struct mesa_kernel_span_packet {
     const GLfloat (*stepX)[4], (*stepY)[4];
     GLfloat inverseQ[4];
     GLuint lanes; /* Only the partial entry reads this: one to three. */
+    const GLfloat (*start)[4]; /* Only initialization reads these planes. */
 };
 
 struct mesa_kernel {
@@ -155,6 +156,11 @@ struct mesa_kernel {
      * Interpolation prologues join the full entry's shader/store body. */
     void (*native_span_tail)(GLfloat (*)[4], const struct mesa_kernel_span_packet *,
                             GLfloat (*)[4]);
+    /* Copy active numerators and classify their start/X/Y planes without
+     * floating-point arithmetic or scratch writes. False retains C handling
+     * of exceptional values; only active current slots may be modified. */
+    GLboolean (*native_span_init)(const GLfloat (*)[4],
+                                  const struct mesa_kernel_span_packet *);
 };
 
 extern struct mesa_kernel *

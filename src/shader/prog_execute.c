@@ -559,6 +559,7 @@ struct gl_program_fast {
     GLboolean fragmentSimdSupported;
     GLboolean kernelNativeSpan;
     GLboolean kernelNativeSpanTail;
+    GLboolean kernelNativeSpanInit;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
     struct mesa_kernel_cache_entry *kernelCache;
@@ -1151,6 +1152,9 @@ compile_kernel:
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_NATIVE_SPAN_TAILS");
                 fast->kernelNativeSpanTail = fast->kernelNativeSpan && k->native_span_tail &&
+                    !(disable && disable[0] && disable[0] != '0');
+                disable = getenv("OSMESA_DISABLE_NATIVE_SPAN_INIT");
+                fast->kernelNativeSpanInit = fast->kernelNativeSpan && k->native_span_init &&
                     !(disable && disable[0] && disable[0] != '0');
                 disable = getenv("OSMESA_DISABLE_GATHER_SPANS");
                 if (fast->kernelFragmentBatch &&
@@ -1785,16 +1789,6 @@ fast_execute_native_fragment_span(const struct gl_program_fast *program,
     if (!plan->count)
         return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
     dqy = span->stepY[FRAG_ATTRIB_WPOS][3];
-    for (input = 0; input < plan->count; ++input) {
-        const struct fast_span_binding *leaf = plan->inputs + input;
-        const GLuint attr = leaf->attribute, c = leaf->component;
-        /* Only the mutable numerator needs a private copy. Generated code
-         * reads gradients at its compile-time attribute/component offsets;
-         * neither descriptors nor a pointer table are rebuilt per span. */
-        current[attr][c] = span->start[attr][c];
-        nonfinite = _mm_or_si128(nonfinite, fast_span_nonfinite(current[attr][c],
-            span->stepX[attr][c], span->stepY[attr][c]));
-    }
     /* Preserve NaN payload selection and FP flags through the C reference.
      * Classification uses integer operations, including for signaling NaNs. */
     nonfinite = _mm_or_si128(nonfinite, fast_span_nonfinite(q, dq, dqy));
@@ -1803,6 +1797,25 @@ fast_execute_native_fragment_span(const struct gl_program_fast *program,
     packet.current = current;
     packet.stepX = span->stepX;
     packet.stepY = span->stepY;
+    packet.start = span->start;
+    /* A single scalar costs less to initialize here than through another
+     * native call. Wider live plans amortize that call and use grouped loads. */
+    if (program->kernelNativeSpanInit && plan->count > 1) {
+        if (!k->native_span_init((const GLfloat (*)[4]) program->kernelValues, &packet))
+            return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
+    } else {
+        /* Diagnostic/reference initialization shares the same packet and
+         * shader entries. Only mutable numerators need private copies. */
+        for (input = 0; input < plan->count; ++input) {
+            const struct fast_span_binding *leaf = plan->inputs + input;
+            const GLuint attr = leaf->attribute, c = leaf->component;
+            current[attr][c] = span->start[attr][c];
+            nonfinite = _mm_or_si128(nonfinite, fast_span_nonfinite(current[attr][c],
+                span->stepX[attr][c], span->stepY[attr][c]));
+        }
+        if (_mm_movemask_ps(_mm_castsi128_ps(nonfinite)))
+            return fast_execute_interpolated_fragment_span(program, span, mask, count, colors);
+    }
     if (plan->facing != MESA_KERNEL_NONE)
         for (lane = 0; lane < 4; ++lane)
             program->kernelValues[plan->facing][lane] = span->facing;
@@ -2139,6 +2152,7 @@ _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
     program->kernelFragmentBatch = GL_TRUE;
     program->kernelNativeSpan = source->kernelNativeSpan;
     program->kernelNativeSpanTail = source->kernelNativeSpanTail;
+    program->kernelNativeSpanInit = source->kernelNativeSpanInit;
     program->kernelValues = (GLfloat (*)[4]) calloc(kernel->count, sizeof(*program->kernelValues));
     program->kernelSpanPlan = (struct fast_span_plan *) malloc(sizeof(*program->kernelSpanPlan));
     if (!program->kernelValues || !program->kernelSpanPlan) goto fail;
