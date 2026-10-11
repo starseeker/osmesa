@@ -11,6 +11,7 @@
  * --prepared-offset compares offset records with/without prepared X/Y.
  * --geometry-packets compares packed sorting/area with scalar setup.
  * --single-row compares direct one-row triangles with the edge walker.
+ * --short-coverage compares bounded empty-triangle rejection with the walker.
  * --fragment-packets compares cross-triangle shading with ordinary spans.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -336,7 +337,7 @@ fingerprint_draw(struct snapshot *result)
 static int
 render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
        FILE *trace, int triangle_batch, int compact_vertices, int prepared_vertices,
-       int offset_triangles, int fragment_packets, int geometry_packets)
+       int offset_triangles, int fragment_packets, int geometry_packets, int short_coverage)
 {
     static const GLfloat shapes[][6] = {
         {0, 0, WIDTH, 0, WIDTH, HEIGHT},
@@ -356,14 +357,23 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
         {10.9f, 10.3f, 11.2f, 10.3f, 10.9f, 10.8f},
         {10.2f, 10.2f, 10.9f, 10.2f, 10.2f, 10.9f},
         {10, 10, 11, 10.125f, 10.125f, 11},
-        {10, 10, 11, 10.875f, 10, 11}
+        {10, 10, 11, 10.875f, 10, 11},
+        /* Bounded multi-row slivers, split edges and the taller fallback. */
+        {10.875f, 10, 10.9375f, 10, 10.875f, 12},
+        {10.875f, 10, 10.9375f, 11.125f, 10.875f, 13},
+        {10.4375f, 10, 10.5625f, 13.75f, 10.4375f, 14},
+        {10.875f, 10, 10.9375f, 11.125f, 10.875f, 15},
+        {10.4375f, 10, 10.5625f, 14.25f, 10.4375f, 16},
+        {10.875f, 10, 10.9375f, 13.125f, 10.875f, 17},
+        {10.4375f, 10, 10.5625f, 16.75f, 10.4375f, 17},
+        {10.875f, 10, 10.9375f, 13.125f, 10.875f, 18}
     };
     static const unsigned order[6][3] = {
         {0, 1, 2}, {1, 2, 0}, {2, 0, 1},
         {0, 2, 1}, {2, 1, 0}, {1, 0, 2}
     };
-    const unsigned permutations = trace ? 6 : 1;
-    const unsigned shape_count = trace ? sizeof(shapes)/sizeof(shapes[0]) : 5;
+    const unsigned permutations = trace || short_coverage ? 6 : 1;
+    const unsigned shape_count = trace || short_coverage ? sizeof(shapes)/sizeof(shapes[0]) : 5;
     GLfloat xy[6];
     GLubyte stipple[128];
     GLuint query;
@@ -489,7 +499,7 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
             const unsigned v = order[permutation][t & 1 ? 2 - j % 3 : j % 3];
             GLfloat x = xy[2*v], y = xy[2*v+1];
             if (t) { x += t * .125f; y -= t * .25f; }
-            if (fragment_packets) {
+            if (fragment_packets && !short_coverage) {
                 /* One-, two- and three-pixel rows, partial tails and
                  * repeated coordinates share a batch. Stipple/depth masks
                  * must survive a packet flush in the middle of a row.
@@ -570,10 +580,11 @@ int main(int argc, char **argv)
     const int offset = preparedOffset || (nargs == 2 && !strcmp(argv[1], "--offset-triangles"));
     const int geometry = nargs == 2 && !strcmp(argv[1], "--geometry-packets");
     const int singleRow = nargs == 2 && !strcmp(argv[1], "--single-row");
-    const int packets = singleRow || (nargs == 2 && !strcmp(argv[1], "--fragment-packets"));
+    const int shortCoverage = nargs == 2 && !strcmp(argv[1], "--short-coverage");
+    const int packets = shortCoverage || singleRow || (nargs == 2 && !strcmp(argv[1], "--fragment-packets"));
     const int nativeFragment = nargs == 2 && !strcmp(argv[1], "--native-fragment");
     if (nargs > 2 || (nargs == 2 && !direct && !setup && !plan && !gather && !emit && !prune && !inputs && !varyingPlans && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry)) {
-        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset|--fragment-packets|--geometry-packets|--single-row] [--snapshot FILE]\n", argv[0]);
+        fprintf(stderr, "usage: %s [--direct|--setup|--plan|--gather|--emit|--varyings|--inputs|--varying-plans|--scalar|--native-fragment|--triangle-batch|--compact-vertices|--prepared-vertices|--offset-triangles|--prepared-offset|--fragment-packets|--geometry-packets|--single-row|--short-coverage] [--snapshot FILE]\n", argv[0]);
         return 1;
     }
     if (!reference || !actual || !framebuffer) return 1;
@@ -588,7 +599,10 @@ int main(int argc, char **argv)
 #ifdef _WIN32
             if (geometry) _putenv_s("OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS", enabled ? "0" : "1");
             if (singleRow) _putenv_s("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1");
-            if (packets && !singleRow) _putenv_s("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1");
+            /* This also disables prior zero/one-row culling: the test
+             * checks complete culling policy equivalence, not isolated cost. */
+            if (shortCoverage) _putenv_s("OSMESA_DISABLE_EMPTY_TRIANGLE_CULL", enabled ? "0" : "1");
+            if (packets && !singleRow && !shortCoverage) _putenv_s("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1");
             if (offset) _putenv_s("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1");
             if (prepared) _putenv_s("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1");
             if (compact) _putenv_s("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1");
@@ -611,7 +625,9 @@ int main(int argc, char **argv)
 #else
             if (geometry) setenv("OSMESA_DISABLE_TRIANGLE_GEOMETRY_PACKETS", enabled ? "0" : "1", 1);
             if (singleRow) setenv("OSMESA_DISABLE_SINGLE_ROW_TRIANGLES", enabled ? "0" : "1", 1);
-            if (packets && !singleRow) setenv("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1", 1);
+            /* The existing policy includes prior zero/one-row culling. */
+            if (shortCoverage) setenv("OSMESA_DISABLE_EMPTY_TRIANGLE_CULL", enabled ? "0" : "1", 1);
+            if (packets && !singleRow && !shortCoverage) setenv("OSMESA_DISABLE_FRAGMENT_PACKETS", enabled ? "0" : "1", 1);
             if (offset) setenv("OSMESA_DISABLE_OFFSET_TRIANGLES", preparedOffset || enabled ? "0" : "1", 1);
             if (prepared) setenv("OSMESA_DISABLE_PREPARED_VERTICES", enabled ? "0" : "1", 1);
             if (compact) setenv("OSMESA_DISABLE_COMPACT_VERTICES", enabled ? "0" : "1", 1);
@@ -646,7 +662,7 @@ int main(int argc, char **argv)
                 if (!p) return 1;
                 /* Emission/pruning also test the legacy VM, whose signed-zero
                  * branches differ. Both sides must still match exactly. */
-                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry, trace, triangleBatch || compact || prepared || offset || packets || geometry, compact || prepared || offset || packets || geometry, prepared || offset || packets || geometry, offset || packets || geometry, packets, geometry);
+                failures += render(p, test, enabled ? actual : r, !setup && !emit && !prune && !scalar && !nativeFragment && !triangleBatch && !compact && !prepared && !offset && !packets && !geometry, trace, triangleBatch || compact || prepared || offset || packets || geometry, compact || prepared || offset || packets || geometry, prepared || offset || packets || geometry, offset || packets || geometry, packets, geometry, shortCoverage);
                 glUseProgram(0);
                 glDeleteProgram(p);
                 if (!enabled) continue;

@@ -8441,11 +8441,125 @@ worker checks. Sources, frozen libraries, raw timing records, complete
 images, preprocessing checks, code comparisons and decisions remain in
 .build-shader-triangle-evidence/.
 
-The next experiment should minimize integration changes: evaluate bounded
-coverage admission under the existing captured empty-cull policy, without
-a new context flag or wholesale source movement. Independent coverage
-oracles, span/framebuffer comparisons and classic performance gates remain
-necessary. The tested source separations alone do not resolve the issue.
+That result motivates a smaller integration: bounded coverage admission
+under the existing captured empty-cull policy, without a new context flag
+or wholesale source movement. The following stage tests this approach
+with independent coverage oracles, span/framebuffer comparisons and
+classic performance gates.
+
+Bounded coverage admission under the existing raster policy
+
+The minimal short-coverage integration is retained. Prepared shader
+triangles with two through seven major-edge rows run a bounded integer
+coverage test before polygon offset, depth and attribute-plane setup. The
+helper carries the major edge across the split and restarts the minor
+edge at the middle vertex. It stops at the first covered row. Surviving
+triangles retain their original edge records and interpolation arithmetic.
+The existing empty-triangle policy controls admission; context state,
+policy initialization and snapshot/worker replay remain byte-identical.
+
+One small C helper is compiled independently after classic rendering code.
+The context and raster unity batches retain their original membership.
+The caller uses the existing strict prepared-geometry contract: SSE2,
+32-bit two's-complement coordinates, ordinary float evaluation and no
+contracted or relaxed arithmetic. Other contracts retain the previous
+admission path. Four preprocessed fallback translation units match the
+baseline with the same depth correction described below, after removing
+only the unused private prototype. This is source evidence, not runtime
+qualification of other platforms. No new dependency or generated source
+is introduced.
+
+The initial serial comparison has four alternating pairs per dense CAD
+case, 16 instances, 24 checked frames per run, material edits and six
+moving-view states at 512x512. All pairs qualify. Median reductions against
+the retained parent are:
+
+Model/normal mode     Instructions      Process CPU
+Park-bench authored         7.45%            5.23%
+Park-bench derived         10.18%            5.99%
+Temple authored             9.34%            7.23%
+Temple derived             10.09%            8.74%
+
+Classic instruction counts remain essentially unchanged; qualified CPU
+reductions are 0.40/0.32% for park-bench/temple, with mixed pair signs.
+The initial candidate's GCC executable code, constants, writable data,
+dynamic symbols and unwind data match the final depth-corrected candidate
+byte for byte. The frozen files and debug metadata differ, and the final
+comparison uses the newly qualified library explicitly.
+
+The expanded matrix repeats the dense cases with both ordinary and queued
+rendering, small temple scenes, procedural geometry and classic controls.
+Qualified ordinary GLSL medians are:
+
+Model/normal mode     Instructions      Process CPU     Qualified pairs
+Park-bench authored         7.45%            6.97%                 3/4
+Park-bench derived         10.18%            5.34%                 2/4
+Temple authored             9.34%            8.55%                 2/4
+Temple derived             10.09%            9.25%                 3/4
+
+Queued dense GLSL instruction medians fall 6.91-10.40%; procedural medians
+fall 10.00/11.91% for authored/derived normals. Small queued temple changes
+are only 0.004/0.018%. No queued pair qualifies for CPU timing: external
+activity exceeds the limit, and some small runs lack a complete observer
+bracket. Diagnostic queued timings vary in sign, including an apparent
+temple-authored slowdown. They establish neither a queued CPU speedup nor
+a regression. The raw results are retained without discarding any pair.
+
+The expanded short-run classic medians reduce CPU -1.39/+1.44% for
+park-bench/temple, with three/two qualified pairs. Park-bench pair signs
+are mixed, prompting a predeclared longer comparison: four alternating
+pairs per model, 240 frames per run, identical workloads and qualification
+rules. All eight pairs qualify. CPU reduction medians are 0.95/0.40%, and
+both models have three improvements and one regression; instruction
+counts remain essentially unchanged. Taken with the initial and expanded
+series, these results do not show a repeatable classic slowdown.
+
+The corrected consumer verifies CPU 5 endpoints for serial frames and
+CPU 1 endpoints for queued GLSL frames, with three workers on CPUs 2/3/4.
+An observer brackets the measured loop and verifies every thread's
+single-CPU affinity. Qualification requires at most 15% mean external
+activity on every participating CPU and its SMT sibling in both runs;
+each thread's CPU ticks are subtracted only from its assigned CPU. Short
+small-scene comparisons use 240 frames per run to provide enough observer
+samples. A separate placement check rejects the old consumer's unexpected
+serial repinning and accepts the corrected serial and worker placement.
+No owned build, test, debugger, profile or other benchmark overlaps timing.
+
+The three timing series contain 176 executions and 11,136 checked frames.
+All 992 saved complete image states match across parent/candidate and
+repetitions, including overlapping cases across series. An independent
+offline audit reconstructs CPU activity, placement, counter medians and
+qualified pair summaries from raw logs and samples, and compares complete
+image bytes. These are host/workload results, not a universal parity claim.
+
+Coverage validation adds 262,144 independent wide-integer row traces,
+including both edge halves, signed coordinate limits, all rounding modes,
+FTZ settings and preserved floating exception flags. Deliberately resetting
+the major edge at the split or accepting every triangle fails the oracle.
+The three color-width span fixtures require actual setup skips while
+preserving every emitted span/interpolation bit and balanced cleanup.
+Expanded public rendering cases cover slivers, split edges, taller
+fallbacks and winding permutations. Their existing-policy disabled control
+also disables prior zero/one-row culling; it does not isolate the new
+pretest's performance. Private snapshot/worker probes reject deliberately
+lost capture or replay of the existing culling policy.
+
+The expanded sliver fixture exposes a legacy float-to-unsigned depth
+conversion outside triangle coverage. Temporary depth can be negative
+before the walker reaches a covered pixel. A separate focused correction
+converts through a signed 64-bit type before retaining the low 32 bits,
+preserving expression grouping and modular stepping in both walker
+adapters. The original failed sanitizer run is preserved; all four expanded
+fixtures pass with the correction and no new suppressions. Final
+qualification passes GCC 271, JIT-disabled 190, Clang 106 and ASan/UBSan
+106 checks, plus Obol's 475 supported rendering tests with six existing
+skips. Sanitizer qualification combines disjoint four- and 102-check runs
+on the same exact library. The 1,007 exports and libc/libm dependencies
+remain unchanged. Fourteen inspected classic functions match after link
+addresses are normalized; this is not whole-library equivalence proof.
+Sources, frozen libraries, oracles, compiler results, raw timing records,
+complete images and independent verification remain in
+.build-minimal-coverage-evidence/.
 
 The next stages should address the costs the measurements leave exposed:
 

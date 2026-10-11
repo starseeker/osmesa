@@ -17,6 +17,7 @@
 #include "main/macros.h"
 #include "swrast/s_context.h"
 #include "swrast/s_compact.h"
+#include "swrast/s_shorttri.h"
 #include "swrast/s_fragprog.h"
 #include "swrast_setup/ss_context.h"
 #include "main/colormac.h"
@@ -24,6 +25,7 @@
 static GLuint reference[64][80];
 static GLuint rows, referenceRows, setups, cleanups;
 static GLuint singleRowSpans;
+static GLuint shortCoverageSetupSkips;
 static GLboolean checking, failed, shaderOnly, offsetMode;
 
 /* Mock the packet lifetime only, with no eligible packet shader. Record
@@ -562,7 +564,17 @@ compare(GLcontext *ctx, swrast_tri_func triangle, swrast_tri_func direct,
         if (!side) {
             referenceRows = rows;
             referenceSetups = setups;
-        } else if (rows != referenceRows || setups != referenceSetups) failed = GL_TRUE;
+        } else {
+            if (rows != referenceRows) failed = GL_TRUE;
+            /* Empty prepared triangles may now skip setup entirely. Keep
+             * every surviving span bit-exact, and require setup/cleanup
+             * balance above. Other adapters retain their original counts. */
+            if (SWRAST_PREPARED_GEOMETRY_PACKETS && prepared &&
+                side >= 6 && side < originalSides) {
+                if (setups > referenceSetups) failed = GL_TRUE;
+                else shortCoverageSetupSkips += referenceSetups - setups;
+            } else if (setups != referenceSetups) failed = GL_TRUE;
+        }
     }
     if (failed)
         fprintf(stderr, "span/interpolation changed, permutation=%u variant=%u: "
@@ -683,8 +695,10 @@ int main(void)
                offsetMode ? "offset " : "", shaderOnly ? "shader " : "", mode & 1 ? "double" : "fixed", cases);
     }
 #if SWRAST_PREPARED_GEOMETRY_PACKETS
-    if (!singleRowSpans) return 1;
+    if (!singleRowSpans || !shortCoverageSetupSkips) return 1;
     printf("%u one-row span streams exercised the direct path\n", singleRowSpans);
+    printf("%u empty short-triangle setups skipped with identical span streams\n",
+           shortCoverageSetupSkips);
 #endif
     return 0;
 }

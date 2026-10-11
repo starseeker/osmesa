@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include "swrast/s_compact.h"
+#include "swrast/s_shorttri.h"
 
 #if SWRAST_PREPARED_GEOMETRY_PACKETS
 struct reference_geometry {
@@ -91,6 +92,60 @@ random_bits(void)
     return random_state;
 }
 
+/* Use wide coordinates and mathematical floor, independently of the
+ * implementation's biased shifts and modular edge advances. Trace every
+ * row before reducing the reference to an any-covered decision. */
+static int64_t
+sample_x(int64_t edge)
+{
+    edge -= FIXED_EPSILON;
+    return edge / FIXED_ONE - (edge < 0 && edge % FIXED_ONE != 0);
+}
+
+static GLuint shortEmpty, shortCovered, shortLate, shortSplit;
+static int
+compare_short_coverage(GLuint iteration)
+{
+    const GLint height = 2 + iteration % 6;
+    const GLint bottomRows = (iteration / 6) % (height + 1);
+    const GLint topRows = height - bottomRows;
+    const GLboolean left = (iteration / 42) & 1;
+    const GLint margin = 8 * FIXED_ONE;
+    const GLint base = iteration % 3 == 0 ? INT_MIN + margin :
+                       iteration % 3 == 1 ? INT_MAX - margin : -FIXED_ONE;
+    GLfixed major = base + (GLint) (random_bits() % (2 * FIXED_ONE));
+    GLfixed bottom = base + (GLint) (random_bits() % (2 * FIXED_ONE));
+    GLfixed top = base + (GLint) (random_bits() % (2 * FIXED_ONE));
+    const GLfixed majorStep = (GLint) (random_bits() % (2 * FIXED_ONE)) - FIXED_ONE;
+    const GLfixed bottomStep = (GLint) (random_bits() % (2 * FIXED_ONE)) - FIXED_ONE;
+    const GLfixed topStep = (GLint) (random_bits() % (2 * FIXED_ONE)) - FIXED_ONE;
+    int64_t longEdge = major;
+    GLint row, first = -1;
+    GLboolean actual;
+    for (row = 0; row < height; ++row) {
+        const int64_t other = row < bottomRows ?
+            (int64_t) bottom + (int64_t) row * bottomStep :
+            (int64_t) top + (int64_t) (row - bottomRows) * topStep;
+        const int64_t a = sample_x(longEdge), b = sample_x(other);
+        if ((left ? b > a : a > b) && first < 0) first = row;
+        longEdge = (int64_t) major + (int64_t) (row + 1) * majorStep;
+    }
+    feclearexcept(FE_ALL_EXCEPT);
+    feraiseexcept(FE_DIVBYZERO);
+    actual = _swrast_short_triangle_coverage(major, majorStep, bottom, bottomStep,
+                                      bottomRows, top, topStep, topRows, left);
+    if (actual != (first >= 0) || fetestexcept(FE_ALL_EXCEPT) != FE_DIVBYZERO) {
+        fprintf(stderr, "short coverage mismatch case %u, height %d, split %d, first %d\n",
+                iteration, height, bottomRows, first);
+        return 1;
+    }
+    shortEmpty += first < 0;
+    shortCovered += first >= 0;
+    shortLate += first == height - 1;
+    shortSplit += first >= bottomRows && bottomRows && topRows;
+    return 0;
+}
+
 static int
 compare(GLuint iteration, GLuint *seenMasks, GLuint *seenOrders)
 {
@@ -171,7 +226,7 @@ int main(void)
             if (fesetround(modes[mode])) return 1;
             _mm_setcsr((_mm_getcsr() & ~0x8000u) | (ftz ? 0x8000u : 0));
             for (i = 0; i < 32768; ++i)
-                if (compare(i, &masks, &orders)) {
+                if (compare(i, &masks, &orders) || compare_short_coverage(i)) {
                     fprintf(stderr, "geometry mismatch at case %u, rounding %d, FTZ %u\n",
                             i, modes[mode], ftz);
                     return 1;
@@ -180,10 +235,13 @@ int main(void)
     if (fesetround(savedRound)) return 1;
     _mm_setcsr(savedCSR);
     if (masks != 0xffff || orders != 0x3f || !emptyOneRow || !coveredOneRow ||
-        !topMinor || !bottomMinor) return 1;
+        !topMinor || !bottomMinor || !shortEmpty || !shortCovered ||
+        !shortLate || !shortSplit) return 1;
     puts("1048576 triangle classifications match; all masks, orders and rounding modes covered");
     printf("%u empty and %u covered one-row triangles; %u top and %u bottom minor edges\n",
            emptyOneRow, coveredOneRow, topMinor, bottomMinor);
+    printf("262144 short coverage decisions match wide-coordinate row traces: %u empty, %u covered, %u last-row hits, %u top-half hits\n",
+           shortEmpty, shortCovered, shortLate, shortSplit);
 #else
     puts("Prepared geometry packets unavailable; scalar setup retained");
 #endif

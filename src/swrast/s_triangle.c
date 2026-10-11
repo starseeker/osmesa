@@ -46,6 +46,7 @@
 #include "s_span.h"
 #include "s_triangle.h"
 #include "s_compact.h"
+#include "s_shorttri.h"
 
 
 /*

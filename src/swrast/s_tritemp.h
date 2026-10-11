@@ -637,6 +637,17 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #endif
     }
 
+#if defined(TRIANGLE_FRAGMENT_PACKETS) && defined(TRIANGLE_PREPARED) && SWRAST_PREPARED_GEOMETRY_PACKETS
+    /* Use the already captured culling policy. A bounded integer walk can
+     * reject empty slivers before offset and interpolation setup; it
+     * leaves the actual edge records and surviving arithmetic untouched. */
+    if (!swrast->EmptyTriangleCullDisabled && eMaj.lines > 1 && eMaj.lines <= 7 &&
+        !_swrast_short_triangle_coverage(eMaj.fsx, eMaj.fdxdy,
+            eBot.fsx, eBot.fdxdy, eBot.lines,
+            eTop.fsx, eTop.fdxdy, eTop.lines, oneOverArea < 0.0F))
+        REJECT_TRIANGLE;
+#endif
+
     /*
      * Conceptually, we view a triangle as two subtriangles
      * separated by a perfectly horizontal line.  The edge that is
