@@ -7758,6 +7758,67 @@ movement. Sources, comparison libraries, raw samples,
 validation logs and rejection summaries remain in .build-edge-slope-evidence/;
 the refreshed profiles remain in .build-bimodal-evidence/current-profiles/.
 
+Early exact one-row coverage rejection
+
+Private instrumentation of the ordinary CAD route finds that 40.68% of
+park-bench triangles and 37.23% of temple triangles reaching edge setup
+are rejected by the subsequent one-row endpoint test. These counts include
+audits and warmup and identify work to avoid; they are not timing results.
+Earlier experiments removing edge clears and caching the active-attribute
+count saved less than 1% of frame instructions with mixed or regressing
+CPU results, and were discarded. Sources, MemorySanitizer checks for edge
+initialization, samples and the private instrumentation remain in
+.build-edge-init-evidence/.
+
+The existing four-triangle geometry preparation now applies that exact
+coverage test before materializing scalar edge records. A one-row major
+edge and its nonempty minor edge share the same integer sample Y. Packed
+full-precision divisions, truncated advances and the original fixed-point
+endpoint bias reproduce the ordinary walker. Inactive lanes use zero
+numerators and unit denominators. Taller triangles retain their original
+stepping, and surviving one-row triangles still use the existing walker.
+The geometry packet gains no fields and the library gains no dependencies.
+
+The permanent geometry oracle independently computes the scalar endpoints
+and requires both covered and empty one-row cases and both minor edges.
+Its 1,048,576 classifications cover all masks, vertex orders and rounding
+modes with FTZ enabled and disabled, rejecting new invalid/divide-by-zero
+exceptions. The raw edge-walker comparisons pass for all three channel
+widths. Validation passes all 266 GCC and 187 JIT-disabled tests, 23 focused
+Clang and 23 ASan/UBSan cases, and 475 Obol tests with six existing skips.
+The sanitizer configuration retains its existing native-entry function
+probe exclusion; no new suppression is added. All 1,007 exports and the
+libc/libm dependencies are unchanged. Preprocessing outside the two geometry
+helpers is identical, including every triangle template. Simulated extended
+evaluation and FMA configurations produce identical complete translation
+units; these are fallback source proofs rather than runtime target tests.
+
+The final comparison retains four alternating pairs for fourteen cases:
+112 runs and 2,688 exact timed images. Dense queued park-bench authored/
+derived-normal frame instructions fall 2.410/2.705%; temple falls
+2.109/2.037%. Ordinary park-bench saves 2.672/2.901%, and ordinary temple
+saves 2.204/1.967%. Procedural reductions are 2.562/2.490%. Small temple
+instructions increase 0.040/0.036%; classic medians remain within 0.001%.
+A separate 32-run pilot adds 768 exact timed images.
+
+Actual thread affinities and sibling activity are recorded externally.
+Fourteen dense pairs meet the predeclared 15% sibling-activity criterion;
+all improve CPU time. Eleven ordinary pairs qualify, with per-case CPU
+median reductions of 6.99/6.19% for park-bench and 4.88/3.06% for temple.
+Only three queued pairs qualify, limiting queued CPU conclusions. One
+unqualified ordinary pair regresses 57.19%, and the small derived-normal
+control's overall CPU median regresses 1.21%. Classic CPU medians are
+0.19/1.18% slower despite effectively unchanged instruction counts. These
+results do not establish a universal frame-time gain.
+
+The collector initially stopped on a short control with insufficient
+post-pinning activity samples. That unrecorded run is retained but excluded
+from verified totals. The comparison resumes from sixteen verified runs
+with unchanged renderer, consumer, clocks and sampling interval; short
+activity windows are marked unknown and cannot qualify as quiet. Complete
+sources, libraries, validation logs, raw counters, observer versions and
+resume provenance remain in .build-one-row-cull-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Compare prepared geometry packets with the scalar triangle sort, edge
- * differences, area, facing and rejection rules before interpolation.
+ * differences, area, facing and rejection rules before interpolation,
+ * including the ordinary walker's exact empty one-row endpoint test.
  */
 #include <fenv.h>
 #include <stdint.h>
@@ -13,6 +14,7 @@ struct reference_geometry {
     GLuint order, facing;
     GLfloat dx[3], dy[3], inverseArea;
 };
+static GLuint emptyOneRow, coveredOneRow, topMinor, bottomMinor;
 
 static int
 reference_geometry(const GLfloat *v[3], GLfloat bf, GLfloat cull,
@@ -47,6 +49,35 @@ reference_geometry(const GLfloat *v[3], GLfloat bf, GLfloat cull,
     result->inverseArea = 1.0F / area;
     result->facing = result->inverseArea * bf > 0.0F;
     result->order = lo | (mid << 2) | (hi << 4);
+    {
+        const GLuint first = ((GLuint) y[0] + FIXED_FRAC_MASK) & FIXED_INT_MASK;
+        const GLint majorRows = (GLint) (((GLuint) y[2] - first + FIXED_FRAC_MASK) &
+                                        FIXED_INT_MASK) >> FIXED_SHIFT;
+        if (majorRows == 1) {
+            const GLint bottomRows = (GLint) (((GLuint) y[1] - first + FIXED_FRAC_MASK) &
+                                             FIXED_INT_MASK) >> FIXED_SHIFT;
+            const GLuint edge = bottomRows ? 2 : 1, lower = bottomRows ? 0 : 1;
+            if (bottomRows) ++bottomMinor;
+            else ++topMinor;
+            const GLuint otherFirst = ((GLuint) y[lower] + FIXED_FRAC_MASK) & FIXED_INT_MASK;
+            const GLfloat majorSlope = result->dx[0] / result->dy[0];
+            const GLfloat otherSlope = result->dx[edge] / result->dy[edge];
+            const GLfloat majorAdjy = (GLfloat) (first - (GLuint) y[0]);
+            const GLfloat otherAdjy = (GLfloat) (otherFirst - (GLuint) y[lower]);
+            const GLfixed majorStart = (GLfixed) ((GLuint) x[0] +
+                                       (GLuint) (GLint) (majorAdjy * majorSlope));
+            const GLfixed otherStart = (GLfixed) ((GLuint) x[lower] +
+                                       (GLuint) (GLint) (otherAdjy * otherSlope));
+            const GLfixed left = result->inverseArea < 0.0F ? majorStart : otherStart;
+            const GLfixed right = result->inverseArea < 0.0F ? otherStart : majorStart;
+            if (((GLint) ((GLuint) right - FIXED_EPSILON) >> FIXED_SHIFT) <=
+                ((GLint) ((GLuint) left - FIXED_EPSILON) >> FIXED_SHIFT)) {
+                ++emptyOneRow;
+                return 0;
+            }
+            ++coveredOneRow;
+        }
+    }
     return 1;
 }
 
@@ -103,7 +134,9 @@ compare(GLuint iteration, GLuint *seenMasks, GLuint *seenOrders)
         }
         if (reference_geometry(v, bf, cull, reference + lane)) expected |= 1u << lane;
     }
+    feclearexcept(FE_ALL_EXCEPT);
     mask = sw_prepare_compact_geometry(vertices, stride, indices, bf, cull, &actual);
+    if (fetestexcept(FE_INVALID | FE_DIVBYZERO)) return 1;
     if (mask != expected || memcmp(storage, saved, sizeof(storage))) return 1;
     *seenMasks |= 1u << mask;
     for (lane = 0; lane < 4; ++lane) {
@@ -146,8 +179,11 @@ int main(void)
         }
     if (fesetround(savedRound)) return 1;
     _mm_setcsr(savedCSR);
-    if (masks != 0xffff || orders != 0x3f) return 1;
+    if (masks != 0xffff || orders != 0x3f || !emptyOneRow || !coveredOneRow ||
+        !topMinor || !bottomMinor) return 1;
     puts("1048576 triangle classifications match; all masks, orders and rounding modes covered");
+    printf("%u empty and %u covered one-row triangles; %u top and %u bottom minor edges\n",
+           emptyOneRow, coveredOneRow, topMinor, bottomMinor);
 #else
     puts("Prepared geometry packets unavailable; scalar setup retained");
 #endif
