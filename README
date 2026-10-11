@@ -7819,6 +7819,38 @@ activity windows are marked unknown and cannot qualify as quiet. Complete
 sources, libraries, validation logs, raw counters, observer versions and
 resume provenance remain in .build-one-row-cull-evidence/.
 
+Deferred edge-step experiment and refreshed profiles
+
+A follow-up experiment delayed rounded fixed-point edge slopes until a
+triangle needed the general walker. Direct one-row spans do not use those
+increments. Endpoint divisions, truncated advances and interpolants kept
+their original arithmetic. Eight focused GCC tests passed, including the
+raw walker at all three channel widths. Preprocessing restricted changes
+to the seven packet-capable batch rasterizers; simulated extended-evaluation
+and FMA configurations retained identical complete translation units.
+
+Two alternating pairs for fourteen CAD/control cases produced 56 runs and
+1,344 exact timed images. Ordinary dense frame instruction savings were
+only 0.004-0.083%, while queued dense instruction counts increased
+0.081-0.129%. All four ordinary CPU medians regressed, by 0.08-1.57%.
+Six dense pairs met the existing sibling-activity criterion; their median
+CPU regression was 1.13%. The prototype was discarded. Rebuilding the
+restored source reproduced the committed library byte for byte.
+
+Fresh delayed cycle profiles of that restored library put 35.73% of
+ordinary park-bench samples in the prepared walker and 9.96% in packed
+geometry preparation; temple gives 26.64% and 5.41%. The latter function is
+now outlined, so its samples must be included when assessing setup cost.
+Sibling CPU activity over each complete process lifetime was 1.53/2.45%.
+The queued temple profile encountered 53.07% activity on one sibling and
+does not establish uncontended timing. Profiles identify sampled work;
+they are not before/after frame-time comparisons. Current assembly already
+packs the four attribute-gradient components into SIMD arithmetic. Further
+work should reduce triangle/span processing and record movement rather
+than assume those component expressions still execute as scalar code.
+Prototype sources, libraries, matched samples, fallback source proofs and
+refreshed profiles remain in .build-deferred-edge-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
