@@ -8985,6 +8985,21 @@ Further performance work can address the costs the measurements leave exposed:
   is stable. Tile ownership must preserve primitive order for blending;
   worker state must use draw snapshots and private scratch.
 
+SIMD-width and direct ordered tile prototypes, 2026-10-11
+
+Isolated replays of captured Obol inputs now test these two opportunities.
+With eight active lanes, AVX2 improves ordinary shader arithmetic by
+1.88-1.98x, falling to 1.21-1.32x with a simple gather/store adapter.
+Sparse packets regress with that adapter. Direct ordered coverage with
+stable bins loses to the current scan walker on all four geometry cases;
+even the best tested tile size takes 1.47-2.18 times as long.
+
+These component results support a selective fused AVX2 experiment and
+deferring a broad tile conversion. They establish no application frame
+speedup and do not exclude a better fused or hierarchical tile design.
+Production rendering is unchanged. See experiments/simd_tiles/RESULTS
+for paired measurements, validation, scope and the next proof required.
+
 The slang frontend, component IR, C executor and optional DynASM emitter
 provide a self-contained base for that work. A new frontend or an external
 compiler runtime is not required. Triangle spatial quads now share

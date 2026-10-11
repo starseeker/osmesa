@@ -1,0 +1,204 @@
+SIMD width and ordered tile prototype results, 2026-10-11
+=======================================================
+
+The evidence supports a selective fused AVX2 experiment. It does not
+justify replacing the raster pipeline with this ordered tile design.
+The current component IR, C executor and vendored DynASM remain a useful
+foundation; neither a new frontend nor an external compiler is needed.
+
+These are isolated replay measurements, not Obol frame improvements.
+Production rendering and backend selection are unchanged. The tools are
+in commit 2b7d6fa, with CPU/topology selection in 3324d08.
+
+Arithmetic width
+----------------
+
+The eight-lane emitter uses the captured Obol graph, native register
+allocation, uniform guards and operation order. It changes vector width
+and scratch stride, supplies a width-correct pow helper, and handles AVX
+transitions. It introduces neither FMA nor approximate arithmetic.
+The four-lane reference is the existing production ordinary native entry.
+
+Speedup is four-lane time divided by eight-lane time: greater than 1
+favors AVX2. Each entry is the median of four paired comparisons. Every
+pair below qualified under the activity limits.
+
+Normal mode    Active lanes    Arithmetic only    With gather/store
+authored             8              1.981x              1.214x
+authored             4              1.003x              0.639x
+authored             2              0.997x              0.631x
+authored             1              0.997x              0.629x
+face-derived         8              1.875x              1.323x
+face-derived         4              0.954x              0.677x
+face-derived         2              0.961x              0.684x
+face-derived         1              0.941x              0.668x
+
+At full occupancy, median arithmetic costs fall from 8.54 to 4.32 ns per
+active sample for authored normals, and from 16.08 to 8.58 ns for derived
+normals. With the simple C gather/store adapter, they fall from 26.67 to
+21.95 ns and from 37.09 to 28.02 ns, respectively. These are medians of
+individual costs; the speedups above are medians of paired ratios.
+
+Doubling width almost doubles arithmetic throughput when eight samples
+are available. Adapter work absorbs much of that gain. With four or fewer
+active samples, the wide adapter takes about 1.46-1.59 times as long as
+the four-lane adapter. A wide backend should therefore retain the narrow
+path and avoid paying to gather padded lanes.
+
+The varying inputs are synthetic, hot and repeated. The program graph
+and uniform state are actual captures. This benchmark does not exercise
+production fused span interpolation, sampling, computed spatial-quad
+derivatives or complete application frames. The derived-normal graphs
+use supplied analytic derivative inputs, not a new eight-lane quad layout.
+There are 57 active varying nodes in the captured authored state and 117
+in the derived state. Both captures are from the park-bench workload.
+The six captured graph/state combinations passed correctness validation;
+the timing matrix deliberately uses these two representative graphs.
+
+These component speedups cannot be applied directly to frame times.
+For illustration, a 1.3x improvement in a component occupying 20% of a
+frame yields only about 1.05x overall, even with no new overhead. That
+20% is an example, not a measured fraction for these captures.
+
+Direct ordered tiles
+--------------------
+
+The tile path independently prepares rounded edge equations and stable
+bins, evaluates coverage within each tile, and preserves primitive order.
+It reproduces the existing rounded fixed-step coverage contract. It does
+not obtain coverage from the scan walker's row stream.
+
+Each covered sample performs the same integer framebuffer update on both
+paths. Preparation, bin counting, prefix sums, stable filling, traversal
+and framebuffer clearing are timed. Allocation capacity is retained after
+validation. The scan reference enables current packed geometry preparation.
+
+Case                         Triangles    Covered samples    Image size
+park-bench, dense              246,016           88,338         512x512
+temple, dense                   87,040          212,718         512x512
+park-bench, larger objects       3,844           83,451         512x512
+temple, larger objects          1,360          813,834       1,024x1,024
+
+Median milliseconds per complete geometry replay:
+
+Case                         Scan     Tile 4    Tile 8    Tile 16
+park-bench, dense             7.924    13.866    12.416     11.653
+temple, dense                 2.791     6.024     5.154      4.627
+park-bench, larger objects    0.569     2.984     1.730      1.235
+temple, larger objects        1.602     6.219     4.169      3.277
+
+Median paired scan/tile speedups, four qualified pairs in every cell:
+
+Case                         Tile 4    Tile 8    Tile 16
+park-bench, dense              0.571x    0.638x     0.679x
+temple, dense                  0.463x    0.542x     0.604x
+park-bench, larger objects     0.191x    0.329x     0.459x
+temple, larger objects         0.258x    0.388x     0.495x
+
+The best tested tile size is 16x16. Even that path takes 1.47-2.18 times
+as long as the scan walker. A scan control with packed preparation
+disabled has paired speedups of 1.006x, 1.005x, 0.988x and 1.005x in the
+same case order. Losing the scan path's packed preparation alone does
+not explain the tile regressions in this replay.
+
+The dense park-bench scene submits nearly three triangles per covered
+sample. Setup and binning are especially difficult to amortize there.
+Larger projected triangles also lose in this implementation; a larger
+average triangle is insufficient by itself to make these bins worthwhile.
+
+This is an integer coverage/order replay. It omits actual shader work,
+interpolated depth, stencil, blending, helper lanes and draw-state
+snapshots. It neither establishes real RGBA/depth equivalence nor rules
+out a better hierarchical, vectorized or fused tile design. Shader/depth
+locality and early rejection could change the tradeoff. Those benefits
+would need to repay the measured geometry overhead in an integrated
+implementation. No tile-worker or multicore speedup was measured.
+
+Recommendation and remaining proof
+----------------------------------
+
+1. Keep the existing pipeline as the production baseline. A broad tile
+   conversion has substantial correctness work and currently lacks a
+   measured benefit on the motivating geometry.
+
+2. If continuing, first extend the existing fused native span entry to
+   eight lanes for eligible full packets, with runtime AVX2 detection and
+   four-lane fallback for sparse packets and other CPUs. Preserve the
+   current interpolation additions, guards, operand order and exceptional
+   value handling. Measure actual Obol frames and large-triangle shader
+   cases before selecting it automatically. The simple gather benchmark
+   demonstrates why width alone is an inadequate implementation plan.
+
+3. Revisit tiles only with a concrete way to reduce reference/bin costs
+   or demonstrate enough integrated shading/depth locality to repay them.
+   Preserve the tiny-triangle scan path. Tile ownership must retain order
+   for blending, and state must be captured at draw boundaries. Floating
+   interpolant stepping and derivatives require their own image checks.
+   Any worker comparison must use the existing band workers as a control;
+   parallelizing a slower serial tile path is not proof of a better
+   parallel renderer.
+
+This is a recommendation to narrow the next experiment, not a claim that
+GLSL cannot become faster or that all tile architectures are inferior.
+No general frame-speedup forecast follows from these component results.
+
+Validation and measurement record
+---------------------------------
+
+The host is a Linux x64 i7-8700K. Replay C was built with GCC at -O2,
+with floating-point contraction disabled. Vendored minilua generated
+the ordinary and experimental DynASM headers during the build. The
+experiment requires AVX2; it is not a portable production backend.
+
+Arithmetic output bits and sticky floating-point exception flags match
+the two four-lane reference calls across four rounding modes, FTZ on/off,
+random finite and exceptional values, and forced uniform guard states.
+Each of six captured graphs passes 65,536 output-component comparisons.
+The tile path matches complete ordered integer framebuffers and
+per-primitive coverage counts/sums for all six geometry captures at all
+three tile sizes. An independent boundary/culling/degeneracy test passes
+12,288 per-triangle image comparisons across rounding modes and FTZ.
+ASan/UBSan checks pass for the replay C, including both arithmetic modes,
+dense and large-object geometry, and the independent tile test. Deliberate
+arithmetic and primitive-order mutants both fail as required. Generated
+machine instructions themselves are not sanitizer-instrumented.
+
+All compilation, capture and validation jobs finished before timing.
+Arithmetic and tile series ran sequentially, with no competing owned
+build, test, debugger, profiler or benchmark. Four alternating arithmetic
+comparisons and four rotated/reversed tile comparisons ran on CPU 4,
+observed from CPU 0. Loop endpoints, sampled thread affinity, executable
+identity and outside brackets are retained. External activity on CPU 4
+and its SMT sibling CPU 10 must each be at most 15%. Every one of the
+128 arithmetic and 80 tile runs qualifies. This is sampled placement,
+not per-iteration CPU counters or a claim of perfect host isolation.
+
+An initial 128-run arithmetic series on CPU 5 has no qualified pairs
+because its sibling was busy. Its raw data remains, excluded from the
+reported results. Initial capture/validation diagnostics also remain;
+only the final frame-11 captures are accepted inputs. The Obol consumer
+checks real rendered images during those untimed captures.
+
+Local evidence is in .build-simd-tile-prototype-evidence/:
+
+  measurement-freeze-cpu4.json    commit 3324d08, 482 input hashes
+  captures-frame11.json           six final capture records and hashes
+  build.json                     exact final compiler/generator commands
+  validation/results.json        27 build/check records and expected exits
+  measured-arithmetic-cpu4/       metadata, raw loops, observations, pairs
+  measured-tiles-cpu4/            corresponding coverage/binning records
+  measured-arithmetic/           excluded CPU 5 series
+  audit.json                     independent reconstruction and data hashes
+
+The committed evidence.json retains the audit's raw-record digests.
+
+Run the independent audit with:
+
+  python3 experiments/simd_tiles/audit.py .build-simd-tile-prototype-evidence
+
+It reconstructs loop costs, activity decisions, image/checksum comparisons
+and paired medians from raw records; verifies capture, binary and frozen
+source hashes; and checks that production sources and the production
+library remain unchanged. The production library SHA-256 remains
+e4bbe044e9df970077af444e823c50a9690173a577bbf7220c124b1902859486.
+The capture renderer is a separate, instrumented private build.

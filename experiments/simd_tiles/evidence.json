@@ -1,0 +1,30 @@
+{
+  "series": [
+    {
+      "directory": "measured-arithmetic",
+      "runs": 128,
+      "quiet_runs": 0,
+      "metadata_sha256": "170dd50e5e93bfcf37f938f8f81073c83979310551db198df0975ad6c6ffa1b9",
+      "runs_sha256": "866b2f2a0ffeca1ec09e3c35934183119ea2ea9c860edc708e8a76da989e322c",
+      "summary_sha256": "889e90dc256f94166f7af131e95c11fb7c3517890beec07ffb296823c96af5ca"
+    },
+    {
+      "directory": "measured-arithmetic-cpu4",
+      "runs": 128,
+      "quiet_runs": 128,
+      "metadata_sha256": "bfc791b052d5df55ab96e5df25209763e41453ff60cdf0955f4530dd618d2d2f",
+      "runs_sha256": "e316851f248a2b1b2927b6f3ae1cb256167a8ab74c2f85d42368f707a4a432cc",
+      "summary_sha256": "af8d2facaab107819ef292c23a098cfb79741a009cc26e0e663b16903659880e"
+    },
+    {
+      "directory": "measured-tiles-cpu4",
+      "runs": 80,
+      "quiet_runs": 80,
+      "metadata_sha256": "ba77ad136f498a13bfeb1cc6d8beb58ec8c1da4bce5181cb2c492b9d924a3431",
+      "runs_sha256": "46a56bcc67eaf2d9ce105fbaf1d5f0fcdd44ee7cc6eab60b632a2f5b9b3dfc70",
+      "summary_sha256": "ae95c9d83bf61641b592ac9e431b8526ab7a0aae80e701de86eba72988e707fd"
+    }
+  ],
+  "validations": 27,
+  "production_sha256": "e4bbe044e9df970077af444e823c50a9690173a577bbf7220c124b1902859486"
+}
