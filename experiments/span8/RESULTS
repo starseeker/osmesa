@@ -1,0 +1,227 @@
+Full-packet fused span8 results, 2026-10-11
+========================================
+
+Selective integration is worthwhile. Fusing eight-lane interpolation,
+shader arithmetic and color stores into the existing native span path
+reduces actual perspective benchmark time by 15-39%. A larger projected
+Obol Temple scene reduces frame CPU time by 15%. Dense Obol scenes do not
+improve meaningfully, and larger Parkbench shows a small possible
+regression. These results support a selective wider span path within the
+current raster architecture. They do not justify a broad tile conversion
+or establish that GLSL now beats classic rendering.
+
+This remains a private experiment. Production sources, the ordinary build,
+public exports and .build/src/libosmesa.so are unchanged. All comparisons
+below are against current four-lane GLSL, except explicitly named controls.
+
+Implementation and scope
+------------------------
+
+prepare.py archives bbd2a2212d4191e3b1f53329b9153cfdeed1870a as the pristine
+parent for this run, then modifies only a separate candidate source tree.
+The arithmetic emitter derives mechanically from the existing SSE2 emitter,
+retaining operation order, guards, allocation and spills. Strict
+replacements reject unexpected source changes. Eight consecutive scalar
+additions retain the numerator interpolation sequence; two existing
+four-sample sequences retain Q interpolation. Packed RGBA colors leave
+the generated entry directly. There is no FMA or approximate math, and
+POW retains double libm pow followed by a float cast. Calls and returns
+handle AVX transitions.
+
+The opt-in OSMESA_EXPERIMENT_SPAN8=1 also requires detected AVX2 support.
+Only eight completely covered samples on the existing varying-W native
+span contract use it. Masked packets, tails, fixed-Q proofs, sampling,
+computed spatial derivatives and nonfinite initial planes retain existing
+handling. It does not change triangle coverage.
+
+Uniforms, guards and facing use the ordinary four-lane scratch bank, with
+direct scalar broadcasts. Varying inputs, temporaries and spills use a
+separate eight-lane bank. Eligible programs and snapshots allocate three
+times the ordinary scratch; clones own independent allocations and
+snapshot size accounting includes them. Wide execution publishes colors;
+it does not publish the narrow entry's incidental final varying scratch.
+The subsequent narrow adapter initializes its own active inputs.
+
+Runtime remains self-contained C with the vendored DynASM JIT and libm.
+Vendored minilua generates compilation inputs during the build; no
+generated headers are committed. Python derives the private experiment and
+orchestrates evidence collection. A production integration should share
+the emitter's width-dependent logic directly and retain the ordinary C/
+minilua build without requiring Python. Only Linux x86-64 with AVX2 and GCC
+13.3 on an Intel i7-8700K was qualified here.
+
+Correctness
+-----------
+
+Six shader fixtures exercise guarded, mixed, unconditional, register
+pressure, POW and pressure-plus-POW programs. Each passes 257,040 exact
+comparisons against the existing span reference, for 1,542,240 comparisons
+across the six modes. Each also observes 191,160 actual eight-lane calls.
+Coverage includes four rounding modes, FTZ on/off, three uniform epochs,
+17 Q cases, seven numerator phases, five mask patterns and 18 lengths from
+one to 513. Checks compare color bits, masked output canaries, sticky FP
+exception flags, unchanged uniforms and immutable input planes.
+
+All six fixtures also pass four frozen snapshot workers after deleting the
+source program/context. ASan/UBSan guarded and pressure-plus-POW runs pass
+the complete fixture and snapshot checks. Generated machine instructions
+are not themselves sanitizer-instrumented. A separately compiled mutant
+changes an actual generated interpolation addition into subtraction; the
+unchanged fixture rejects it with a span8 mismatch.
+
+The candidate passes all 274 existing tests with the experiment disabled.
+Perspective normal/face/copy images match across pristine parent, candidate
+off and candidate on. Obol validation passes 24 executions with 144 complete
+saved images equal across those three variants, including queued snapshots
+with three background workers. Multicore performance is not measured.
+Every saved image in the performance comparisons also matches in full.
+
+Actual frame measurements
+-------------------------
+
+Positive percentages mean less time: 100 * (1 - new/old). Each result is
+the median of qualified paired reductions, not a ratio of independently
+selected best timings. Four rotated/reversed repetitions compare the
+pristine parent, candidate off and candidate on. A pair qualifies only if
+both executions pass the activity and placement checks.
+
+The primary fragment series has 108 executions, 4,800 rendered frames and
+107 quiet runs on CPU 2, with its SMT sibling CPU 8 checked independently.
+The synthetic consumer varies clip W to exercise the fused contract.
+Grid 1 uses large triangles; grid 32 splits the workload more finely.
+Elapsed loop cost is normalized by nominal viewport pixels; projected
+coverage changes with W, so compare only matched cases.
+
+Perspective case          Parent -> on   Pair range       Pairs  Off -> on
+----------------------    ------------   --------------   -----  ---------
+Normal, grid 1                 39.05%      36.97..40.46%     4/4     39.25%
+Normal, grid 32                15.41%      14.92..15.80%     4/4     15.81%
+Face, grid 1                   38.71%      38.69..40.10%     3/4     38.85%
+Face, grid 32                  16.69%      15.73..17.98%     4/4     17.81%
+
+These are approximately 1.63-1.64x throughput for large perspective spans
+and 1.18-1.20x for the finer grid. Candidate-off versus parent has mixed
+signs, with median reductions -0.98, -0.39, +0.37 and -0.08%, respectively.
+The gain remains clear against both parent and off.
+
+Five fragment controls have four qualified parent/on pairs each. Their
+median reductions are +0.001% flat-W normal, +0.76% copy, -0.58% texture,
+-0.05% JIT disabled and +1.01% classic. Every control has mixed individual
+pair signs. No improvement in these controls is attributed to AVX2.
+
+The primary Obol series has 96 executions, 4,608 rendered frames and 91
+quiet runs on CPU 2. It uses actual imported Parkbench/Temple geometry,
+material updates, six orbit views, serial rendering and 48 frames per run.
+CPU and wall metrics are medians of per-frame observations inside the
+consumer loop; actual frame CPU endpoints, process maps and sampled
+thread affinity verify placement and renderer selection.
+
+Obol GLSL case               Parent -> on   CPU pair range   Pairs  Off -> on
+------------------------    ------------   --------------   -----  ---------
+Parkbench authored, 16/512        -0.29%      -0.83..+5.66%     4/4     +0.14%
+Parkbench face, 16/512            -0.90%      -2.03..-0.01%     3/4     -0.04%
+Temple authored, 16/512           -0.46%      -0.63..+2.48%     4/4     +0.52%
+Temple face, 16/512               +0.03%      -1.26..+1.33%     4/4     +0.21%
+Parkbench authored, 2/512         -1.93%      -4.92..+3.32%     4/4     -0.58%
+Temple authored, 2/1024          +15.16%     +13.39..16.46%     4/4    +16.84%
+
+The last column is also frame CPU time. The instance/size notation gives
+the consumer's instances option and square viewport width. Larger
+projected Temple reduces wall time by 15.16%, instructions by 18.41% and
+cycles by 16.16% against the parent. All four qualified CPU pairs improve;
+all four off/on pairs improve by 15.21-18.89%. This is a real frame gain of
+about 1.18x. Candidate-off has a -2.30% median CPU reduction against the
+parent with mixed signs; both comparisons are retained.
+
+Dense cases have no reliable benefit from enabling the wide entry. Their
+off/on CPU pairs have mixed signs and near-zero median effects. Larger
+Parkbench also has no gain: three of four parent/on and off/on pairs regress.
+The small possible regression warrants a cost gate and further matched
+runs before choosing production defaults. Compilation and first-frame
+costs are outside these steady-state timing windows.
+
+Classic Parkbench/Temple control CPU reductions are +2.58/+0.04% against
+the parent, with three/four qualified pairs and mixed signs. Instructions
+are effectively unchanged. Their off/on medians are +0.07/-1.81%, with
+three qualified pairs and mixed signs. No classic performance gain is
+attributed to this path; these controls also show the noise in small
+frame-time differences.
+
+Packet use in actual frames
+---------------------------
+
+A separate counted renderer observes native fused calls. Initial counts
+include process startup, audits and warmup; they are not used to infer
+frame coverage. After all performance runs finished, read-only GDB
+observations captured counter differences at the frozen consumer's loop
+boundaries. This diagnostic covers six actual frames spanning all six
+views, with saved images matching the measured pristine parent.
+
+Native eight-lane calls over those six frames are:
+
+  Dense Parkbench authored/face, 16/512:       234 each
+  Dense Temple authored/face, 16/512:        1,480 each
+  Larger Parkbench authored, 2/512:          4,682
+  Larger Temple authored, 2/1024:          241,394
+
+Dense scenes use little of the eligible fused path; larger Temple provides
+much more work for it. These counters describe the native fused subset,
+not all shaded pixels. No debugger-disturbed timing or counted renderer
+timing contributes to the performance results.
+
+Evidence and reproduction
+-------------------------
+
+Accepted local evidence is in .build-fused-span8-evidence/. Timing inputs
+were frozen at 60e8ddefe73c1d01fba11434c394b953159204f1, with pristine
+parent and private candidate source trees, actual mapped DSOs, consumers,
+models, build commands and validation hashes. audit.py independently
+reconstructs raw metrics, placement/activity decisions, complete image
+comparisons and paired medians. It also checks diagnostic window counts,
+unchanged production sources/library and equal sets of 1,007 exports.
+evidence.json retains the completed audit's compact digests.
+
+No builds, tests, profilers, debuggers or census jobs overlapped performance
+timing. CPU 0 observed from another physical core. Both the selected core
+and its sibling must have at most 15% external activity,
+with observations bracketing the loop. Every rejected run remains. The
+earlier complete CPU 4 fragment series retains 108 runs, 4,800 frames and
+only 68 quiet runs; sibling activity motivated the primary CPU 2 repeat.
+It is audited but not pooled into the primary estimates. Across all three
+series, 312 executions render 14,208 frames with 792 saved full images.
+
+The initial namespace-link error, restricted LeakSanitizer attempt and
+Obol worker-count assertion remain separately archived. Final build,
+sanitizer and queued-image validations pass without suppressions. Neither
+initial failed attempts nor diagnostic timings enter accepted comparisons.
+
+README describes the private build and validation commands. For a fresh
+run, also save the candidate-off test output, freeze completed inputs,
+finish every diagnostic job, and only then collect timings:
+
+  OSMESA_EXPERIMENT_SPAN8=0 ctest --test-dir ROOT/candidate \
+    --output-on-failure > ROOT/ctest-candidate-off.log 2>&1
+  python3 experiments/span8/freeze.py ROOT
+  python3 experiments/span8/measure.py ROOT fragments 2
+  python3 experiments/span8/measure.py ROOT cad 2
+  python3 experiments/span8/timed_census.py ROOT
+  python3 experiments/span8/audit.py ROOT
+
+Use a fresh ROOT and a quiet physical replay core with a separate observer
+core. Scripts reuse the earlier assessment's instrumented consumers and
+local Obol build/assets. Freeze refuses an existing manifest. Retain the
+new audit in ROOT; do not replace a tracked checkpoint that was itself
+included among the new run's frozen inputs.
+
+Integration decision
+--------------------
+
+The next production step should share the arithmetic emitter's width
+logic, preserve exact scalar interpolation and keep masks/tails on the
+current path. Add a conservative benefit gate for span length and shader
+cost, and measure scratch/code-generation costs before default admission.
+Validate further compilers/platforms and queued performance separately.
+Long perspective arithmetic spans are the demonstrated target. Fixed-W,
+sampling and computed-derivative extensions require their own contracts
+and measurements. Dense CAD still needs work in the costs that dominate
+short triangles; widening full packets does not solve those costs.

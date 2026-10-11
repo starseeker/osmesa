@@ -9007,6 +9007,27 @@ paired-row tiles with early tests; framebuffer operations still consume
 spans. Direct tile rasterization, general dynamic loops and parallel tile
 execution remain future stages.
 
+Fused eight-lane span prototype, 2026-10-11
+
+A private AVX2 renderer now fuses interpolation, shading and RGBA stores
+for full covered eight-sample packets on the existing varying-W native
+span path. Actual perspective benchmark time falls 39% for large triangles
+and 15-17% for a finer grid. Actual Obol frame CPU time falls 15% for the
+larger projected Temple case, with 18% fewer instructions. Dense CAD cases
+show no reliable gain; larger Parkbench has a small possible regression.
+These results favor selective wider span integration within the current
+raster architecture. They do not establish a general GLSL advantage over
+classic rendering or justify broad tile conversion.
+
+The six shader fixtures pass 1,542,240 exact color/FP/uniform/plane checks,
+snapshot workers and an actual generated-code mutant test. Selected
+ASan/UBSan checks pass, as do all 274 existing tests with the experiment
+disabled. Complete perspective and Obol images agree across pristine
+parent, candidate off and candidate on, including queued snapshots.
+Production sources, the normal build and the main library are unchanged.
+See experiments/span8/RESULTS for paired frame measurements, packet-use
+diagnostics, retained controls, evidence audit and integration limits.
+
 
 --------------------------------------------------------------------------------
 Fast Approximate Anti-Aliasing
