@@ -475,18 +475,21 @@ depth_test_span(GLcontext *ctx, SWspan *span)
     const GLuint count = span->end;
     const GLuint *zValues = span->array->z;
     GLubyte *mask = span->array->mask;
+    void *depth;
     GLuint passed;
 
     ASSERT((span->arrayMask & SPAN_XY) == 0);
     ASSERT(span->arrayMask & SPAN_Z);
 
-    if (rb->GetPointer(ctx, rb, 0, 0)) {
-	/* Directly access buffer */
+    depth = rb->GetPointer(ctx, rb, x, y);
+    if (depth) {
+	/* The span address also proves direct access. Avoid probing the origin
+	 * separately on every span; NULL retains the GetRow/PutRow fallback. */
 	if (rb->DataType == GL_UNSIGNED_SHORT) {
-	    GLushort *zbuffer = (GLushort *) rb->GetPointer(ctx, rb, x, y);
+	    GLushort *zbuffer = (GLushort *) depth;
 	    passed = depth_test_span16(ctx, count, zbuffer, zValues, mask);
 	} else {
-	    GLuint *zbuffer = (GLuint *) rb->GetPointer(ctx, rb, x, y);
+	    GLuint *zbuffer = (GLuint *) depth;
 	    ASSERT(rb->DataType == GL_UNSIGNED_INT);
 	    passed = depth_test_span32(ctx, count, zbuffer, zValues, mask);
 	}
