@@ -904,7 +904,7 @@ native backends; its four CAD/SG RGB images remain byte-identical across
 them. Exported library symbols are unchanged. Windows execution remains
 untested locally.
 
-Current GLSL throughput snapshot, 2026-10-09
+GLSL throughput snapshot, 2026-10-09
 
 A fresh comparison of the existing GLSL VM, C/SSE2 kernel and DynASM
 backend separates cumulative progress from the filtering experiment.
@@ -8737,6 +8737,95 @@ counters, placement, activity, qualification and image bytes; the interrupted
 partial execution is counted separately. Frozen sources, libraries, compiler
 results, mutations, rejected variants and every timing series remain in
 .build-independent-geometry-evidence/.
+
+Current GLSL performance assessment, 2026-10-11
+
+A consolidated comparison uses commit 4ea183c, one frozen JIT-enabled GCC
+RelWithDebInfo library, OSMESA_FAST=ON and an Intel Core i7-8700K Linux x64
+host. Every run uses CPU 5, with the observer on CPU 0. Qualification
+requires complete measured-loop brackets, at least two interior samples,
+single-thread CPU 5 affinity and at most 15% external activity on both
+CPU 5 and its SMT sibling. Every noisy run remains in the evidence.
+
+The five settings are the scalar reference, decoded VM request, portable
+C component executor, SSE2 component executor and automatic native
+selection. Unsupported programs can retain the VM; these names describe
+settings, not a promise that every shader uses that executor. Native is
+the default selection in this JIT-enabled build, without kernel environment
+overrides. Builds without the optional JIT retain their C/VM selection.
+
+The actual Obol CAD consumer uses imported park-bench and temple geometry,
+16 instances per axis, 512x512 frames, retained VBOs, material updates and
+the three-view orbit cycle. Five repetitions rotate backend order. Each
+run checks all 60 timed frames against its six reference states. Qualified
+median process CPU milliseconds per frame are:
+
+Model/normal mode       Reference    Decoded    Portable C     SSE2    Native
+---------------------   ---------    -------    ----------    -----   ------
+Park-bench authored        364.68      66.15         47.14      43.33    20.94
+Park-bench derived          94.02      39.97         31.41      27.42    18.69
+Temple authored            127.56      30.90         26.79      24.49    12.53
+Temple derived              80.15      26.43         28.38      22.37    13.00
+
+There are three or four qualified runs per table entry. Paired comparisons
+require both runs to qualify. Native is 3.16/2.17/2.47/2.01x faster than
+the decoded setting and 17.21/5.06/10.18/6.34x faster than the scalar
+reference, with three qualified pairs per comparison. All settings use
+the current library's common raster improvements; the reference column
+is not a historical pre-optimization build. GDB confirms actual fragment
+execution through all five paths for authored and derivative normals.
+
+The authored-normal native/classic application comparisons have two quiet
+park-bench pairs and three temple pairs. Their median classic/native CPU
+ratios are 1.61x and 1.14x. Classic lights per vertex and GLSL per fragment,
+so their images and work differ. These are application results, not
+equal-work shader overhead or a universal GLSL advantage.
+
+A separate synthetic comparison uses fragment_bench at 1024x768, three
+repetitions with rotated/reversed backend order and three warmups. Grid 1
+has two triangles; grid 32 has 2,048. Constant lighting and pass-through
+use 64 timed frames; other cases use 12. The original rendering loop is
+unchanged. Private outer-loop timestamps, CPU endpoint checks, observation
+pauses and complete RGBA export are outside timing. Unlike the CAD harness,
+this supplies sampled loop affinity rather than per-frame CPU records.
+Qualified medians are wall nanoseconds per pixel:
+
+Workload / grid          Reference    Decoded    Portable C     SSE2    Native
+---------------------   ---------    -------    ----------    -----   ------
+Constant lighting / 1      301.71      61.44          1.39       1.22     1.06
+Varying lighting / 1       299.16      61.14         40.61      25.26    12.43
+Varying lighting / 32      312.97      72.46         55.40      38.74    21.48
+Face-normal / 32           370.66*     81.43         28.38      24.42*   13.75*
+One texture / 32            67.19      66.44         27.20      25.52    65.69
+Two textures + math / 32   301.85     306.17         72.34      70.67    50.71
+Color pass / 32             32.83      21.71          6.62       6.54     6.57
+
+Entries have two or three qualified runs except those marked *, which have
+one and do not establish a recurring timing improvement. Complete RGBA
+images match across settings for every workload. Constant lighting also
+matches the classic lighting control at 2.53 ns/pixel; invariant shading
+explains that special-case advantage. Color pass matches the classic unlit
+control at 4.49 ns/pixel and remains slower. Classic texture replacement
+costs 20.72 ns/pixel, with two qualified runs; it performs simpler work than
+the two-texture arithmetic shader and has a separate image contract.
+
+The one-texture row exposes an automatic-selection gap. GDB shows a
+compiler-proven texture_color shortcut with no native arithmetic code,
+which automatic selection rejects before reaching the scalar reference
+interpreter. Explicit C/SSE2 requests retain the existing sampling shortcut.
+The next focused change should admit that proven shortcut automatically,
+including a conservative candidate check when native code is unavailable.
+Unsupported arithmetic and output contracts must retain their VM fallback.
+
+The complete assessment contains 110 CAD executions, 6,600 checked frames
+and 660 saved image states, plus 114 synthetic executions, 3,240 rendered
+frames and 114 saved RGBA images. An independent audit reconstructs logs,
+counter medians, placement, activity, qualification, paired comparisons and
+complete image bytes. Frozen source/library hashes match the renderer
+qualified by GCC 271, no-JIT 190, Clang 110 and ASan/UBSan 110 tests, plus
+Obol's 475 passes and six existing skips. Sources, raw records, instrumentation,
+dispatch probes and the selection finding remain in
+.build-glsl-final-assessment/.
 
 The next stages should address the costs the measurements leave exposed:
 
