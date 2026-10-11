@@ -3,6 +3,8 @@
  * stepping enabled and disabled, individually and in ordered batches.
  * The major edge must carry its state across a bottom/top transition even
  * when the left edge changes; a new triangle must reset that state.
+ * Read-only consumers also compare direct span storage with private
+ * left-edge storage, retaining the latter as the interpolation oracle.
  */
 #include <float.h>
 #include <limits.h>
@@ -106,8 +108,25 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 
+/* Same consumer and expressions, with direct left-edge storage. */
+#define NAME fixed_planes_triangle
+#define TRIANGLE_READONLY_PLANES 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_FOG 1
+#define INTERP_RGB 1
+#define INTERP_ALPHA 1
+#define INTERP_SPEC 1
+#define INTERP_INDEX 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME fixed_triangle_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define INTERP_Z 1
 #define INTERP_W 1
@@ -122,6 +141,7 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 #define NAME fixed_prepared_offset_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
@@ -155,8 +175,25 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 
+/* Same consumer and expressions, with direct left-edge storage. */
+#define NAME double_planes_triangle
+#define TRIANGLE_READONLY_PLANES 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_FOG 1
+#define INTERP_RGB 1
+#define INTERP_ALPHA 1
+#define INTERP_SPEC 1
+#define INTERP_INDEX 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME double_triangle_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define INTERP_Z 1
 #define INTERP_W 1
@@ -185,8 +222,20 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 
+/* Same consumer and expressions, with direct left-edge storage. */
+#define NAME fixed_shader_planes_triangle
+#define TRIANGLE_READONLY_PLANES 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME fixed_compact_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_COMPACT 1
 #define INTERP_Z 1
@@ -200,6 +249,7 @@ record_span(GLcontext *ctx, const SWspan *span)
 
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME fixed_offset_compact_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_COMPACT 1
 #define TRIANGLE_OFFSET 1
@@ -214,6 +264,7 @@ record_span(GLcontext *ctx, const SWspan *span)
 
 #if SWRAST_PREPARED_COMPACT_COORDS
 #define NAME fixed_prepared_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
@@ -241,8 +292,20 @@ record_span(GLcontext *ctx, const SWspan *span)
 #define RENDER_SPAN(span) record_span(ctx, &span);
 #include "swrast/s_tritemp.h"
 
+/* Same consumer and expressions, with direct left-edge storage. */
+#define NAME double_shader_planes_triangle
+#define TRIANGLE_READONLY_PLANES 1
+#define INTERP_Z 1
+#define INTERP_W 1
+#define INTERP_ATTRIBS 1
+#define SETUP_CODE ++setups; span.interpMask |= SPAN_RGBA;
+#define CLEANUP_CODE ++cleanups;
+#define RENDER_SPAN(span) record_span(ctx, &span);
+#include "swrast/s_tritemp.h"
+
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME double_compact_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_COMPACT 1
 #define INTERP_Z 1
@@ -256,6 +319,7 @@ record_span(GLcontext *ctx, const SWspan *span)
 
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME double_offset_compact_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_COMPACT 1
 #define TRIANGLE_OFFSET 1
@@ -321,11 +385,26 @@ double_offset_triangle(GLcontext *ctx, const SWvertex *a,
     legacy_offset(ctx, a, b, c, double_shader_triangle);
 }
 
+static void
+fixed_planes_offset_triangle(GLcontext *ctx, const SWvertex *a,
+                             const SWvertex *b, const SWvertex *c)
+{
+    legacy_offset(ctx, a, b, c, fixed_shader_planes_triangle);
+}
+
+static void
+double_planes_offset_triangle(GLcontext *ctx, const SWvertex *a,
+                              const SWvertex *b, const SWvertex *c)
+{
+    legacy_offset(ctx, a, b, c, double_shader_planes_triangle);
+}
+
 typedef void (*compact_func)(GLcontext *, const GLfloat *, const GLuint *, GLuint);
 typedef void (*batch_func)(GLcontext *, const SWvertex *, const GLuint *, GLuint);
 
 static int
-compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
+compare(GLcontext *ctx, swrast_tri_func triangle, swrast_tri_func direct,
+        batch_func batch,
         compact_func compact, compact_func prepared, const GLfloat xy[6],
         GLuint permutation, GLuint variant)
 {
@@ -343,6 +422,7 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
     GLuint stride;
     GLuint preparedStride = 0;
     GLuint i, a, c, side, referenceSetups = 0;
+    const GLuint originalSides = prepared ? 10u : batch || compact ? 6u : 2u;
     memset(vertices, 0, sizeof(vertices));
     ctx->Light.ShadeModel = variant & 1 ? GL_FLAT : GL_SMOOTH;
     ctx->DrawBuffer->Visual.depthBits = variant & 2 ? 16 : 24;
@@ -447,15 +527,18 @@ compare(GLcontext *ctx, swrast_tri_func triangle, batch_func batch,
         memcpy(savedPreparedConsecutive, preparedConsecutive, sizeof(preparedConsecutive));
     }
     failed = GL_FALSE;
-    for (side = 0; side < (prepared ? 10u : batch || compact ? 6u : 2u); ++side) {
+    for (side = 0; side < originalSides + 2; ++side) {
         swrast->FinalRowSkipDisabled = !(side & 1);
         swrast->SingleRowTrianglesDisabled = !(side & 1);
         checking = side;
         rows = setups = cleanups = 0;
-        if (side < 2) {
-            triangle(ctx, vertices + 3, vertices + 4, vertices + 5);
-            triangle(ctx, vertices, vertices + 1, vertices + 2);
-            triangle(ctx, vertices + 2, vertices + 1, vertices);
+        if (side < 2 || side >= originalSides) {
+            /* Append both final-row settings for the direct-storage
+             * instance; side zero remains the private-storage oracle. */
+            swrast_tri_func draw = side >= originalSides ? direct : triangle;
+            draw(ctx, vertices + 3, vertices + 4, vertices + 5);
+            draw(ctx, vertices, vertices + 1, vertices + 2);
+            draw(ctx, vertices + 2, vertices + 1, vertices);
         } else if (side >= 6) {
             prepared(ctx, side < 8 ? preparedPacked : preparedConsecutive,
                      side < 8 ? elements : NULL, 15 + variant % 3);
@@ -528,6 +611,11 @@ int main(void)
     static const swrast_tri_func triangles[] = {fixed_triangle, double_triangle,
                                                fixed_shader_triangle, double_shader_triangle,
                                                fixed_offset_triangle, double_offset_triangle};
+    static const swrast_tri_func directTriangles[] = {
+        fixed_planes_triangle, double_planes_triangle,
+        fixed_shader_planes_triangle, double_shader_planes_triangle,
+        fixed_planes_offset_triangle, double_planes_offset_triangle
+    };
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
     static const batch_func batches[] = {fixed_triangle_batch, double_triangle_batch, NULL, NULL, NULL, NULL};
     static const compact_func compacts[] = {NULL, NULL, fixed_compact_batch, double_compact_batch,
@@ -576,7 +664,7 @@ int main(void)
                             xy[2*i] = shapes[shape][2*i] + x/16.0f - .75f;
                             xy[2*i+1] = shapes[shape][2*i+1] + y/16.0f - .75f;
                         }
-                        if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], prepared[mode], xy, permutation, cases % 32)) return 1;
+                        if (compare(&ctx, triangles[mode], directTriangles[mode], batches[mode], compacts[mode], prepared[mode], xy, permutation, cases % 32)) return 1;
                         ++cases;
                     }
         for (i = 0; i < 50000; ++i) {
@@ -587,7 +675,7 @@ int main(void)
                 xy[c] = (GLfloat) ((state >> 8) & 1023) / 64.0f - 2.0f;
             }
             swrast._BackfaceCullSign = (GLfloat) ((GLint) (i % 3) - 1);
-            if (compare(&ctx, triangles[mode], batches[mode], compacts[mode], prepared[mode], xy, i % 6, i % 32)) return 1;
+            if (compare(&ctx, triangles[mode], directTriangles[mode], batches[mode], compacts[mode], prepared[mode], xy, i % 6, i % 32)) return 1;
             ++cases;
         }
         swrast._BackfaceCullSign = 0.0f;

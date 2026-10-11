@@ -70,6 +70,9 @@
  *                      rejection; requires original, unsnapped window X/Y
  *    TRIANGLE_FRAGMENT_SNAPSHOT - accept an independently captured shader
  *                      argument and use its packet flush adapter
+ *    TRIANGLE_READONLY_PLANES - the span consumer leaves interpolation
+ *                      planes unchanged; deferred reads use private copies;
+ *                      strict float builds may retain row state there
  *
  * The following macro MUST be defined:
  *    RENDER_SPAN(span) - code to write a span of pixels.
@@ -1057,8 +1060,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 	     * rows; the top half either retains it or initializes a new edge.
 	     * Inner steps are assigned before scanning either nonempty half.
 	     * Inactive entries are never read and need no blanket clearing. */
-#ifdef TRIANGLE_FRAGMENT_SNAPSHOT
-            /* Captured span consumers leave interpolation planes unchanged.
+#if defined(TRIANGLE_FRAGMENT_SNAPSHOT) || \
+    (defined(TRIANGLE_READONLY_PLANES) && defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0)
+#define TRIANGLE_DIRECT_ATTRIBS 1
+            /* These span consumers leave interpolation planes unchanged.
              * Keep the left-edge state in its final storage so each row can
              * borrow it directly, without a second attribute copy. Row
              * advances still occur after shading, in their original order. */
@@ -1463,7 +1468,7 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 		    span.intTex[1] = tLeft;
 #endif
 
-#if defined(INTERP_ATTRIBS) && !defined(TRIANGLE_FRAGMENT_SNAPSHOT)
+#if defined(INTERP_ATTRIBS) && !defined(TRIANGLE_DIRECT_ATTRIBS)
 		    ATTRIB_LOOP_BEGIN
 		    span.attrStart[attr][0] = TRI_ATTRIB_LEFT(a, attr)[0];
 		    span.attrStart[attr][1] = TRI_ATTRIB_LEFT(a, attr)[1];
@@ -1638,6 +1643,8 @@ next_triangle:
 #undef TRIANGLE_SINGLE_ROW
 #undef TRIANGLE_FRAGMENT_PACKETS
 #undef TRIANGLE_FRAGMENT_SNAPSHOT
+#undef TRIANGLE_READONLY_PLANES
+#undef TRIANGLE_DIRECT_ATTRIBS
 #undef TRIANGLE_BATCH
 #undef TRIANGLE_COMPACT
 #undef TRIANGLE_PREPARED

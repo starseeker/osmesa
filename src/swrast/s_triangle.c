@@ -789,6 +789,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
  *
  */
 #define NAME persp_textured_triangle
+#define TRIANGLE_READONLY_PLANES 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_FOG 1
@@ -859,6 +860,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
  * Render an RGBA triangle with arbitrary attributes.
  */
 #define NAME general_triangle
+#define TRIANGLE_READONLY_PLANES 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_FOG 1
@@ -874,6 +876,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
  * generic/texture coordinate planes. Keep the same edge walker and span
  * pipeline; the shader itself will supply the pending RGBA output. */
 #define NAME shader_triangle
+#define TRIANGLE_READONLY_PLANES 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_ATTRIBS 1
@@ -888,6 +891,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
  * entry's fallback loop, as do compilers with unknown evaluation rules. */
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME shader_triangle_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_FRAGMENT_PACKETS 1
 #define INTERP_Z 1
@@ -900,6 +904,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 #include "s_tritemp.h"
 
 #define NAME compact_shader_triangle_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
@@ -915,6 +920,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 
 #if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
 #define NAME offset_compact_shader_triangle_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
@@ -931,6 +937,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
 
 #if SWRAST_PREPARED_COMPACT_COORDS
 #define NAME prepared_compact_shader_triangle_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
@@ -944,6 +951,7 @@ fast_persp_span(GLcontext *ctx, SWspan *span,
     else _swrast_write_rgba_span(ctx, &span);
 #include "s_tritemp.h"
 #define NAME prepared_offset_compact_shader_triangle_batch
+#define TRIANGLE_READONLY_PLANES 1
 #define TRIANGLE_BATCH 1
 #define TRIANGLE_FRAGMENT_PACKETS 1
 #define TRIANGLE_COMPACT 1
@@ -1135,6 +1143,7 @@ _swrast_TriangleBatch(GLcontext *ctx, const SWvertex *vertices,
 /* Reuse the edge walker's coverage and row interpolation setup. Adjacent
  * even/odd rows share spatial shader quads and flush before this returns. */
 #define NAME quad_triangle
+#define TRIANGLE_READONLY_PLANES 1
 #define INTERP_Z 1
 #define INTERP_W 1
 #define INTERP_FOG 1

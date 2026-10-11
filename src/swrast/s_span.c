@@ -1506,6 +1506,8 @@ _swrast_test_fragment_span(GLcontext *ctx, SWspan *span)
  * Apply all the per-fragment operations to a span.
  * This now includes texturing (_swrast_write_texture_span() is history).
  * This function may modify any of the array values in the span.
+ * Interpolation start/step planes are read-only; triangle walkers may
+ * retain left-edge state in this storage between rows.
  * span->interpMask and span->arrayMask may be changed but will be restored
  * to their original values before returning.
  */

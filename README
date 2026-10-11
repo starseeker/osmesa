@@ -7598,8 +7598,8 @@ inputs synchronously and leaves start/X/Y planes unchanged, including
 clipping and depth/stencil rejection. This removes the separate dense
 left-edge array and the copy into span storage on every row. Edge setup,
 inner/outer step expressions, repeated additions and their order remain
-the same. The ordinary triangle templates keep their existing private
-left-edge storage because their consumers have different contracts.
+the same. This initial change was limited to captured consumers while
+the ordinary span contracts were investigated separately.
 
 Validation passes 266 GCC tests, 187 JIT-disabled tests, 19 focused Clang
 cases and 19 focused ASan/UBSan cases, plus 475 Obol tests with six existing
@@ -7637,6 +7637,58 @@ with identical instruction counts; its cause is unresolved. These results
 establish reduced captured-raster work, without a general frame-time
 speedup. Sources, libraries, raw samples, the private read-only fixture
 and validation logs remain in .build-pipeline-next-evidence/.
+
+Extend direct row storage to ordinary spans
+
+Read-only triangle consumers now opt into direct left-edge storage with
+TRIANGLE_READONLY_PLANES. This covers ordinary, batched, compact and
+prepared shader triangles, paired-row shader quads, general triangles
+and perspective-correct textured triangles. Span shading can change its
+per-fragment arrays, masks and legacy color fields without modifying the
+interpolation start/X/Y planes. The paired-row adapter copies the complete
+raw span before deferral, so it retains independent plane values.
+
+The optimization requires FLT_EVAL_METHOD == 0; extended and unknown
+evaluation modes retain the original private storage. Preprocessing with
+extended float evaluation produces the parent's identical translation
+unit. In normal builds only the nine intended triangle functions differ;
+captured triangle preprocessing remains unchanged. No shader compiler,
+JIT allocation, public API or runtime dependency changes are involved.
+
+The permanent edge-walker fixture retains private-storage instances as
+independent oracles. Direct storage is compared in fixed/double walkers,
+ordinary and shader-only records, indexed and consecutive batches, packed
+and prepared layouts, and polygon offset. Each of six modes covers 105,296
+geometry cases per channel width, with both final-row settings, sparse
+attributes, reversed winding and empty/nonempty half transitions. The
+8/16/32-bit channel configurations pass under GCC, Clang and ASan/UBSan.
+Validation also passes all 266 GCC and 187 JIT-disabled tests, 22 focused
+Clang and 22 sanitizer cases, and 475 Obol tests with six existing skips.
+
+A retained direct-consumer fixture checks all start/X/Y bits after ordinary
+span shading. Its 9,600 cases per backend cover byte/float buffers, ten
+shaders including textures, derivatives, discard and shader-written depth,
+clipped spans of lengths 1/2/3/4/7/41, depth/stencil and alpha tests,
+blending, logic operations, stippling and disabled color writes. All
+28,800 checks pass with native, SSE2 and portable execution; the saved
+parent passes the same matrix. Private helpers are reached by linking
+production objects, without changing the 1,007 library exports.
+
+Two final frame series use fixed or flexible placement, four alternating
+parent/current pairs and 24 timed frames per run: 224 runs and 5,376 exact
+timed images. Ordinary park-bench authored/derived-normal instructions
+fall 6.567/8.006%; ordinary temple falls 5.638/5.733%. Captured, small
+queued, procedural and classic control instruction medians remain within
+0.001%. A separate pilot retains another 56 runs and 672 exact timed images.
+
+Fixed-placement ordinary park-bench CPU medians improve 5.52/5.63%, and
+temple improves 5.48/5.08%. Flexible placement improves 4.37/6.99% and
+4.17/4.84%, respectively. Thirty of the thirty-two target pairs improve,
+but flexible temple has two regressing pairs, including one 65.33%
+regression; one fixed temple pair improves 47.08%. Timing and control
+variability remain material, so these measured medians are not a universal
+frame-time guarantee. Sources, libraries, raw samples, direct checks and
+complete validation logs remain in .build-live-plane-evidence/.
 
 The next stages should address the costs the measurements leave exposed:
 
