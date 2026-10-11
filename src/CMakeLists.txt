@@ -197,6 +197,8 @@ set(osmesa_srcs
   # Keep bounded shader coverage admission independent and after classic
   # code, without changing the existing context or raster unity batches.
   swrast/s_shorttri.c
+  # Isolate packed geometry changes from classic triangle compilation.
+  swrast/s_geometry.c
   )
 
 add_library(osmesa SHARED ${osmesa_srcs})
@@ -219,6 +221,7 @@ set_source_files_properties(
   math/m_translate.c
   math/m_xform.c
   swrast/s_shorttri.c
+  swrast/s_geometry.c
   swrast/s_triangle.c
   swrast/s_points.c
   swrast/s_lines.c

@@ -206,7 +206,7 @@ add_test(NAME osmesa_clip COMMAND clip_test)
 
 foreach (bits 8 16 32)
   add_executable(triangle_step_test_${bits} triangle_step_test.c
-    ../src/swrast/s_shorttri.c)
+    ../src/swrast/s_shorttri.c ../src/swrast/s_geometry.c)
   target_include_directories(triangle_step_test_${bits} PRIVATE
     ../src/main ../src/glapi ../src/shader)
   target_compile_definitions(triangle_step_test_${bits} PRIVATE CHAN_BITS=${bits})
@@ -296,7 +296,7 @@ endforeach ()
 
 # Compare the SIMD preparation contract directly with scalar triangle setup.
 add_executable(triangle_geometry_test triangle_geometry_test.c
-  ../src/swrast/s_shorttri.c)
+  ../src/swrast/s_shorttri.c ../src/swrast/s_geometry.c)
 target_include_directories(triangle_geometry_test PRIVATE
   ../src ../src/main ../src/glapi ../src/shader)
 target_link_libraries(triangle_geometry_test ${M_LIBRARY})

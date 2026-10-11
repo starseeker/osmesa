@@ -8634,6 +8634,36 @@ complete image bytes across variants, repetitions and overlapping cases.
 Frozen sources/libraries, compiler results, mutations, profiles, timing
 records and rejection evidence remain in .build-post-coverage-evidence/.
 
+Independent packed geometry compilation
+
+Packed geometry preparation now has one independently compiled C
+implementation, linked after shared rendering code. The header retains
+its private record/entry declaration and the existing strict arithmetic
+guard. Selection, loads, one-row admission and geometry calculations move
+without changes to their function bodies. Classic triangle compilation no
+longer includes that SIMD schedule. Scalar fallback, raster policy and
+snapshot/worker state remain unchanged.
+
+The geometry oracle and all three color-width span fixtures compile the
+same production C file. Qualification passes all 271 GCC and 190 no-JIT
+checks, the four private fixtures under both Clang and ASan/UBSan, and 15
+focused geometry/rendering checks. Four fallback triangle translation
+units match the original parent, and the independent geometry definition
+is absent under each fallback contract. Exports and libc/libm dependencies
+remain unchanged.
+
+Four alternating pairs per dense GLSL/classic case, 48 frames per run,
+give 48 executions and 2,304 checked frames. All 288 saved complete image
+states match. Moving the compilation boundary adds 0.02-0.05% GLSL
+instructions. Qualified GLSL CPU medians range from a 0.02% increase to a
+0.75% reduction, with only one or two qualified pairs per case. Classic
+CPU medians reduce 0.58/0.71%, with one/three qualified pairs and mixed
+temple signs. Large unqualified outliers remain in the raw records. These
+results do not establish a CPU gain; expanded comparisons remain necessary
+for subsequent changes. An independent raw audit verifies placement,
+activity, counter medians and complete images. Evidence remains in
+.build-independent-geometry-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

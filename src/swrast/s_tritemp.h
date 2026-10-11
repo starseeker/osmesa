@@ -286,7 +286,7 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
             geometryEnd = geometryReady ? triangle + 12 : count;
             geometryLane = 0;
             if (geometryReady) {
-                geometryMask = sw_prepare_compact_geometry(
+                geometryMask = _swrast_prepare_compact_geometry(
                     elements ? vertices : vertices + vertexStride * triangle,
                     vertexStride, elements ? elements + triangle : NULL,
                     backfaceSign, swrast->_BackfaceCullSign, &geometry);

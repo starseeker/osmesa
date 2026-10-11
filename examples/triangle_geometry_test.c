@@ -190,7 +190,7 @@ compare(GLuint iteration, GLuint *seenMasks, GLuint *seenOrders)
         if (reference_geometry(v, bf, cull, reference + lane)) expected |= 1u << lane;
     }
     feclearexcept(FE_ALL_EXCEPT);
-    mask = sw_prepare_compact_geometry(vertices, stride, indices, bf, cull, &actual);
+    mask = _swrast_prepare_compact_geometry(vertices, stride, indices, bf, cull, &actual);
     if (fetestexcept(FE_INVALID | FE_DIVBYZERO)) return 1;
     if (mask != expected || memcmp(storage, saved, sizeof(storage))) return 1;
     *seenMasks |= 1u << mask;
