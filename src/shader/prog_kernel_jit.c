@@ -4,6 +4,7 @@
  */
 #include "glheader.h"
 #include "prog_kernel.h"
+#include "prog_execute.h"
 
 #if defined(OSMESA_ENABLE_SHADER_JIT) && \
     (defined(__x86_64__) || defined(_M_X64)) && \
@@ -33,7 +34,11 @@ struct kernel_assembler {
     GLuint span_label;
     GLuint span_tail_label;
     GLuint span_init_label;
+    GLuint packet_input_label;
 };
+
+/* Entry, facing and rejection labels precede two guarded input passes. */
+#define KERNEL_PACKET_LABEL_STRIDE (3 + 10 * FRAG_ATTRIB_MAX * 4)
 
 /* DynASM's default allocator exits on OOM. Keep the old allocation alive
  * on realloc failure and unwind only this optional compilation attempt. */
@@ -156,6 +161,14 @@ kernel_native_compile(struct mesa_kernel *k)
         const int offset = dasm_getpclabel(a, a->span_init_label);
         if (offset < 0 || (size_t) offset >= a->size) goto cleanup;
     }
+    if (a->packet_input_label) {
+        const GLuint stride = KERNEL_PACKET_LABEL_STRIDE;
+        GLuint column;
+        for (column = 0; column < 3; ++column) {
+            const int offset = dasm_getpclabel(a, a->packet_input_label + column * stride);
+            if (offset < 0 || (size_t) offset >= a->size) goto cleanup;
+        }
+    }
     a->code = kernel_code_alloc(a->size);
     if (!a->code || dasm_encode(a, a->code) != DASM_S_OK ||
         !kernel_code_seal(a->code, a->size)) goto cleanup;
@@ -190,6 +203,15 @@ kernel_native_compile(struct mesa_kernel *k)
     if (a->span_init_label) {
         void *entry = (GLubyte *) a->code + dasm_getpclabel(a, a->span_init_label);
         memcpy(&k->native_span_init, &entry, sizeof(k->native_span_init));
+    }
+    if (a->packet_input_label) {
+        const GLuint stride = KERNEL_PACKET_LABEL_STRIDE;
+        GLuint column;
+        for (column = 0; column < 3; ++column) {
+            void *entry = (GLubyte *) a->code +
+                dasm_getpclabel(a, a->packet_input_label + column * stride);
+            memcpy(k->native_packet_input + column, &entry, sizeof(k->native_packet_input[0]));
+        }
     }
     a->code = NULL;
 cleanup:

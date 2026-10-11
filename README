@@ -8112,6 +8112,86 @@ loops with generated fixed-offset loads and stores, while honoring
 conditional live inputs, derivative arithmetic and independently
 captured draw state.
 
+Native short-packet input gathering
+
+Eligible derivative kernels now generate three fixed-column input gather
+entries for independent one-, two- and three-pixel spans. Each entry writes
+one selected packet lane and honors the kernel's canonical uniform guards.
+It repeats the C additions and analytic derivative expressions. The code
+shares the shader's sealed allocation and cache lifetime, borrows input
+planes, and retains no invocation pointers. Captured draws copy the native
+policy and retain their own active bindings and scratch.
+
+An initial arithmetic oracle found different NaN payload selection when
+GCC reversed commutative operands. The retained implementation classifies
+active planes with integer operations before any arithmetic or scratch
+writes. Nonfinite planes return to C with scratch and sticky flags intact.
+Adjacent components share a classification load only when their complete
+demand predicates agree. Inactive poisoned planes cannot reject an
+otherwise finite packet. Extended evaluation, contraction/relaxed-math
+compiler modes, unsupported backends and disabled or unavailable input
+plans retain C gathering where required.
+
+The first prototype gathered value-only inputs too. Its same-binary
+ordinary control saved 0.640/0.360% instructions on authored-normal
+park-bench/temple but regressed CPU medians by 0.53/1.22%. Derived normals
+saved 4.044/1.590% instructions and 1.76/2.26% CPU. The retained policy
+therefore emits entries only for kernels with derivatives and calls them
+only when the draw's active bindings include derivatives. Value-only
+kernels emit no extra packet code. The existing draw-local bindings supply
+this decision; no new cached uniform-state bit is introduced.
+
+Four rounding modes, FTZ/DAZ on/off, three uniform epochs, 49 plane shapes,
+three columns and four lanes give 56,448 exact complete-scratch and sticky
+flag comparisons across four conditional-demand variants. Cases include
+signed zero, subnormals, finite extremes, infinities, distinct quiet and
+signaling NaNs, and poisoned inactive components. A further 4,704 checks
+replace the native entry with a forbidden-call probe when derivatives are
+inactive. All pass, along with 1,920 comparisons against the independent C
+span adapter per backend. A private mutation losing the captured native
+policy fails the unchanged snapshot fixture; the correct adapter passes.
+The C override, portable and SSE2 configurations exercise retained paths.
+Five simulated preprocessor configurations also omit native admission
+for extended evaluation, FMA, fast, reciprocal and associative math. These
+are source fallback proofs, not runtime tests of those compiler modes.
+
+Two 32-execution CAD preflights match all six parent image states for both
+models and normal modes, ordinary and queued rendering, and disabled native
+gathering/input plans. Four alternating pairs over fourteen final cases
+retain 112 runs and 2,688 exact timed images. Derived-normal instruction
+reductions against the parent are 3.357/1.395% for dense queued
+park-bench/temple, 3.617/1.360% for ordinary draws, 0.626% for small temple
+and 2.238% for procedural geometry. Authored-normal instructions increase
+0.125-0.382%; classic stays within 0.001%.
+
+All sixteen ordinary final pairs meet the predeclared 15% sibling-activity
+criterion. Derived-normal CPU medians improve 2.43% for park-bench and
+regress 0.40% for temple; authored-normal medians regress 0.30% and improve
+0.49%. The independent same-binary derivative-policy control retains 32
+runs and 768 exact timed images, all sixteen pairs qualifying. It saves
+3.796/1.497% instructions and 1.34/1.25% CPU for derived normals. Its
+inactive authored-normal cases add 0.203/0.110% instructions and show
+0.27/0.37% CPU improvements, consistent with timing variation. Classic
+parent comparisons also vary by about one percent. Dense queued derived
+and procedural cases have no qualifying final pairs, so their timings do
+not establish uncontended gains.
+
+The derivative-only path is retained for its recurring instruction savings
+and modest isolated CPU gains. It is not a general GLSL speedup claim:
+parent CPU results remain mixed and admission has a small instruction
+cost on inactive draws. The two prototypes and their independent controls
+retain 232 runs and 5,568 exact timed images in total, with distinct frozen
+source/library provenance for each policy. Sources, failed attempts,
+mutations, full image states and measurements remain in
+.build-native-packet-evidence/.
+
+Final validation passes all 267 GCC and 187 JIT-disabled tests, 87 focused
+Clang and 87 strict ASan/UBSan checks, and 475 Obol rendering tests with six
+existing skips. The existing native-entry function-probe exclusion remains;
+no new suppression is added. All 1,007 exports and the libc/libm
+dependencies match the parent. Vendored minilua regenerates the DynASM
+header in the build tree; no generated source is tracked.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -8153,7 +8233,9 @@ The next stages should address the costs the measurements leave exposed:
   by measurements. Wider active plans now use generated initialization with
   grouped finite checks; scalar plans retain C initialization. Preserve
   repeated additions, exceptional-value fallback, partial packets and
-  conditional input guards. Extend computed derivatives
+  conditional input guards. Independent short packets now use generated
+  gathering when active analytic derivatives justify its classification
+  cost. Extend computed derivatives
   to the other primitive adapters. The triangle edge walker still supplies
   coverage; evaluate direct tile edge tests separately against its rules.
 * Extend sampler specialization and implicit LOD for computed inputs.

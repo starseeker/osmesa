@@ -225,6 +225,7 @@ packet_columns(GLboolean dynamic)
                 CHECK(_mesa_fragment_packet_supported(source.fast, ~0u));
                 snapshot = _mesa_capture_fragment_snapshot(source.fast, ~0u);
                 CHECK(snapshot);
+                CHECK(snapshot->program.kernelNativePacketInputs == source.fast->kernelNativePacketInputs);
                 for (shape = 0; shape < 5; ++shape) {
                     memset(data, 0, sizeof(data));
                     for (lane = 0; lane < 4; ++lane) {
@@ -278,6 +279,181 @@ packet_columns(GLboolean dynamic)
     _mm_setcsr(mxcsr);
 #endif
     printf("Short packet columns: %u C-span comparisons (dynamic=%u)\n", total, dynamic);
+    return 0;
+}
+
+/* Compare the complete scratch image and sticky flags before any shader
+ * runs. Poisoned inactive planes expose accidental loads, while distinct
+ * NaN payloads expose operand-order changes in scalar interpolation. */
+static GLuint forbiddenPacketCalls;
+static GLboolean
+forbidden_packet_input(GLfloat (*values)[4], const struct gl_fragment_span_inputs *span,
+                       GLuint lane)
+{
+    (void) values; (void) span; (void) lane;
+    ++forbiddenPacketCalls;
+    return GL_FALSE;
+}
+
+static int
+packet_input_arithmetic(GLuint variant)
+{
+    static const GLuint bits[] = {
+        0, 0x80000000u, 0x3f800000u, 0xbf800000u,
+        0x3f400000u, 1, 0x80000001u, 0x00800000u,
+        0x7f7fffffu, 0xff7fffffu, 0x7f800000u, 0xff800000u,
+        0x7fc00123u, 0xffc00456u, 0x7f800789u, 0xff800abcu
+    };
+    static const int modes[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    struct source_program source;
+    GLfloat planes[3][FRAG_ATTRIB_MAX][4];
+    struct gl_fragment_span_inputs span;
+    GLfloat (*saved)[4], (*expected)[4];
+    GLuint r, ftz, epoch, shape, lane, column, a, c, axis, total = 0;
+    GLuint nativeCount = 0, rejectedCount = 0;
+    GLuint inactiveDerivativeChecks = 0;
+    size_t bytes;
+    fenv_t environment;
+#if MESA_FAST_PROGRAM_SIMD
+    const unsigned mxcsr = _mm_getcsr();
+#endif
+    CHECK(!fegetenv(&environment));
+    option("OSMESA_DISABLE_INPUT_PLANS", "0");
+    CHECK(!source_create(&source));
+    if (variant) {
+        _mesa_destroy_fast_program(source.fast);
+        _mesa_kernel_cache_invalidate(source.program);
+        /* Value/DDX and DDY demand the same numerator under opposite arms.
+         * The second variant also makes that value unconditional. */
+        if (variant == 3) source.program->Instructions[5].Opcode = OPCODE_MOV;
+        else source.program->Instructions[5].SrcReg[0].Index = FRAG_ATTRIB_VAR0;
+        if (variant == 2) {
+            source.program->Instructions[8].SrcReg[2].File = PROGRAM_INPUT;
+            source.program->Instructions[8].SrcReg[2].Index = FRAG_ATTRIB_VAR0;
+        }
+        source.fast = _mesa_create_fast_program(source.ctx, source.program, source.machine);
+        CHECK(source.fast);
+    }
+    if (!source.fast->kernelNativePacketInputs) {
+        source_destroy(&source);
+        CHECK(!fesetenv(&environment));
+#if MESA_FAST_PROGRAM_SIMD
+        _mm_setcsr(mxcsr);
+#endif
+        puts("Packet input arithmetic: C gather retained");
+        return 0;
+    }
+    bytes = source.fast->kernel->count * sizeof(*saved);
+    saved = malloc(bytes);
+    expected = malloc(bytes);
+    CHECK(saved && expected);
+    span.start = (const GLfloat (*)[4]) planes[0];
+    span.stepX = (const GLfloat (*)[4]) planes[1];
+    span.stepY = (const GLfloat (*)[4]) planes[2];
+    span.available = ~0u;
+    span.facing = -0.0f;
+    for (r = 0; r < 4; ++r)
+        for (ftz = 0; ftz < 2; ++ftz) {
+            CHECK(!fesetround(modes[r]));
+#if MESA_FAST_PROGRAM_SIMD
+            _mm_setcsr((_mm_getcsr() & ~0x8040u) | (ftz ? 0x8040u : 0));
+#endif
+            for (epoch = 0; epoch < 3; ++epoch) {
+                source_uniforms(&source, epoch);
+                memcpy(saved, source.fast->kernelValues, bytes);
+                for (shape = 0; shape < 49; ++shape) {
+                    const GLuint poison = 0x7f800123u;
+                    for (axis = 0; axis < 3; ++axis)
+                        for (a = 0; a < FRAG_ATTRIB_MAX; ++a)
+                            for (c = 0; c < 4; ++c)
+                                memcpy(&planes[axis][a][c], &poison, sizeof(poison));
+                    for (a = 0; a < source.fast->kernelSpanPlan->count; ++a) {
+                        const struct fast_span_binding *leaf = source.fast->kernelSpanPlan->inputs + a;
+                        for (axis = 0; axis < 3; ++axis) {
+                            const GLuint value = shape == 48 ? 0x3e800000u :
+                                bits[(shape + 3 * axis + a) % 16];
+                            memcpy(&planes[axis][leaf->attribute][leaf->component], &value, sizeof(value));
+                        }
+                    }
+                    for (axis = 0; axis < 3; ++axis) {
+                        const GLuint value = shape == 48 ? 0x3f800000u :
+                            bits[(shape / 3 + axis) % 16];
+                        memcpy(&planes[axis][FRAG_ATTRIB_WPOS][3], &value, sizeof(value));
+                    }
+                    for (column = 0; column < 3; ++column)
+                        for (lane = 0; lane < 4; ++lane) {
+                            int oldFlags, nativeFlags;
+                            struct mesa_kernel *kernel = (struct mesa_kernel *) source.fast->kernel;
+                            GLboolean (*entry)(GLfloat (*)[4], const struct gl_fragment_span_inputs *, GLuint) =
+                                kernel->native_packet_input[column];
+                            const GLboolean inactive = !fast_kernel_input_bindings(source.fast)->derivatives;
+                            memcpy(source.fast->kernelValues, saved, bytes);
+                            source.fast->kernelNativePacketInputs = GL_FALSE;
+                            feclearexcept(FE_ALL_EXCEPT);
+                            feraiseexcept(FE_DIVBYZERO);
+                            _mesa_gather_fragment_packet_column(source.fast, &span, lane, column);
+                            oldFlags = fetestexcept(FE_ALL_EXCEPT);
+                            memcpy(expected, source.fast->kernelValues, bytes);
+                            memcpy(source.fast->kernelValues, saved, bytes);
+                            feclearexcept(FE_ALL_EXCEPT);
+                            feraiseexcept(FE_DIVBYZERO);
+                            if (source.fast->kernel->native_packet_input[column](source.fast->kernelValues, &span, lane)) {
+                                CHECK(!memcmp(expected, source.fast->kernelValues, bytes));
+                                CHECK(oldFlags == fetestexcept(FE_ALL_EXCEPT));
+                                ++nativeCount;
+                            } else {
+                                CHECK(shape != 48); /* Inactive poison cannot reject finite live planes. */
+                                CHECK(!memcmp(saved, source.fast->kernelValues, bytes));
+                                CHECK(fetestexcept(FE_ALL_EXCEPT) == FE_DIVBYZERO);
+                                ++rejectedCount;
+                            }
+                            memcpy(source.fast->kernelValues, saved, bytes);
+                            source.fast->kernelNativePacketInputs = GL_TRUE;
+                            feclearexcept(FE_ALL_EXCEPT);
+                            feraiseexcept(FE_DIVBYZERO);
+                            if (inactive) {
+                                forbiddenPacketCalls = 0;
+                                kernel->native_packet_input[column] = forbidden_packet_input;
+                            }
+                            _mesa_gather_fragment_packet_column(source.fast, &span, lane, column);
+                            kernel->native_packet_input[column] = entry;
+                            if (inactive) {
+                                CHECK(!forbiddenPacketCalls);
+                                ++inactiveDerivativeChecks;
+                            }
+                            nativeFlags = fetestexcept(FE_ALL_EXCEPT);
+                            if (oldFlags != nativeFlags || memcmp(expected, source.fast->kernelValues, bytes)) {
+                                fprintf(stderr, "packet input mismatch round=%u ftz=%u epoch=%u shape=%u column=%u lane=%u flags=%x/%x\n",
+                                        r, ftz, epoch, shape, column, lane, oldFlags, nativeFlags);
+                                for (a = 0; a < source.fast->kernel->count; ++a) {
+                                    GLuint oldBits, nativeBits;
+                                    memcpy(&oldBits, &expected[a][lane], sizeof(oldBits));
+                                    memcpy(&nativeBits, &source.fast->kernelValues[a][lane], sizeof(nativeBits));
+                                    if (oldBits != nativeBits)
+                                        fprintf(stderr, "value %u op=%u attr=%u component=%u bits=%08x/%08x\n",
+                                            a, source.fast->kernel->nodes[a].op,
+                                            source.fast->kernel->nodes[a].index,
+                                            source.fast->kernel->nodes[a].component, oldBits, nativeBits);
+                                }
+                                return 1;
+                            }
+                            ++total;
+                        }
+                }
+            }
+        }
+    free(expected);
+    free(saved);
+    source_destroy(&source);
+    CHECK(!fesetenv(&environment));
+#if MESA_FAST_PROGRAM_SIMD
+    _mm_setcsr(mxcsr);
+#endif
+    CHECK(nativeCount && rejectedCount);
+    CHECK(variant != 3 || inactiveDerivativeChecks);
+    printf("Packet input arithmetic: %u exact scratch/flag comparisons (%u native, %u rejected, variant=%u)\n",
+           total, nativeCount, rejectedCount, variant);
+    printf("Packet input inactive-derivative checks: %u\n", inactiveDerivativeChecks);
     return 0;
 }
 
@@ -546,6 +722,10 @@ int main(void)
     _mesa_destroy_fragment_snapshot(NULL);
     CHECK(!packet_columns(GL_FALSE));
     CHECK(!packet_columns(GL_TRUE));
+    CHECK(!packet_input_arithmetic(0));
+    CHECK(!packet_input_arithmetic(1));
+    CHECK(!packet_input_arithmetic(2));
+    CHECK(!packet_input_arithmetic(3));
     CHECK(!lifecycle(GL_FALSE));
     CHECK(!lifecycle(GL_TRUE));
     CHECK(!rejections());

@@ -46,6 +46,7 @@
 #include "slang_library_noise.h"
 #include "prog_kernel.h"
 #include <stddef.h>
+#include <float.h>
 
 #include "prog_execute_private.h"
 
@@ -560,6 +561,7 @@ struct gl_program_fast {
     GLboolean kernelNativeSpan;
     GLboolean kernelNativeSpanTail;
     GLboolean kernelNativeSpanInit;
+    GLboolean kernelNativePacketInputs;
     GLbitfield fragmentInputMask;
     const struct mesa_kernel *kernel;
     struct mesa_kernel_cache_entry *kernelCache;
@@ -1156,6 +1158,24 @@ compile_kernel:
                 disable = getenv("OSMESA_DISABLE_NATIVE_SPAN_INIT");
                 fast->kernelNativeSpanInit = fast->kernelNativeSpan && k->native_span_init &&
                     !(disable && disable[0] && disable[0] != '0');
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0 && \
+    !defined(__FMA__) && !defined(__FMA4__) && !defined(__FAST_MATH__) && \
+    !defined(__ASSOCIATIVE_MATH__) && !defined(__RECIPROCAL_MATH__) && \
+    !(defined(_MSC_VER) && (defined(__AVX2__) || defined(_M_FP_FAST)))
+                {
+                    GLuint input;
+                    GLboolean conditional = GL_FALSE;
+                    for (input = 0; input < k->input_count; ++input)
+                        if (k->guards && k->guards[k->schedule[k->uniform_count + input]] != MESA_KERNEL_NONE)
+                            conditional = GL_TRUE;
+                    disable = getenv("OSMESA_DISABLE_NATIVE_PACKET_INPUTS");
+                    /* Without draw-local pruning the C reference deliberately
+                     * gathers inactive inputs too. Keep that diagnostic path. */
+                    fast->kernelNativePacketInputs = fast->kernelFragmentBatch &&
+                        k->native_packet_input[0] && (!conditional || fast->kernelActiveInputs) &&
+                        !(disable && disable[0] && disable[0] != '0');
+                }
+#endif
                 disable = getenv("OSMESA_DISABLE_GATHER_SPANS");
                 if (fast->kernelFragmentBatch &&
                     program->Target == GL_FRAGMENT_PROGRAM_ARB &&
@@ -2107,6 +2127,10 @@ void
 _mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
     const struct gl_fragment_span_inputs *span, GLuint lane)
 {
+    if (program->kernelNativePacketInputs && fast_kernel_input_bindings(program)->derivatives &&
+        program->kernel->native_packet_input[0](program->kernelValues, span, lane)) {
+        return;
+    }
     fast_gather_fragment_packet_lane(program, span, lane, 0);
 }
 
@@ -2114,6 +2138,10 @@ void
 _mesa_gather_fragment_packet_column(const struct gl_program_fast *program,
     const struct gl_fragment_span_inputs *span, GLuint lane, GLuint column)
 {
+    if (program->kernelNativePacketInputs && fast_kernel_input_bindings(program)->derivatives && column < 3 &&
+        program->kernel->native_packet_input[column](program->kernelValues, span, lane)) {
+        return;
+    }
     /* Constant columns let the compiler remove the advance loops from
      * every live component. Column zero keeps the established entry. */
     switch (column) {
@@ -2183,6 +2211,7 @@ _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
     program->kernelNativeSpan = source->kernelNativeSpan;
     program->kernelNativeSpanTail = source->kernelNativeSpanTail;
     program->kernelNativeSpanInit = source->kernelNativeSpanInit;
+    program->kernelNativePacketInputs = source->kernelNativePacketInputs;
     program->kernelValues = (GLfloat (*)[4]) calloc(kernel->count, sizeof(*program->kernelValues));
     program->kernelSpanPlan = (struct fast_span_plan *) malloc(sizeof(*program->kernelSpanPlan));
     if (!program->kernelValues || !program->kernelSpanPlan) goto fail;

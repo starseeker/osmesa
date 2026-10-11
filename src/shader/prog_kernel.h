@@ -97,6 +97,8 @@ struct mesa_kernel_span_packet {
     const GLfloat (*start)[4]; /* Only initialization reads these planes. */
 };
 
+struct gl_fragment_span_inputs;
+
 struct mesa_kernel {
     struct mesa_kernel_node *nodes;
     GLuint count;
@@ -161,6 +163,13 @@ struct mesa_kernel {
      * of exceptional values; only active current slots may be modified. */
     GLboolean (*native_span_init)(const GLfloat (*)[4],
                                   const struct mesa_kernel_span_packet *);
+    /* Gather column 0, 1 or 2 into one independent packet lane. Uniform
+     * guards suppress inactive planes and stores; no shader executes here.
+     * Nonfinite planes return false before arithmetic or scratch writes,
+     * preserving the compiler's C operand order for exceptional values.
+     * Entries borrow the span and own no draw or invocation pointers. */
+    GLboolean (*native_packet_input[3])(GLfloat (*)[4],
+                                  const struct gl_fragment_span_inputs *, GLuint);
 };
 
 extern struct mesa_kernel *

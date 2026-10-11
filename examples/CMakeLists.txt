@@ -131,6 +131,9 @@ if (OSMESA_ENABLE_SHADER_JIT)
   add_test(NAME osmesa_fragment_snapshots_native COMMAND fragment_snapshot_test)
   set_tests_properties(osmesa_fragment_snapshots_native PROPERTIES
     ENVIRONMENT "OSMESA_KERNEL_JIT=1")
+  add_test(NAME osmesa_fragment_snapshots_native_packet_c COMMAND fragment_snapshot_test)
+  set_tests_properties(osmesa_fragment_snapshots_native_packet_c PROPERTIES
+    ENVIRONMENT "OSMESA_KERNEL_JIT=1;OSMESA_DISABLE_NATIVE_PACKET_INPUTS=1")
 
   # Exercise actual generated interpolation, including the helper-call ABI.
   # Unsupported native architectures/programs report an explicit skip.

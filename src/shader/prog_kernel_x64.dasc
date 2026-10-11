@@ -911,6 +911,186 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
     return GL_TRUE;
 }
 
+/* Unlike spatial lanes, these packet lanes may belong to different
+ * triangles. Gather one column with the C adapter's scalar operation order;
+ * only its destination lane is written. The shared kernel owns the mapping,
+ * while guards and scratch belong to the caller's prepared draw. */
+static void
+kernel_x64_packet_input(struct kernel_assembler *Dst,
+                        const struct mesa_kernel *k, GLuint label, GLuint column)
+{
+    GLuint mapping[FRAG_ATTRIB_MAX][4][3];
+    GLuint attr, c, kind, step, group;
+    const GLuint start = offsetof(struct gl_fragment_span_inputs, start);
+    const GLuint planeX = offsetof(struct gl_fragment_span_inputs, stepX);
+    const GLuint planeY = offsetof(struct gl_fragment_span_inputs, stepY);
+    const GLuint facing = offsetof(struct gl_fragment_span_inputs, facing);
+    const GLuint qstep = (4 * FRAG_ATTRIB_WPOS + 3) * sizeof(GLfloat);
+    |.code
+    |=>label:
+    |.byte 0xf3, 0x0f, 0x1e, 0xfa
+#ifdef _WIN32
+    | mov rax, rcx
+    | mov r9, rdx
+    | shl r8d, 2
+#else
+    | mov rax, rdi
+    | mov r9, rsi
+    | mov r8d, edx
+    | shl r8d, 2
+#endif
+    /* Keep rax at lane zero for uniform predicates; r8 addresses the
+     * selected lane of each SSA vector. Both ABIs use volatile registers. */
+    | lea r8, [rax + r8]
+    | mov r10, [r9 + start]
+    | mov r11, [r9 + planeX]
+    | mov rdx, [r9 + planeY]
+    /* Classify before any arithmetic or scratch writes. C compilers may
+     * reverse commutative operands, changing NaN payload selection. Group
+     * adjacent components only when their complete demand predicates agree. */
+    | mov ecx, 0x7f800000
+    | movd xmm4, ecx
+    | pshufd xmm4, xmm4, 0
+    | movss xmm0, dword [r10 + qstep]
+    | movss xmm1, dword [r11 + qstep]
+    | movss xmm2, dword [rdx + qstep]
+    | unpcklps xmm0, xmm1
+    | movlhps xmm0, xmm2
+    | pand xmm0, xmm4
+    | pcmpeqd xmm0, xmm4
+    | movaps xmm3, xmm0
+    kernel_x64_span_mapping(k, mapping);
+    for (attr = FRAG_ATTRIB_TEX0; attr < FRAG_ATTRIB_MAX; ++attr)
+        for (c = 0; c < 4;) {
+            const GLuint done = label + 3 + 5 * (4 * attr + c);
+            GLuint offset = (4 * attr + c) * sizeof(GLfloat);
+            GLuint guards[3], key[3], next[3], width = 1, remaining;
+            const GLuint count = kernel_x64_span_guard_key(k, mapping[attr][c], key);
+            GLboolean mixed, unconditional;
+            if (count == MESA_KERNEL_NONE) { ++c; continue; }
+            while (c + width < 4 &&
+                   kernel_x64_span_guard_key(k, mapping[attr][c + width], next) == count &&
+                   !memcmp(key, next, count * sizeof(GLuint))) ++width;
+            if (!kernel_x64_span_guards(Dst, k, mapping[attr][c], done, guards,
+                                        &mixed, &unconditional)) return;
+            for (remaining = width; remaining;) {
+                const GLuint lanes = remaining == 4 ? 4 : remaining >= 2 ? 2 : 1;
+                if (lanes == 4) {
+                    | movups xmm0, [r10 + offset]
+                    | movups xmm1, [r11 + offset]
+                    | movups xmm2, [rdx + offset]
+                } else if (lanes == 2) {
+                    | movq xmm0, qword [r10 + offset]
+                    | movq xmm1, qword [r11 + offset]
+                    | movq xmm2, qword [rdx + offset]
+                } else {
+                    | movss xmm0, dword [r10 + offset]
+                    | movss xmm1, dword [r11 + offset]
+                    | movss xmm2, dword [rdx + offset]
+                    | unpcklps xmm0, xmm1
+                    | movlhps xmm0, xmm2
+                }
+                | pand xmm0, xmm4
+                | pcmpeqd xmm0, xmm4
+                | por xmm3, xmm0
+                if (lanes > 1) {
+                    | pand xmm1, xmm4
+                    | pcmpeqd xmm1, xmm4
+                    | por xmm3, xmm1
+                    | pand xmm2, xmm4
+                    | pcmpeqd xmm2, xmm4
+                    | por xmm3, xmm2
+                }
+                remaining -= lanes;
+                offset += lanes * sizeof(GLfloat);
+            }
+            |=>done:
+            c += width;
+        }
+    | movmskps ecx, xmm3
+    | test ecx, ecx
+    | jne =>label + 2
+    | movss xmm0, dword [r10 + qstep]
+    if (column) {
+        | movss xmm1, dword [r11 + qstep]
+        for (step = 0; step < column; ++step) {
+            | addss xmm0, xmm1
+        }
+    }
+    | mov ecx, 0x3f800000
+    | movd xmm5, ecx
+    | divss xmm5, xmm0
+    for (group = 0; group < k->input_group_count; ++group) {
+        const struct mesa_kernel_input *input = k->input_groups + group;
+        if (input->attribute == FRAG_ATTRIB_FOGC && input->op == MESA_K_INPUT &&
+            input->value[1] != MESA_KERNEL_NONE) {
+            const GLuint value = input->value[1];
+            const GLuint guard = k->guards ? k->guards[value] : MESA_KERNEL_NONE;
+            if (guard != MESA_KERNEL_NONE) {
+                | cmp dword [rax + guard * 16], 0
+                | je =>label + 1
+            }
+            | movss xmm0, dword [r9 + facing]
+            | movss dword [r8 + value * 16], xmm0
+            |=>label + 1:
+        }
+    }
+    kernel_x64_span_mapping(k, mapping);
+    for (attr = FRAG_ATTRIB_TEX0; attr < FRAG_ATTRIB_MAX; ++attr)
+        for (c = 0; c < 4; ++c) {
+            const GLuint *values = mapping[attr][c];
+            const GLuint done = label + 3 + 5 * FRAG_ATTRIB_MAX * 4 + 5 * (4 * attr + c);
+            const GLuint offset = (4 * attr + c) * sizeof(GLfloat);
+            GLuint guards[3];
+            GLboolean mixed, unconditional;
+            if (!kernel_x64_span_guards(Dst, k, values, done, guards,
+                                        &mixed, &unconditional)) continue;
+            | movss xmm0, dword [r10 + offset]
+            if (column) {
+                | movss xmm1, dword [r11 + offset]
+                for (step = 0; step < column; ++step) {
+                    | addss xmm0, xmm1
+                }
+            }
+            | mulss xmm0, xmm5
+            for (kind = 0; kind < 3; ++kind) {
+                if (values[kind] == MESA_KERNEL_NONE) continue;
+                if (guards[kind] != MESA_KERNEL_NONE && (mixed || unconditional)) {
+                    | cmp dword [rax + guards[kind] * 16], 0
+                    | je =>done + 2 + kind
+                }
+                if (!kind) {
+                    | movss dword [r8 + values[kind] * 16], xmm0
+                } else {
+                    | movaps xmm1, xmm0
+                    if (kind == 1) {
+                        | movss xmm2, dword [r11 + qstep]
+                    } else {
+                        | movss xmm2, dword [rdx + qstep]
+                    }
+                    | mulss xmm1, xmm2
+                    if (kind == 1) {
+                        | movss xmm2, dword [r11 + offset]
+                    } else {
+                        | movss xmm2, dword [rdx + offset]
+                    }
+                    | subss xmm2, xmm1
+                    | mulss xmm2, xmm5
+                    | movss dword [r8 + values[kind] * 16], xmm2
+                }
+                if (guards[kind] != MESA_KERNEL_NONE && (mixed || unconditional)) {
+                    |=>done + 2 + kind:
+                }
+            }
+            |=>done:
+        }
+    | mov eax, 1
+    | ret
+    |=>label + 2:
+    | xor eax, eax
+    | ret
+}
+
 static GLboolean
 kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
 {
@@ -927,6 +1107,8 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
         5 * FRAG_ATTRIB_MAX * 4;
     const GLuint span_init_label = span_tail_label + 4 +
         3 * 5 * FRAG_ATTRIB_MAX * 4;
+    const GLuint packet_stride = KERNEL_PACKET_LABEL_STRIDE;
+    const GLuint packet_label = span_init_label + 1 + 5 * FRAG_ATTRIB_MAX * 4;
     GLboolean emitted = GL_FALSE;
     memset(Dst->registers, 0xff, k->count * sizeof(GLint));
     memset(Dst->resident, 0xff, sizeof(Dst->resident));
@@ -945,8 +1127,7 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     dasm_init(Dst, 1);
     dasm_setupglobal(Dst, NULL, 0);
     dasm_setup(Dst, kernel_actions);
-    dasm_growpc(Dst, span ? span_init_label + 1 +
-        5 * FRAG_ATTRIB_MAX * 4 : span_label);
+    dasm_growpc(Dst, span ? packet_label + (k->derivatives ? 3 * packet_stride : 0) : span_label);
     if (!k->texture_count) {
         if (!kernel_x64_emit_range(Dst, k, first, k->count, 0, labels, GL_FALSE, GL_FALSE, GL_FALSE))
             return GL_FALSE;
@@ -979,6 +1160,13 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
              * entry offsets do not move within the generated allocation. */
             kernel_x64_span_initialize(Dst, k, span_init_label);
             Dst->span_init_label = span_init_label;
+            /* The classification cost pays off for analytic derivatives.
+             * Value-only kernels keep C gathering and need no extra code. */
+            if (k->derivatives) {
+                for (c = 0; c < 3; ++c)
+                    kernel_x64_packet_input(Dst, k, packet_label + c * packet_stride, c);
+                Dst->packet_input_label = packet_label;
+            }
         }
         return GL_TRUE;
     }
