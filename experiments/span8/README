@@ -1,0 +1,84 @@
+Full-packet fused span8 experiment
+=================================
+
+This experiment integrates eight-lane AVX2 interpolation, shader arithmetic
+and RGBA stores into a private renderer. Production sources, selection and
+the ordinary build remain unchanged. The current experiment requires Linux
+x64, AVX2, Python for orchestration and a C compiler for building. Runtime
+rendering remains self-contained C plus the vendored DynASM JIT. Vendored
+minilua generates headers during the build; no generated header is tracked.
+
+From the repository root, using a fresh directory:
+
+  python3 experiments/span8/build.py /tmp/osmesa-span8
+  python3 experiments/span8/verify.py /tmp/osmesa-span8
+  python3 experiments/span8/verify_obol.py /tmp/osmesa-span8
+  python3 experiments/span8/census.py /tmp/osmesa-span8
+
+The builder archives the current commit as a pristine parent and derives
+the candidate from it. Strict replacements detect changes in the original
+emitter rather than retaining a stale generated copy. The candidate opts
+in only with OSMESA_EXPERIMENT_SPAN8=1 and detected AVX2 support.
+
+Only eight completely covered samples on the existing varying-W native
+span contract use the new entry. Masks, shorter packets, exceptional
+initial planes, fixed-Q proofs, sampling and computed spatial quads retain
+their existing handling. Scalar numerator and Q additions keep the current
+sequence; vector arithmetic keeps operand order without FMA or approximate
+math. POW retains double libm pow followed by the float cast, with spills
+and AVX transition handling around its helper call.
+
+The ordinary four-lane scratch bank remains the source of uniforms, guards
+and facing. The wide entry broadcasts scalar values directly from that
+bank. A separate eight-lane varying bank follows it, so no per-packet
+uniform copying or duplicated uniform invalidation is needed. Programs and
+snapshots allocate three times the ordinary scratch only when a wide entry
+exists. Snapshot size accounting includes that allocation; clones own
+independent scratch. Wide execution publishes packed colors and does not
+promise the narrow entry's incidental final varying scratch contents.
+Subsequent narrow adapters initialize their own active inputs as usual.
+
+The test reuses the production span fixture's program factory, plane
+generation and snapshot workers. It compares color bits, masked output
+canaries, sticky FP exceptions, uniforms and immutable planes across
+rounding modes, FTZ, exceptional values, masks, lengths and uniform epochs.
+Actual eight-lane calls are counted in the serial validator. Snapshot tests
+restore the uninstrumented entry before starting workers. A generated
+interpolation mutant must fail. ASan/UBSan instrument the surrounding C;
+generated instructions cannot themselves be sanitizer-instrumented.
+
+verify_obol.py compares complete saved images for the pristine parent,
+candidate-off and candidate-on, including queued snapshots with three
+background workers. The raster-worker environment counts the caller too:
+four total threads means three background workers. Obol assets and the
+instrumented consumer are reused from the earlier assessment. The
+perspective benchmark derives from that assessment's instrumented fragment
+consumer, changing clip W to vary across the image. The flat-W benchmark
+would otherwise bypass this fused path.
+
+census.py builds a separate diagnostic renderer that counts actual fused
+calls in Obol and the perspective consumer. Its counts include capability
+probes, image audits, warmup and rendered frames. They describe only the
+native fused subset, not all shaded pixels. Its timing fields are excluded
+from performance evidence.
+
+Finish every build, validation, census, debugger and profile job before
+timing. Run these two series sequentially:
+
+  python3 experiments/span8/measure.py /tmp/osmesa-span8 fragments 4
+  python3 experiments/span8/measure.py /tmp/osmesa-span8 cad 4
+
+The final argument selects the replay CPU. CPU 0 observes from a separate
+physical core; the selected CPU's SMT sibling is detected from sysfs.
+Each case has four rotated/reversed comparisons of pristine parent,
+candidate-off and candidate-on. Complete images must agree. All raw runs
+remain, including activity failures. Both the selected CPU and its sibling
+must have at most 15% external activity for a pair to qualify. The observer
+checks the actually mapped renderer, sampled loop affinity, loop brackets
+and CAD per-frame CPU endpoints. Synthetic runs provide loop endpoints,
+not per-frame counters. The collector records hashes of libraries,
+consumers, models, experiment inputs and the source preparation record.
+
+The experiment changes only private renderer trees. The main library and
+public API are not modified, and no production selection decision should
+be inferred without the actual frame measurements.
