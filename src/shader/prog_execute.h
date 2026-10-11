@@ -162,7 +162,7 @@ struct gl_fragment_span_inputs {
     GLfloat facing;
 };
 
-/* Gather independent one-pixel spans into the existing four-lane scratch.
+/* Gather independent short spans into the existing four-lane scratch.
  * The draw and its prepared uniform snapshot must remain fixed until flush.
  * Only pure color kernels with generic inputs and analytic derivatives are
  * accepted; textures, spatial quads and legacy input contracts are excluded.
@@ -174,6 +174,12 @@ _mesa_fragment_packet_supported(const struct gl_program_fast *program,
 extern void
 _mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
     const struct gl_fragment_span_inputs *span, GLuint lane);
+
+/* Supply column zero, one or two with the ordinary span's repeated-add
+ * interpolation. Only active input components are loaded or advanced. */
+extern void
+_mesa_gather_fragment_packet_column(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, GLuint lane, GLuint column);
 
 extern void
 _mesa_execute_fragment_packet(const struct gl_program_fast *program,
@@ -206,6 +212,10 @@ _mesa_destroy_fragment_snapshot(struct gl_fragment_snapshot *snapshot);
 extern void
 _mesa_snapshot_fragment_lane(struct gl_fragment_snapshot *snapshot,
     const struct gl_fragment_span_inputs *span, GLuint lane);
+
+extern void
+_mesa_snapshot_fragment_column(struct gl_fragment_snapshot *snapshot,
+    const struct gl_fragment_span_inputs *span, GLuint lane, GLuint column);
 extern void
 _mesa_execute_fragment_snapshot(struct gl_fragment_snapshot *snapshot,
                                 GLuint count, GLfloat colors[4][4]);

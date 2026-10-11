@@ -462,38 +462,60 @@ _swrast_add_fragment_packet_span(GLcontext *ctx, struct sw_fragment_packet *pack
     const GLbitfield originalInterp = span->interpMask;
     const GLbitfield originalArray = span->arrayMask;
     struct gl_fragment_span_inputs planes;
-    GLuint i;
+    GLubyte mask[4];
+    GLuint i, column;
     GLboolean passed;
     /* Flush before any ordinary invocation can overwrite kernel scratch
      * or observe queued colors. Longer rows keep their existing adapters. */
-    if (span->end != 1 || !(span->interpMask & SPAN_W) || span->arrayMask) {
+    if (!span->end || span->end > 3 || !(span->interpMask & SPAN_W) || span->arrayMask) {
         _swrast_end_fragment_packets(ctx, packet);
         _swrast_write_rgba_span(ctx, span);
         return;
     }
     span->array->mask[0] = 1;
+    if (span->end > 1) memset(span->array->mask + 1, 1, 2);
     span->arrayMask |= SPAN_MASK;
     passed = _swrast_test_fragment_span(ctx, span);
     span->interpMask = originalInterp;
     span->arrayMask = originalArray;
     if (!passed || !*((const GLuint *) ctx->Color.ColorMask)) return;
-    /* A repeated coordinate would make vector blend reads stale. Commit
-     * the preceding pixels before admitting that invocation. Depth tests
-     * can precede this flush: these pure kernels cannot affect their result. */
-    for (i = 0; i < packet->count; ++i)
-        if (packet->x[i] == span->x && packet->y[i] == span->y) {
-            _swrast_end_fragment_packets(ctx, packet);
-            break;
-        }
     planes.start = span->attrStart;
     planes.stepX = span->attrStepX;
     planes.stepY = span->attrStepY;
     planes.available = SWRAST_CONTEXT(ctx)->_FragmentInputsRead;
     planes.facing = 1.0f - span->facing;
-    _mesa_gather_fragment_packet_lane(packet->program, &planes, packet->count);
-    packet->x[packet->count] = span->x;
-    packet->y[packet->count] = span->y;
-    if (++packet->count == 4) _swrast_end_fragment_packets(ctx, packet);
+    if (span->end == 1) {
+        for (i = 0; i < packet->count; ++i)
+            if (packet->x[i] == span->x && packet->y[i] == span->y) {
+                _swrast_end_fragment_packets(ctx, packet);
+                break;
+            }
+        _mesa_gather_fragment_packet_lane(packet->program, &planes, packet->count);
+        packet->x[packet->count] = span->x;
+        packet->y[packet->count] = span->y;
+        if (++packet->count == 4) _swrast_end_fragment_packets(ctx, packet);
+        return;
+    }
+    /* Packet flushes reuse the shared span arrays. Preserve this row's
+     * tested mask before a full packet overwrites it mid-row. The shared
+     * array always has at least four entries, even on a shorter row. */
+    memcpy(mask, span->array->mask, sizeof(mask));
+    for (column = 0; column < span->end; ++column) {
+        const GLint x = span->x + column;
+        if (!mask[column]) continue;
+        /* A repeated coordinate would make vector blend reads stale.
+         * Depth/stencil tests may precede the flush: these pure kernels
+         * cannot affect them. Preserve the original covered-pixel order. */
+        for (i = 0; i < packet->count; ++i)
+            if (packet->x[i] == x && packet->y[i] == span->y) {
+                _swrast_end_fragment_packets(ctx, packet);
+                break;
+            }
+        _mesa_gather_fragment_packet_column(packet->program, &planes, packet->count, column);
+        packet->x[packet->count] = x;
+        packet->y[packet->count] = span->y;
+        if (++packet->count == 4) _swrast_end_fragment_packets(ctx, packet);
+    }
 }
 
 GLboolean

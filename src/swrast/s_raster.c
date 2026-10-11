@@ -582,9 +582,10 @@ _swrast_snapshot_span(GLcontext *ctx, struct sw_snapshot_packet *packet, SWspan 
     const GLbitfield originalInterp = span->interpMask, originalArray = span->arrayMask;
     const GLenum originalType = span->array->ChanType;
     struct gl_fragment_span_inputs planes;
-    GLuint i;
+    GLubyte mask[4];
+    GLuint i, column;
     ASSERT((span->interpMask & SPAN_W) && !span->arrayMask);
-    if (span->end != 1) _swrast_flush_snapshot_packet(ctx, packet);
+    if (span->end > 3) _swrast_flush_snapshot_packet(ctx, packet);
     memset(span->array->mask, 1, span->end);
     span->arrayMask |= SPAN_MASK;
     if (!_swrast_test_fragment_span(ctx, span) || !*((const GLuint *) ctx->Color.ColorMask))
@@ -604,6 +605,23 @@ _swrast_snapshot_span(GLcontext *ctx, struct sw_snapshot_packet *packet, SWspan 
         packet->x[packet->count] = span->x;
         packet->y[packet->count] = span->y;
         if (++packet->count == 4) _swrast_flush_snapshot_packet(ctx, packet);
+    } else if (span->end <= 3) {
+        /* Flushes share the span arrays, so retain this row's tested mask
+         * before admitting any column that might complete a packet. */
+        memcpy(mask, span->array->mask, sizeof(mask));
+        for (column = 0; column < span->end; ++column) {
+            const GLint x = span->x + column;
+            if (!mask[column]) continue;
+            for (i = 0; i < packet->count; ++i)
+                if (packet->x[i] == x && packet->y[i] == span->y) {
+                    _swrast_flush_snapshot_packet(ctx, packet);
+                    break;
+                }
+            _mesa_snapshot_fragment_column(packet->shader, &planes, packet->count, column);
+            packet->x[packet->count] = x;
+            packet->y[packet->count] = span->y;
+            if (++packet->count == 4) _swrast_flush_snapshot_packet(ctx, packet);
+        }
     } else {
         _mesa_execute_fragment_snapshot_span(packet->shader, &planes,
             span->array->mask, span->end, span->array->attribs[FRAG_ATTRIB_COL0]);

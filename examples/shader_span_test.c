@@ -490,12 +490,15 @@ render(GLuint p, int test, struct snapshot *result, int require_zero_branches,
             GLfloat x = xy[2*v], y = xy[2*v+1];
             if (t) { x += t * .125f; y -= t * .25f; }
             if (fragment_packets) {
-                /* Full packets, partial tails and repeated coordinates
-                 * share a batch. A wide triangle forces a flush before an
+                /* One-, two- and three-pixel rows, partial tails and
+                 * repeated coordinates share a batch. Stipple/depth masks
+                 * must survive a packet flush in the middle of a row.
+                 * A wide triangle forces a flush before an
                  * ordinary span. Each primitive has different input and
                  * depth planes, including opposite front/back facing. */
                 const unsigned pixel = t == 4 ? 2 : t == 8 ? 7 : t;
-                const GLfloat edge = t == 6 && (shape & 1) ? PACKET_WIDE_EDGE : 1.25f;
+                const GLfloat edge = t == 6 && (shape & 1) ? PACKET_WIDE_EDGE :
+                                     1.25f + (t + shape) % 3;
                 x = 10 + (pixel * 5 + shape * 3) % 70 + (v == 1 ? edge : .125f);
                 y = 10 + (pixel * 3 + shape * 7) % 42 + (v == 2 ? edge : .125f);
             }

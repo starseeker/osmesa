@@ -7851,6 +7851,81 @@ than assume those component expressions still execute as scalar code.
 Prototype sources, libraries, matched samples, fallback source proofs and
 refreshed profiles remain in .build-deferred-edge-evidence/.
 
+Short independent fragment packets
+
+A routing experiment lowered the ordinary direct-span threshold from
+sixteen to eight pixels. Twelve focused tests and 576 exact timed images
+passed, but three of four ordinary CAD CPU medians regressed despite
+small instruction savings. The order results were mixed. The threshold was
+restored; sources and samples remain in .build-short-direct-evidence/.
+
+Independent four-lane fragment packets now admit one-, two- and
+three-pixel spans in both the ordinary and captured worker routes. Each
+column starts from its own primitive's planes and repeats the original
+float additions; multiplying a gradient by the column would change
+rounding. Only active component bindings are gathered. The one-pixel
+entry remains specialized, and constant column cases avoid dynamic
+advance loops in each component. Longer spans keep their existing path.
+
+The existing pure-color proof excludes textures, spatial-quad inputs,
+discard and shader depth output. Depth/stencil/query tests still run once
+per span before gathering. A local copy protects the tested mask when a
+packet flush reuses shared span arrays in the middle of a row. Repeated
+coordinates flush preceding colors before another blend/logic read. Draw
+uniforms and captured state remain fixed until the packet is flushed.
+No JIT emitter or packet-storage layout changes are needed.
+
+The strengthened public fixture mixes one-, two- and three-pixel rows,
+masked columns, repeated coordinates, full packets and partial tails.
+A private library deliberately omitting the saved mask fails its per-draw
+fingerprints; the production objects are unchanged by that mutation test.
+An independent column oracle adds 1,920 comparisons per backend against
+the existing C span interpolator, covering all rounding modes, FTZ on/off,
+conditional input plans, changing uniforms, fixed/varying W, analytic
+derivatives, facing, live/captured programs and packet sizes one to four.
+It compares exact colors, canaries and unchanged source planes.
+
+A first generic-column implementation passed exact images but regressed
+park-bench frame instructions by 0.65-1.51%; it was discarded. The
+specialized pilot saves 0.20-2.05% of GLSL frame instructions across the
+CAD and procedural cases. Its 56 runs retain 1,344 exact timed images;
+only one dense pair meets the existing sibling-activity criterion, so
+its CPU timings do not establish a general improvement.
+
+Final validation passes all 266 GCC and 187 JIT-disabled tests, 30 focused
+Clang and 30 ASan/UBSan cases, and 475 Obol tests with six existing skips.
+The sanitizer's existing native-entry function probe exclusion remains;
+no suppression is added. All 1,007 exports and the libc/libm dependencies
+are unchanged. An interrupted build and two interrupted test attempts
+are preserved separately; their complete retries pass without source
+changes. Obol's first restricted run could not write diagnostic images;
+the identical rerun with authorized artifact access passes.
+
+The final comparison uses four alternating pairs for fourteen cases:
+112 runs and 2,688 exact timed images. Queued dense park-bench authored/
+derived-normal instruction reductions are 0.612/0.715%; temple gives
+0.940/0.404%. Ordinary park-bench saves 0.322/0.886%, ordinary temple
+1.357/2.048%, small temple 0.392/0.200%, and procedural 0.246/0.251%.
+Classic instructions remain within 0.001%. The specialized pilot plus
+final comparison retain 168 runs and 4,032 exact timed images.
+
+All sixteen ordinary dense pairs meet the predeclared 15% sibling-activity
+criterion. Their CPU median reductions are 1.10/-0.05% for park-bench and
+1.17/3.00% for temple. Only two queued dense pairs qualify, one improving
+1.73% and one regressing 0.12%. Procedural overall CPU medians regress
+0.76/0.78%; their one qualified pair each regresses 1.32/1.28%. Unchanged
+classic controls improve 0.71/2.62% in CPU medians, illustrating timing
+variation beyond the changed shader work. The consistent instruction
+reductions support this small C batching change, but these timings do not
+establish a general frame-time improvement. All raw pairs are retained;
+short activity windows are unknown and never qualify as quiet.
+
+Production and rejected prototype sources, baseline/current libraries,
+independent oracle and mask-mutation results, complete validation logs,
+interruptions, observer metadata and matched samples remain in
+.build-short-packet-evidence/. No external compiler runtime, additional
+build dependency or generated source is introduced.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -7876,9 +7951,9 @@ The next stages should address the costs the measurements leave exposed:
 * Reduce invocation and interpreter overhead further. Grouped packet I/O,
   immutable program caching, render-batch uniform preludes, gathered
   span dispatch and eligible native gather/shade/store fusion are now
-  implemented. Eligible generic one-pixel spans now share four-lane packets
-  across triangles, and native varying-W spans now cover partial packets;
-  other input contracts still waste lanes on short spans.
+  implemented. Eligible generic one-, two- and three-pixel spans now share
+  four-lane packets across triangles, and native varying-W spans now cover
+  partial packets; other input contracts still waste lanes on short spans.
   Proven primary-color copies now retain byte colors and use reduced
   triangle setup. Captured rasterizers retain left-edge state in read-only
   span planes, avoiding a copy on each row. Remaining edge walking, vertex

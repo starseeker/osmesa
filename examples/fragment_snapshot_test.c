@@ -10,6 +10,7 @@
 #include "prog_execute.h"
 #include "prog_instruction.h"
 #include "prog_parameter.h"
+#include <fenv.h>
 
 static int allocation_budget = -1;
 static void *snapshot_malloc(size_t size)
@@ -181,6 +182,103 @@ source_uniforms(struct source_program *source, GLuint epoch)
         memcpy(source->ctx->FragmentProgram.Parameters[2], bits, sizeof(bits[0]));
     }
     _mesa_prepare_fast_program(source->fast);
+}
+
+
+/* Compare packed columns from four unrelated rows with the established C
+ * span interpolator, not a second implementation of column advancement. */
+static int
+packet_columns(GLboolean dynamic)
+{
+    static const int rounding[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    static const GLfloat q[] = {1, 1.25f, -1, .125f, 64};
+    static const GLfloat dq[] = {0, .03125f, .0625f, -.0078125f, .125f};
+    const GLubyte mask[3] = {1, 1, 1};
+    struct source_program source;
+    struct gl_fragment_span_inputs planes[4];
+    GLfloat data[4][3][FRAG_ATTRIB_MAX][4], saved[4][3][FRAG_ATTRIB_MAX][4];
+    GLfloat rows[4][3][4], expected[4][4];
+    struct packet_image {
+        GLuint before[4];
+        GLfloat colors[4][4];
+        GLuint after[4];
+    } actual, blank;
+    GLuint r, ftz, epoch, shape, lane, a, c, count, kind, total = 0;
+    fenv_t environment;
+#if MESA_FAST_PROGRAM_SIMD
+    const unsigned int mxcsr = _mm_getcsr();
+#endif
+    CHECK(!fegetenv(&environment));
+    option("OSMESA_DISABLE_INPUT_PLANS", dynamic ? "0" : "1");
+    CHECK(!source_create(&source));
+    memset(&blank, 0xa5, sizeof(blank));
+    for (r = 0; r < 4; ++r)
+        for (ftz = 0; ftz < 2; ++ftz) {
+            CHECK(!fesetround(rounding[r]));
+#if MESA_FAST_PROGRAM_SIMD
+            _mm_setcsr((_mm_getcsr() & ~_MM_FLUSH_ZERO_MASK) |
+                       (ftz ? _MM_FLUSH_ZERO_ON : 0));
+#endif
+            for (epoch = 0; epoch < 3; ++epoch) {
+                struct gl_fragment_snapshot *snapshot;
+                source_uniforms(&source, epoch);
+                CHECK(_mesa_fragment_packet_supported(source.fast, ~0u));
+                snapshot = _mesa_capture_fragment_snapshot(source.fast, ~0u);
+                CHECK(snapshot);
+                for (shape = 0; shape < 5; ++shape) {
+                    memset(data, 0, sizeof(data));
+                    for (lane = 0; lane < 4; ++lane) {
+                        planes[lane].start = (const GLfloat (*)[4]) data[lane][0];
+                        planes[lane].stepX = (const GLfloat (*)[4]) data[lane][1];
+                        planes[lane].stepY = (const GLfloat (*)[4]) data[lane][2];
+                        planes[lane].available = ~0u;
+                        planes[lane].facing = (GLfloat) (lane & 1);
+                        data[lane][0][FRAG_ATTRIB_WPOS][3] = q[shape] + .125f * lane;
+                        data[lane][1][FRAG_ATTRIB_WPOS][3] = dq[shape];
+                        data[lane][2][FRAG_ATTRIB_WPOS][3] = -.015625f;
+                        for (a = FRAG_ATTRIB_VAR0; a < FRAG_ATTRIB_VAR0 + 2; ++a)
+                            for (c = 0; c < 4; ++c) {
+                                data[lane][0][a][c] = .1f * (a + c + lane);
+                                data[lane][1][a][c] = .03f * (c + 1);
+                                data[lane][2][a][c] = -.07f * (lane + 1);
+                            }
+                        data[lane][0][FRAG_ATTRIB_VAR0][0] = -0.0f;
+                        CHECK(fast_execute_interpolated_fragment_span(source.fast,
+                            planes + lane, mask, 3, rows[lane]));
+                    }
+                    memcpy(saved, data, sizeof(data));
+                    for (count = 1; count <= 4; ++count) {
+                        for (lane = 0; lane < count; ++lane)
+                            memcpy(expected[lane], rows[lane][(shape + lane) % 3], sizeof(expected[0]));
+                        for (; lane < 4; ++lane)
+                            memcpy(expected[lane], expected[count - 1], sizeof(expected[0]));
+                        for (kind = 0; kind < 2; ++kind) {
+                            actual = blank;
+                            for (lane = 0; lane < count; ++lane) {
+                                const GLuint column = (shape + lane) % 3;
+                                if (kind) _mesa_snapshot_fragment_column(snapshot, planes + lane, lane, column);
+                                else _mesa_gather_fragment_packet_column(source.fast, planes + lane, lane, column);
+                            }
+                            if (kind) _mesa_execute_fragment_snapshot(snapshot, count, actual.colors);
+                            else _mesa_execute_fragment_packet(source.fast, count, actual.colors);
+                            CHECK(!memcmp(actual.colors, expected, sizeof(expected)));
+                            CHECK(!memcmp(actual.before, blank.before, sizeof(actual.before)));
+                            CHECK(!memcmp(actual.after, blank.after, sizeof(actual.after)));
+                            CHECK(!memcmp(data, saved, sizeof(data)));
+                            ++total;
+                        }
+                    }
+                }
+                _mesa_destroy_fragment_snapshot(snapshot);
+            }
+        }
+    source_destroy(&source);
+    CHECK(!fesetenv(&environment));
+#if MESA_FAST_PROGRAM_SIMD
+    _mm_setcsr(mxcsr);
+#endif
+    printf("Short packet columns: %u C-span comparisons (dynamic=%u)\n", total, dynamic);
+    return 0;
 }
 
 static void
@@ -446,6 +544,8 @@ int main(void)
     CHECK(!_mesa_capture_fragment_snapshot(NULL, ~0u));
     CHECK(!_mesa_clone_fragment_snapshot(NULL));
     _mesa_destroy_fragment_snapshot(NULL);
+    CHECK(!packet_columns(GL_FALSE));
+    CHECK(!packet_columns(GL_TRUE));
     CHECK(!lifecycle(GL_FALSE));
     CHECK(!lifecycle(GL_TRUE));
     CHECK(!rejections());

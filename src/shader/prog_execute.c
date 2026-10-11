@@ -2066,14 +2066,20 @@ _mesa_fragment_packet_supported(const struct gl_program_fast *program,
     return GL_TRUE;
 }
 
-void
-_mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
-    const struct gl_fragment_span_inputs *span, GLuint lane)
+static INLINE void
+fast_gather_fragment_packet_lane(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, GLuint lane, GLuint column)
 {
     const struct fast_span_plan *plan = program->kernelSpanPlan;
-    const GLfloat inverseQ = 1.0f / span->start[FRAG_ATTRIB_WPOS][3];
-    GLuint i;
+    GLfloat q = span->start[FRAG_ATTRIB_WPOS][3], inverseQ;
+    GLuint i, step;
     ASSERT(lane < 4);
+    ASSERT(column < 3);
+    /* Match the ordinary span's repeated additions, including masked
+     * columns. Multiplying a step by the column changes float rounding. */
+    for (step = 0; step < column; ++step)
+        q += span->stepX[FRAG_ATTRIB_WPOS][3];
+    inverseQ = 1.0f / q;
     if (plan->facing != MESA_KERNEL_NONE)
         program->kernelValues[plan->facing][lane] = span->facing;
     for (i = 0; i < plan->count; ++i) {
@@ -2082,7 +2088,10 @@ _mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
         /* Match interpolate_varying, then the ordinary single-lane
          * analytic derivative. Each lane retains its own primitive's
          * planes; these are not spatial neighbors or helper invocations. */
-        const GLfloat value = span->start[attr][c] * inverseQ;
+        GLfloat current = span->start[attr][c], value;
+        for (step = 0; step < column; ++step)
+            current += span->stepX[attr][c];
+        value = current * inverseQ;
         if (leaf->value[0] != MESA_KERNEL_NONE)
             program->kernelValues[leaf->value[0]][lane] = value;
         if (leaf->value[1] != MESA_KERNEL_NONE)
@@ -2091,6 +2100,27 @@ _mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
         if (leaf->value[2] != MESA_KERNEL_NONE)
             program->kernelValues[leaf->value[2]][lane] =
                 (span->stepY[attr][c] - value * span->stepY[FRAG_ATTRIB_WPOS][3]) * inverseQ;
+    }
+}
+
+void
+_mesa_gather_fragment_packet_lane(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, GLuint lane)
+{
+    fast_gather_fragment_packet_lane(program, span, lane, 0);
+}
+
+void
+_mesa_gather_fragment_packet_column(const struct gl_program_fast *program,
+    const struct gl_fragment_span_inputs *span, GLuint lane, GLuint column)
+{
+    /* Constant columns let the compiler remove the advance loops from
+     * every live component. Column zero keeps the established entry. */
+    switch (column) {
+    case 0: _mesa_gather_fragment_packet_lane(program, span, lane); break;
+    case 1: fast_gather_fragment_packet_lane(program, span, lane, 1); break;
+    case 2: fast_gather_fragment_packet_lane(program, span, lane, 2); break;
+    default: ASSERT(0);
     }
 }
 
@@ -2209,6 +2239,13 @@ _mesa_snapshot_fragment_lane(struct gl_fragment_snapshot *snapshot,
     const struct gl_fragment_span_inputs *span, GLuint lane)
 {
     _mesa_gather_fragment_packet_lane(&snapshot->program, span, lane);
+}
+
+void
+_mesa_snapshot_fragment_column(struct gl_fragment_snapshot *snapshot,
+    const struct gl_fragment_span_inputs *span, GLuint lane, GLuint column)
+{
+    _mesa_gather_fragment_packet_column(&snapshot->program, span, lane, column);
 }
 
 void
