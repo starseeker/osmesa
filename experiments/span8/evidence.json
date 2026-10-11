@@ -1,0 +1,51 @@
+{
+  "freeze_sha256": "60f3e5a1ca3f78bf4629995f1eef187c4f3181b1a2c94e03c7d3d25f45278748",
+  "series": [
+    {
+      "directory": "measured-cad-cpu2",
+      "runs": 96,
+      "quiet_runs": 91,
+      "metadata_sha256": "c1598b6ccb0bff0b968878ec8dee5c87669319e66e73f20f785d740cdbcb01e1",
+      "runs_sha256": "00dc6af2f2a49a2376426f727c1dac9151be1a0a4bf866023f7d3ab91ee160ed",
+      "summary_sha256": "17d692cc191e4c2be90dfbb986ea48d50235bdb25334177ad5018be44314f8ce"
+    },
+    {
+      "directory": "measured-fragments-cpu2",
+      "runs": 108,
+      "quiet_runs": 107,
+      "metadata_sha256": "81246ae2cd4f5af99dbb9547507beac919ab594670423fcbdd3b06e0ce428ffc",
+      "runs_sha256": "27b547f7ad1cd85294caf11eff2000ae1a3a82013c4ab84caa64a7455202af0e",
+      "summary_sha256": "b4d5966dfd2ce98e3b593f63471968fea847f4c9858e3424cfbce8692c98e4ed"
+    },
+    {
+      "directory": "measured-fragments-cpu4",
+      "runs": 108,
+      "quiet_runs": 68,
+      "metadata_sha256": "f8c2af933e27aa18b554ecdc50383c01f53b930449066f1adc0c6cf717641cfb",
+      "runs_sha256": "9797f65c1c2c0ad1be51fe54ad631b9352b0e9d16260c453c6cc269b77520ced",
+      "summary_sha256": "ce73ccb750d745c811667ab6acad05465f62797884254e57d70f97988a31c6b8"
+    }
+  ],
+  "validation_records": 23,
+  "exports": 1007,
+  "production_sha256": "e4bbe044e9df970077af444e823c50a9690173a577bbf7220c124b1902859486",
+  "auditor_sha256": "89cef362679874c81d6967007088157a21130e95cb92ee2dbec8b9d8df8f6e7c",
+  "timed_census": {
+    "metadata_sha256": "3d3aa2082ec62c14c145445ae46abeb526899def322e6dfa8b9742a289a139f0",
+    "records_sha256": "e1258d83ab9b600c80466cf45028942bd1702ae055d1b8ef74566627c87b6236",
+    "files": {
+      "0.gdb": "55d0bc7c40dd074b6eb990bd3ec91377f8a67cfb633506909fc274023f0c941b",
+      "0.log": "cef35d1508eb01ef110cef9d5ce23513324c9c70bcc8f29712d2bd8ebaa8ab39",
+      "1.gdb": "c2fc2824c8fc29582a2df90ebd282fca41025528a957900087c7fd8d81ba424e",
+      "1.log": "5c18cd16fbb42e8e66e2034c25c188073e0f37f0aab47b6e73c8c4159910e272",
+      "2.gdb": "c5a50e74ac59513544e1bec93bdf9cf9ce85cecce812ed5222896532f1ffd0eb",
+      "2.log": "e2c2c137f99ef5ef6a4497a2e71523fa66f200d348c3ed1fe013c52c980bccf7",
+      "3.gdb": "a2da34e5ebf68442506282fd35d3526d5723d816f5b08bfb37584acf252f1de8",
+      "3.log": "0d2ebd283bae5917e60251745ec4fa02714a4a5ceff542531f7e235926cd8e34",
+      "4.gdb": "5de0f3141a7c6ab1e80415fbc7eb8519daa8bc66c515446ea23106610d492e12",
+      "4.log": "5af47ee8c578f4270d6f3d37744b160d026a07c654ecdac61aa9f0757222f103",
+      "5.gdb": "a591b0116ee592388f3d57a538103ee58dfa6b5aac4ec5cadeac4ff50260ba3d",
+      "5.log": "f1f00b56fb9ec5a1100c0343732b7d30ea15a11c039dfe6665be786b19dd8daf"
+    }
+  }
+}
