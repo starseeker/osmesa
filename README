@@ -7726,6 +7726,38 @@ The old fixed/flexible labels describe worker placement, not distinct
 single-thread placement. Sources, hashes, raw frame counters, CPU samples
 and process maps remain in .build-bimodal-evidence/.
 
+Packed edge-setup experiments
+
+Fresh delayed 600-frame profiles after the direct-row changes still put
+47.85% of sampled park-bench cycles and 32.84% of temple cycles in the
+ordinary prepared offset triangle walker. Both rendering threads use CPU 2;
+its sibling averages about 6% activity over each profile process lifetime.
+These diagnostic profiles include post-delay audits and warmup and are
+not isolated frame timing. The queued temple profile is also retained,
+but one render core's sibling is busy for most of that run.
+
+Three SSE2 prototypes extend the existing four-triangle geometry packet:
+first with exact edge divisions, then with reusable row counts, then with
+the initial X endpoints and signed fixed-point steps. None changes coverage
+rules or uses reciprocal approximation. Each passes eight focused GCC
+checks, including 1,048,576 geometry classifications under all rounding
+modes and raw edge-walker comparisons for three color channel widths.
+
+Each prototype retains 32 alternating parent/current consumer runs and
+768 exact timed images. Frame instructions increase by 0.644-1.362%,
+0.104-0.661% and 0.004-0.925%, respectively. Before each series, quiet pairs
+require every render core's sibling to average at most 15% busy ticks in
+the post-pinning phase. Thirteen, eleven and four of sixteen pairs qualify;
+all other results remain in the raw records. CPU results are mixed and
+do not establish a useful improvement. The additional packet storage and
+setup appear to offset the benefit of packing these arithmetic operations.
+
+All three prototypes are rejected and the production sources are restored.
+Further raster work should prioritize reducing per-triangle work and data
+movement. Sources, comparison libraries, raw samples,
+validation logs and rejection summaries remain in .build-edge-slope-evidence/;
+the refreshed profiles remain in .build-bimodal-evidence/current-profiles/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
