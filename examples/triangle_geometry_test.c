@@ -16,6 +16,18 @@ struct reference_geometry {
     GLfloat dx[3], dy[3], inverseArea;
 };
 static GLuint emptyOneRow, coveredOneRow, topMinor, bottomMinor;
+static GLuint packedShortEmpty, packedShortCovered, packedShortLate, packedShortUnknown;
+static GLuint packedShortUnknownSigns;
+
+/* Wide row traces retain the walker's modulo-32-bit edge representation,
+ * then use mathematical floor instead of its biased arithmetic shift. */
+static int64_t
+short_row_x(int64_t edge)
+{
+    const uint32_t bits = (uint32_t) (edge - FIXED_EPSILON);
+    const int64_t biased = bits > INT_MAX ? (int64_t) bits - INT64_C(4294967296) : bits;
+    return biased / FIXED_ONE - (biased < 0 && biased % FIXED_ONE != 0);
+}
 
 static int
 reference_geometry(const GLfloat *v[3], GLfloat bf, GLfloat cull,
@@ -77,6 +89,46 @@ reference_geometry(const GLfloat *v[3], GLfloat bf, GLfloat cull,
                 return 0;
             }
             ++coveredOneRow;
+        } else if (majorRows > 1 && majorRows <= 7) {
+            GLfixed start[3], step[3];
+            GLint rows[3], edge, row, firstHit = -1;
+            rows[0] = majorRows;
+            rows[1] = (GLint) (((GLuint) y[2] -
+                (((GLuint) y[1] + FIXED_FRAC_MASK) & FIXED_INT_MASK) + FIXED_FRAC_MASK) &
+                FIXED_INT_MASK) >> FIXED_SHIFT;
+            rows[2] = (GLint) (((GLuint) y[1] - first + FIXED_FRAC_MASK) &
+                                FIXED_INT_MASK) >> FIXED_SHIFT;
+            for (edge = 0; edge < 3; ++edge) {
+                const GLuint lower = edge == 1 ? 1 : 0;
+                if (rows[edge] > 0) {
+                    const GLfloat slope = result->dx[edge] / result->dy[edge];
+                    const GLfloat scaled = slope * FIXED_SCALE;
+                    const GLfloat rounded = scaled >= 0.0F ? scaled + 0.5F : scaled - 0.5F;
+                    const GLuint sy = ((GLuint) y[lower] + FIXED_FRAC_MASK) & FIXED_INT_MASK;
+                    const GLfloat advance = (GLfloat) (sy - (GLuint) y[lower]) * slope;
+                    /* Unknown integer ranges retain the original walker. */
+                    if (!(rounded >= -2147483648.0F && rounded < 2147483648.0F &&
+                          advance >= -2147483648.0F && advance < 2147483648.0F)) {
+                        ++packedShortUnknown;
+                        packedShortUnknownSigns |= rounded < 0.0F ? 1u : 2u;
+                        return 1;
+                    }
+                    step[edge] = SignedFloatToFixed(slope);
+                    start[edge] = (GLfixed) ((GLuint) x[lower] + (GLuint) (GLint) advance);
+                } else start[edge] = step[edge] = 0;
+            }
+            for (row = 0; row < majorRows; ++row) {
+                const GLint other = row < rows[2] ? 2 : 1;
+                const GLint offset = row < rows[2] ? row : row - rows[2];
+                const int64_t a = short_row_x((int64_t) start[0] + (int64_t) row * step[0]);
+                const int64_t b = short_row_x((int64_t) start[other] + (int64_t) offset * step[other]);
+                if ((result->inverseArea < 0.0F ? b > a : a > b) && firstHit < 0)
+                    firstHit = row;
+            }
+            packedShortEmpty += firstHit < 0;
+            packedShortCovered += firstHit >= 0;
+            packedShortLate += firstHit == majorRows - 1;
+            if (firstHit < 0) return 0;
         }
     }
     return 1;
@@ -177,6 +229,24 @@ compare(GLuint iteration, GLuint *seenMasks, GLuint *seenOrders)
             vertices[slot * stride + 1] = vertices[(slot - 1) * stride + 1];
         if (iteration % 4 == 1 && slot % 3 == 2)
             vertices[slot * stride + 1] = vertices[(slot - 2) * stride + 1];
+        if (iteration % 8 == 3) {
+            vertices[slot * stride] = (GLfloat) (base + 8 * FIXED_ONE +
+                (GLint) ((random_bits() % (FIXED_ONE / 8)) & snapMask));
+            vertices[slot * stride + 1] = (GLfloat) (base + 8 * FIXED_ONE +
+                (GLint) ((random_bits() % (8 * FIXED_ONE)) & snapMask));
+        }
+        if (iteration % 64 == 7) {
+            /* A shallow bottom half overflows either signed edge-step
+             * conversion. Packet admission must leave it to the walker,
+             * without executing that conversion or raising FE_INVALID. */
+            const GLint origin = (base + 8 * FIXED_ONE) & FIXED_INT_MASK;
+            const GLint xOrigin = base > 0 ? base - (1 << 28) : base + (1 << 28);
+            const GLint step = iteration & 64 ? -(1 << 28) : 1 << 28;
+            vertices[slot * stride] = (GLfloat) (xOrigin +
+                (slot % 3 == 1 ? step : slot % 3 == 2 ? FIXED_ONE : 0));
+            vertices[slot * stride + 1] = (GLfloat) (origin +
+                (slot % 3 == 1 ? FIXED_ONE / 16 : slot % 3 == 2 ? 4 * FIXED_ONE : 0));
+        }
         elements[slot] = (slot * 7 + iteration) % 12;
         if (iteration % 7 == 0) elements[slot] = slot / 3;
     }
@@ -236,12 +306,17 @@ int main(void)
     _mm_setcsr(savedCSR);
     if (masks != 0xffff || orders != 0x3f || !emptyOneRow || !coveredOneRow ||
         !topMinor || !bottomMinor || !shortEmpty || !shortCovered ||
-        !shortLate || !shortSplit) return 1;
+        !shortLate || !shortSplit || !packedShortEmpty ||
+        !packedShortCovered || !packedShortLate || !packedShortUnknown ||
+        packedShortUnknownSigns != 3) return 1;
     puts("1048576 triangle classifications match; all masks, orders and rounding modes covered");
     printf("%u empty and %u covered one-row triangles; %u top and %u bottom minor edges\n",
            emptyOneRow, coveredOneRow, topMinor, bottomMinor);
     printf("262144 short coverage decisions match wide-coordinate row traces: %u empty, %u covered, %u last-row hits, %u top-half hits\n",
            shortEmpty, shortCovered, shortLate, shortSplit);
+    printf("%u empty and %u covered short packed lanes; %u last-row hits, %u unknown ranges, step signs %u\n",
+           packedShortEmpty, packedShortCovered, packedShortLate, packedShortUnknown,
+           packedShortUnknownSigns);
 #else
     puts("Prepared geometry packets unavailable; scalar setup retained");
 #endif

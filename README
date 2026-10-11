@@ -8664,6 +8664,80 @@ for subsequent changes. An independent raw audit verifies placement,
 activity, counter medians and complete images. Evidence remains in
 .build-independent-geometry-evidence/.
 
+Early short coverage in independent geometry preparation
+
+The independent geometry implementation now rejects proven empty triangles
+covering two through seven rows before materializing scalar edge records.
+Packed full-precision divisions, signed half-away edge-step rounding,
+truncated initial advances and biased integer endpoints reproduce the
+existing walker. Unknown conversion ranges retain scalar handling, with
+unsafe values masked before conversion. Surviving lanes keep their original
+setup, including its scalar coverage pretest. No record field, caller,
+raster policy or snapshot/worker state changes.
+
+An earlier variant retained a coverage-proof field to avoid that second
+pretest. Although GLSL instructions fell 0.96-3.20%, classic CPU time rose
+in every qualified pair in a declared 240-frame follow-up, by median
+1.48/0.82% for park-bench/temple. That variant was rejected. The retained
+fieldless implementation changes only independent geometry preparation
+and its fixture. Fourteen inspected classic functions retain normalized
+instructions, addresses, sizes and cache offsets against the isolation
+commit. This does not establish whole-library equivalence.
+
+The independent geometry oracle passes 1,048,576 classifications under
+all rounding modes and FTZ settings, plus 262,144 wide-coordinate short
+row traces. Packed cases include 57,054 empty lanes, 22,634 covered lanes,
+10,047 last-row hits and 9,728 unknown conversion ranges with both step
+signs. No added invalid exception occurs. Three deliberate mutations fail:
+keeping empty lanes, converting unmasked out-of-range steps and resetting
+the major edge at the split. Four fallback triangle translation units match
+the original parent; the packed geometry definition is absent under each
+fallback contract. This remains source evidence for other targets.
+
+All 271 GCC and 190 no-JIT tests pass. Clang and ASan/UBSan each pass 110
+selected checks, including geometry and all three color-width span
+fixtures. Obol passes 475 tests with six existing skips using the frozen
+candidate library. No new sanitizer suppression is added. All 1,007 exports
+and the libc/libm dependencies remain unchanged.
+
+Four alternating 48-frame pairs against the isolation commit reduce dense
+GLSL instructions by 0.30-2.91% and qualified CPU medians by 0.29-2.53%.
+An expanded 14-case comparison against the original retained renderer
+preserves the isolation cost as well. Its short serial results are mixed:
+park-bench authored/derived and temple authored CPU medians fall
+2.35/4.93/4.40%, while temple derived rises 1.40%. Two through four pairs
+qualify per case. Queued/procedural/small CPU comparisons have at most one
+qualified pair per case, so they do not establish recurring CPU savings.
+Queued instruction changes range from a 0.05% increase to a 2.76% reduction;
+small-scene instructions rise 0.07-0.09%.
+
+A longer follow-up retains all four dense serial GLSL cases and both
+classic controls, with four alternating 240-frame pairs per case. Qualified
+GLSL CPU reductions against the original renderer are 2.80/0.69% for
+park-bench authored/derived and 2.05/0.89% for temple authored/derived, with
+four/three/three/two qualified pairs. Corresponding instruction reductions
+are 0.25/0.30/2.89/2.69%. Individual signs remain mixed except park-bench
+authored; the earlier temple-derived slowdown remains in the evidence.
+Classic short-series signs are mixed. Only one contiguous quiet pair per
+classic case qualifies in the long series, with CPU changes of a 1.32%
+reduction and a 2.42% increase. These controls do not establish a recurring
+classic regression or a classic CPU improvement.
+
+The long collector terminated unexpectedly after 33 complete executions.
+Its 104 complete partial-frame records are archived separately. Resumption
+preserves all completed records, metadata and collector hashes. The classic
+park-bench pair spanning that interruption is excluded from effective CPU
+qualification, even though its activity samples meet the quiet threshold.
+The raw collector summary and a separate continuity summary are retained.
+
+Across isolation, rejected and retained variants, 320 complete executions
+contain 28,416 checked frames and 1,856 saved complete image states, all
+matching within each workload. An independent audit reconstructs raw frame
+counters, placement, activity, qualification and image bytes; the interrupted
+partial execution is counted separately. Frozen sources, libraries, compiler
+results, mutations, rejected variants and every timing series remain in
+.build-independent-geometry-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup

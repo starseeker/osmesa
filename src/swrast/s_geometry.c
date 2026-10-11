@@ -74,11 +74,94 @@ sw_compact_one_row_coverage(__m128 live, __m128 inverseArea,
     return _mm_andnot_ps(_mm_andnot_ps(covered, single), live);
 }
 
+/* Reject empty short lanes before building their scalar edge records.
+ * Keep the walker's exact divisions, signed half-away rounding for edge
+ * steps, truncated first advances and biased integer endpoints. No edge
+ * data or proof flags are retained: survivors use the existing pretest.
+ * Out-of-range conversions keep their original scalar handling; mask them
+ * before conversion so this pretest cannot introduce FE_INVALID. */
+static INLINE __m128
+sw_compact_short_coverage(__m128 live, __m128 inverseArea,
+    __m128 mx, __m128 my, __m128 bx, __m128 by, __m128 tx, __m128 ty,
+    __m128i minX, __m128i midX, __m128i minY, __m128i midY, __m128i maxY)
+{
+    const __m128 zero = _mm_setzero_ps(), one = _mm_set1_ps(1.0F);
+    const __m128 limit = _mm_set1_ps(2147483648.0F);
+    const __m128i frac = _mm_set1_epi32(FIXED_FRAC_MASK);
+    const __m128i first = _mm_andnot_si128(frac, _mm_add_epi32(minY, frac));
+    const __m128i middle = _mm_andnot_si128(frac, _mm_add_epi32(midY, frac));
+    __m128i rows[3], start[3], step[3], longEdge, shortEdge;
+    __m128 dx[3], dy[3], eligible;
+    GLuint edge, row;
+    rows[0] = _mm_srai_epi32(_mm_andnot_si128(frac,
+        _mm_add_epi32(_mm_sub_epi32(maxY, first), frac)), FIXED_SHIFT);
+    eligible = _mm_and_ps(live, _mm_castsi128_ps(_mm_and_si128(
+        _mm_cmpgt_epi32(rows[0], _mm_set1_epi32(1)),
+        _mm_cmpgt_epi32(_mm_set1_epi32(8), rows[0]))));
+    if (!_mm_movemask_ps(eligible)) return live;
+    rows[1] = _mm_srai_epi32(_mm_andnot_si128(frac,
+        _mm_add_epi32(_mm_sub_epi32(maxY, middle), frac)), FIXED_SHIFT);
+    rows[2] = _mm_srai_epi32(_mm_andnot_si128(frac,
+        _mm_add_epi32(_mm_sub_epi32(midY, first), frac)), FIXED_SHIFT);
+    dx[0] = mx; dx[1] = tx; dx[2] = bx;
+    dy[0] = my; dy[1] = ty; dy[2] = by;
+    for (edge = 0; edge < 3; ++edge) {
+        const __m128 active = _mm_and_ps(eligible,
+            _mm_castsi128_ps(_mm_cmpgt_epi32(rows[edge], _mm_setzero_si128())));
+        const __m128 slope = _mm_div_ps(_mm_and_ps(active, dx[edge]),
+                                       sw_compact_select(active, dy[edge], one));
+        const __m128 scaled = _mm_mul_ps(slope, _mm_set1_ps(FIXED_SCALE));
+        const __m128 rounded = _mm_add_ps(scaled,
+            sw_compact_select(_mm_cmplt_ps(scaled, zero),
+                              _mm_set1_ps(-0.5F), _mm_set1_ps(0.5F)));
+        const __m128i y = edge == 1 ? midY : minY;
+        const __m128i sy = edge == 1 ? middle : first;
+        const __m128 advance = _mm_mul_ps(slope,
+            _mm_cvtepi32_ps(_mm_and_si128(_mm_castps_si128(active),
+                                         _mm_sub_epi32(sy, y))));
+        const __m128 valid = _mm_and_ps(
+            _mm_and_ps(_mm_cmpge_ps(rounded, _mm_sub_ps(zero, limit)),
+                       _mm_cmplt_ps(rounded, limit)),
+            _mm_and_ps(_mm_cmpge_ps(advance, _mm_sub_ps(zero, limit)),
+                       _mm_cmplt_ps(advance, limit)));
+        eligible = _mm_andnot_ps(_mm_andnot_ps(valid, active), eligible);
+        step[edge] = _mm_cvttps_epi32(_mm_and_ps(valid, rounded));
+        start[edge] = _mm_add_epi32(edge == 1 ? midX : minX,
+            _mm_cvttps_epi32(_mm_and_ps(valid, advance)));
+    }
+    longEdge = _mm_sub_epi32(start[0], _mm_set1_epi32(FIXED_EPSILON));
+    shortEdge = _mm_sub_epi32(start[2], _mm_set1_epi32(FIXED_EPSILON));
+    for (row = 0; row < 7 && _mm_movemask_ps(eligible); ++row) {
+        const __m128i index = _mm_set1_epi32(row);
+        const __m128 bottom = _mm_castsi128_ps(_mm_cmpgt_epi32(rows[2], index));
+        const __m128 split = _mm_castsi128_ps(_mm_cmpeq_epi32(rows[2], index));
+        __m128i a, b;
+        __m128 covered, done;
+        shortEdge = _mm_castps_si128(sw_compact_select(split,
+            _mm_castsi128_ps(_mm_sub_epi32(start[1], _mm_set1_epi32(FIXED_EPSILON))),
+            _mm_castsi128_ps(shortEdge)));
+        a = _mm_srai_epi32(longEdge, FIXED_SHIFT);
+        b = _mm_srai_epi32(shortEdge, FIXED_SHIFT);
+        covered = sw_compact_select(_mm_cmplt_ps(inverseArea, zero),
+            _mm_castsi128_ps(_mm_cmpgt_epi32(b, a)),
+            _mm_castsi128_ps(_mm_cmpgt_epi32(a, b)));
+        eligible = _mm_andnot_ps(covered, eligible);
+        done = _mm_castsi128_ps(_mm_cmpeq_epi32(rows[0], _mm_set1_epi32(row + 1)));
+        live = _mm_andnot_ps(_mm_and_ps(done, eligible), live);
+        eligible = _mm_andnot_ps(done, eligible);
+        longEdge = _mm_add_epi32(longEdge, step[0]);
+        shortEdge = _mm_add_epi32(shortEdge, _mm_castps_si128(
+            sw_compact_select(bottom, _mm_castsi128_ps(step[2]), _mm_castsi128_ps(step[1]))));
+    }
+    return live;
+}
+
 /* Prepare four complete triangles from immutable snapped records. A live
  * lane retains the scalar sort's tie rules, integer edge differences,
  * rounded area operations and exact division. The ordinary walker still
  * computes slopes, sample endpoints, offset and interpolation planes for
- * surviving lanes. Exact empty one-row coverage is rejected here first.
+ * surviving lanes. Exact empty one-row and bounded short coverage are
+ * rejected here first.
  * No reciprocal approximation or replacement coverage rule is involved. */
 GLuint
 _swrast_prepare_compact_geometry(const GLfloat *vertices, GLuint stride,
@@ -141,6 +224,8 @@ _swrast_prepare_compact_geometry(const GLfloat *vertices, GLuint stride,
         inv = _mm_div_ps(one, sw_compact_select(live, area, one));
         live = sw_compact_one_row_coverage(live, inv, mx, my, bx, by, tx, ty,
                                            minX, midX, minY, midY, maxY);
+        live = sw_compact_short_coverage(live, inv, mx, my, bx, by, tx, ty,
+                                         minX, midX, minY, midY, maxY);
         mask = (GLuint) _mm_movemask_ps(live);
         if (!mask) return 0;
         facing = _mm_and_si128(_mm_castps_si128(_mm_cmpgt_ps(_mm_mul_ps(inv, bf), zero)),
