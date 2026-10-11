@@ -1,0 +1,108 @@
+SIMD width and ordered tile prototypes
+=====================================
+
+These are isolated C experiments for deciding whether a larger GLSL
+pipeline redesign is justified. They do not change production selection,
+the public API or the library's dependencies. The replay tools currently
+require Linux x64; the arithmetic experiment also requires AVX2. They are
+not proposed portable production backends.
+
+Build from the repository root:
+
+  python3 experiments/simd_tiles/build.py /tmp/osmesa-simd-tiles
+
+The builder copies tracked renderer sources into a private directory,
+adds diagnostic capture hooks there, and builds that private renderer.
+Vendored minilua generates both the production emitter and a derived
+eight-lane arithmetic emitter in the experiment's build directory.
+No generated C header is checked in. No installed Lua, LLVM, assembler
+or runtime C compiler is needed by either replay executable.
+
+Capture real Obol inputs using the retained, instrumented consumer:
+
+  python3 experiments/simd_tiles/capture.py /tmp/osmesa-simd-tiles
+
+The capture script expects the frozen consumer in
+.build-glsl-final-assessment/obol_cad_bench and the adjacent Obol assets.
+OSMESA_PROTOTYPE_CONSUMER can select another compatible consumer executable.
+It records the two imported models, authored and derivative normals,
+and smaller scenes with larger projected triangles. Its selected frame
+11 is specific to that consumer's capability probe, six-state image
+audits and one warmup. Capture is outside all accepted replay timing.
+The consumer continues to verify its real rendered images.
+
+Arithmetic experiment
+---------------------
+
+  arithmetic CAPTURE.kernel-0 --validate
+  arithmetic CAPTURE.kernel-0 WIDTH ACTIVE GATHER ITERATIONS
+
+WIDTH is 4 or 8, ACTIVE is 1 through 8, and GATHER is 0 or 1. Four-lane
+execution uses the current production native entry. Eight-lane execution
+uses the same component graph, schedule, uniform guards, register reuse,
+operand order and spill policy, with AVX2 and 32-byte scratch vectors.
+The derived emitter is generated from prog_kernel_x64.dasc rather than
+maintaining a second hand-edited copy. It includes a width-correct pow
+helper and AVX transition boundaries. No FMA or approximate arithmetic
+is introduced.
+
+Validation compares output bits and floating-point exception flags with
+two four-lane calls across rounding modes, FTZ and exceptional inputs.
+Timing can isolate arithmetic or include a simple gathering/output adapter.
+The input graph and uniform state are real; varying values are synthetic.
+The benchmark uses hot, repeated inputs. It does not measure shader
+compilation, texture sampling, production fused interpolation or complete
+application frames. Occupancy cases deliberately expose wasted wide lanes.
+
+Direct ordered coverage experiment
+----------------------------------
+
+  tiles --self-test
+  tiles CAPTURE.geometry scan ITERATIONS
+  tiles CAPTURE.geometry scan-scalar ITERATIONS
+  tiles CAPTURE.geometry tile8 ITERATIONS
+
+Tile sizes 4 and 16 are also supported. The scan oracle instantiates the
+production prepared triangle template, with the current packed geometry
+preparation enabled. scan-scalar disables that packet preparation. Both
+retain the production edge rules and empty-triangle rejection.
+
+The independent tile path prepares rounded edge equations, clips bounds,
+rejects empty short halves, bins references stably, and evaluates coverage
+directly within each tile. It does not use the scan oracle's row stream.
+Its equations reproduce the existing fixed-step rounding and endpoint
+bias; replacing those with ideal geometric half-planes would establish a
+different coverage contract. All preparation, bin counts, prefix sums,
+stable reference filling and tile traversal are inside replay timing.
+Workspace capacity is retained after validation, as in a reusable renderer.
+
+Every covered sample performs the same integer framebuffer update. The
+per-pixel owner, visit count and noncommutative sequence detect coverage
+and primitive-order changes. Validation also compares per-primitive hit
+counts and pixel sums with the production oracle, and checks complete
+per-triangle images on independent boundary/culling cases. Validation,
+capture, image checking and checksum calculation are outside timing.
+
+This isolates coverage, binning and ordered framebuffer locality. It does
+not replay shader evaluation, floating-point interpolant stepping, actual
+depth/stencil or blending. A successful result would justify an integrated
+prototype, not establish an end-to-end application speedup. Interpolation
+rounding, derivatives/helper lanes, draw snapshots and state boundaries
+would still require validation before any production tile implementation.
+
+Validation and measurement
+-------------------------
+
+  python3 experiments/simd_tiles/verify.py /tmp/osmesa-simd-tiles
+  python3 experiments/simd_tiles/measure.py /tmp/osmesa-simd-tiles arithmetic
+  python3 experiments/simd_tiles/measure.py /tmp/osmesa-simd-tiles tiles
+
+Finish builds, captures, validation and any debugger/profile jobs before
+timing. Run the two timing series sequentially. They pin the replay to
+CPU 5 and observe from CPU 0, retaining raw loop placement and external
+activity on CPU 5 and its SMT sibling CPU 11. These CPU IDs describe the
+current i7-8700K host; adapt the observer for other topology before use.
+Four alternating/rotated repetitions retain all runs and qualification
+counts. Compilation, capture and correctness checks remain outside timing.
+The verifier requires deliberate arithmetic and primitive-order mutants
+to fail and also runs the new C code under ASan/UBSan.
