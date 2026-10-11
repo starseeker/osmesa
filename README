@@ -36,6 +36,41 @@ avoid accidentally including system versions of gl.h.
 --------------------------------------------------------------------------------
 Programmable software execution
 
+Implementation status, 2026-10-11
+
+The accelerated C/SIMD foundation and optional x64 JIT are implemented
+and validated on Linux x64. Unsupported programs retain the complete
+supported Mesa interpreter. The library remains self-contained: the
+native backend adds no runtime compiler, Lua or LLVM dependency.
+OSMESA_ENABLE_SHADER_JIT defaults to OFF. Enabling it builds the vendored
+minilua and generates the emitter in the build tree; supported Unix x64
+builds then select eligible native kernels automatically.
+
+The consolidated Obol comparison measures 2.0-3.2x native speedups over
+the decoded VM setting and 5.1-17.2x over the scalar reference setting.
+Those settings share the current raster improvements. The final sampling
+admission change adds 2.4-3.4x speedups for its targeted texture cases;
+it does not improve the non-texture CAD controls. Classic still wins
+some simple workloads. Per-vertex classic lighting and per-fragment GLSL
+lighting also perform different work, so universal parity is not a goal
+established by these results. Detailed measurements and limits appear
+under the dated assessments below.
+
+The sampling implementation at commit 4271df4 passes 274 GCC and 192
+no-JIT tests, plus 31 selected tests each under Clang and ASan/UBSan.
+Obol passes 475 tests with six existing skips in each default native
+and no-JIT configuration. Saved images and actual execution checks
+accompany the timing results; the work is committed in focused stages.
+
+Remaining qualification includes real Windows x64 native execution and
+other host/target combinations. Windows native selection remains explicit
+until that validation is available. Cross-build host-tool and emulator
+control flow is tested, but does not establish another platform's runtime
+correctness. Further performance work includes reducing setup and packet
+overhead, extending fast-path coverage, wider SIMD, and direct ordered
+tile execution. These are follow-on opportunities; the existing VM
+continues to cover unsupported optimized contracts.
+
 GLSL programs are lowered to Mesa program instructions.  The complete scalar
 interpreter remains the correctness reference and handles the full supported
 instruction set.  At link/use time, eligible programs also receive a
@@ -282,7 +317,7 @@ resolution. Partial outputs keep the general stores, preserving unwritten
 components; scalar tails and copy-only programs retain their existing paths.
 `OSMESA_KERNEL_STATS=1` reports compilation acceptance, live value counts
 and the number of surviving texture samples.
-General arithmetic kernels remain opt-in while their execution and
+Interpreted general arithmetic kernels remain opt-in while their execution and
 compilation costs are being evaluated. Unsupported programs keep the
 established interpreter paths.
 Immutable kernels are cached by program version and backend options and
@@ -293,7 +328,7 @@ a program invalidates its cache, including remembered compiler rejections.
 Configure with `-DOSMESA_ENABLE_SHADER_JIT=ON` to build the optional x64
 DynASM backend. Supported Unix x64 builds automatically select native SSE2
 kernels; no environment settings are needed. OSMESA_KERNEL_JIT=0 (or an
-empty value) disables native compilation and restores automatic copy-only
+empty value) disables native compilation and restores automatic copy/sample
 selection. OSMESA_SHADER_KERNEL=0 selects decoded execution. To explicitly
 request the component SSE2 interpreter, set OSMESA_SHADER_KERNEL=1 and
 OSMESA_KERNEL_JIT=0. Generated functions
@@ -302,7 +337,7 @@ Simple arithmetic consumes resident operands directly and can overwrite an
 operand at its last use, preserving operand order and unaligned scratch.
 Executable memory is first writable, then sealed read/execute; allocation
 or protection failures retain the interpreter. Automatic selection accepts
-native programs or proven C copy/color shortcuts; it retains the VM for
+native programs or proven C copy/color/sample shortcuts; it retains the VM for
 other compiler rejections. Other architectures keep the C/SIMD backends.
 Eligible vertex programs also receive a native batch
 entry that gathers inputs, evaluates arithmetic and stores complete output
@@ -8895,7 +8930,7 @@ and paired median. Frozen sources/libraries, compiler records, positive
 and negative selection evidence, the restricted Obol attempt and all
 performance controls remain in .build-auto-texture-evidence/.
 
-The next stages should address the costs the measurements leave exposed:
+Further performance work can address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
   and sampler coordinates, and reduce uniform-guard overhead for mixed varying/uniform control flow.
