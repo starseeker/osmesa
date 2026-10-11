@@ -25,6 +25,8 @@ struct kernel_assembler {
     jmp_buf oom;
     GLint *registers;
     GLuint *last_use;
+    GLuint *wide_offsets; /* Byte offsets of varying values; NONE is scalar. */
+    GLboolean wide; /* Arithmetic width selected at code-generation time. */
     GLubyte *outputs;
     GLuint resident[10];
     void *code;

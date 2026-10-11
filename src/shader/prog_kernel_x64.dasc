@@ -6,16 +6,73 @@
 |.section code
 |.actionlist kernel_actions
 
+/* Width selection happens while generating code, never per shader op.
+ * Keep a single arithmetic schedule and operand order for SSE2 and AVX2.
+ * Memory accesses remain unaligned; guards always use the ordinary bank. */
+|.macro kernel_vec2, op, dst, src
+||    if (Dst->wide) {
+|        v..op ymm(dst), ymm(src)
+||    } else {
+|        op xmm(dst), xmm(src)
+||    }
+|.endmacro
+
+|.macro kernel_vec3, op, dst, src
+||    if (Dst->wide) {
+|        v..op ymm(dst), ymm(dst), ymm(src)
+||    } else {
+|        op xmm(dst), xmm(src)
+||    }
+|.endmacro
+
+|.macro kernel_vecimm, op, dst, src, imm
+||    if (Dst->wide) {
+|        v..op ymm(dst), ymm(dst), ymm(src), imm
+||    } else {
+|        op xmm(dst), xmm(src), imm
+||    }
+|.endmacro
+
+|.macro kernel_broadcast, dst, src
+||    if (Dst->wide) {
+|        vmovd xmm(dst), src
+|        vpbroadcastd ymm(dst), xmm(dst)
+||    } else {
+|        movd xmm(dst), src
+|        pshufd xmm(dst), xmm(dst), 0
+||    }
+|.endmacro
+
 static void
 kernel_x64_load(struct kernel_assembler *Dst, GLuint value, GLint target)
 {
     GLint reg = Dst->registers[value];
     if (reg >= 0) {
         if (reg != target) {
-            | movaps xmm(target), xmm(reg)
+            | kernel_vec2 movaps, target, reg
+        }
+    } else if (Dst->wide) {
+        const GLuint offset = Dst->wide_offsets[value];
+        if (offset == MESA_KERNEL_NONE) {
+            /* Uniforms and facing are scalar in the ordinary bank. */
+            | vbroadcastss ymm(target), dword [rax + value * 16]
+        } else {
+            | vmovups ymm(target), [rax + offset]
         }
     } else {
         | movups xmm(target), [rax + value * 16]
+    }
+}
+
+static void
+kernel_x64_store(struct kernel_assembler *Dst, GLuint value, GLint reg)
+{
+    if (Dst->wide) {
+        const GLuint offset = Dst->wide_offsets[value];
+        assert(offset != MESA_KERNEL_NONE);
+        | vmovups [rax + offset], ymm(reg)
+    } else {
+        | movups [rax + value * 16], xmm(reg)
     }
 }
 
@@ -610,11 +667,9 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         kernel_x64_vertex_inputs(Dst, k, label_base + 3 * k->count);
     }
     | mov edx, 0x3f800000
-    | movd xmm4, edx
-    | pshufd xmm4, xmm4, 0
+    | kernel_broadcast 4, edx
     | mov edx, 0x80000000
-    | movd xmm5, edx
-    | pshufd xmm5, xmm5, 0
+    | kernel_broadcast 5, edx
     for (step = first; step < end; ++step) {
         GLuint id = k->schedule[step];
         const struct mesa_kernel_node *n = k->nodes + id;
@@ -672,66 +727,65 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         }
         switch (n->op) {
         case MESA_K_QDX:
-            | movaps xmm1, xmm0
-            | shufps xmm0, xmm0, 0xf5
-            | shufps xmm1, xmm1, 0xa0
-            | subps xmm0, xmm1
+            | kernel_vec2 movaps, 1, 0
+            | kernel_vecimm shufps, 0, 0, 0xf5
+            | kernel_vecimm shufps, 1, 1, 0xa0
+            | kernel_vec3 subps, 0, 1
             break;
         case MESA_K_QDY:
-            | movaps xmm1, xmm0
-            | shufps xmm0, xmm0, 0xee
-            | shufps xmm1, xmm1, 0x44
-            | subps xmm0, xmm1
+            | kernel_vec2 movaps, 1, 0
+            | kernel_vecimm shufps, 0, 0, 0xee
+            | kernel_vecimm shufps, 1, 1, 0x44
+            | kernel_vec3 subps, 0, 1
             break;
         case MESA_K_NEG:
-            | xorps xmm(result), xmm5
+            | kernel_vec3 xorps, result, 5
             break;
         case MESA_K_ABS:
-            | movaps xmm1, xmm5
-            | andnps xmm1, xmm0
-            | movaps xmm0, xmm1
+            | kernel_vec2 movaps, 1, 5
+            | kernel_vec3 andnps, 1, 0
+            | kernel_vec2 movaps, 0, 1
             break;
         case MESA_K_FLOOR:
             /* Every finite float with magnitude >= 2^23 is integral.
              * Use integer conversion only for smaller values; preserve
              * large values, infinities, NaNs, and the sign of zero. */
-            | movaps xmm1, xmm5
-            | andnps xmm1, xmm0
+            | kernel_vec2 movaps, 1, 5
+            | kernel_vec3 andnps, 1, 0
             | mov edx, 0x4b000000
-            | movd xmm2, edx
-            | pshufd xmm2, xmm2, 0
-            | cmpps xmm1, xmm2, 1
-            | movaps xmm3, xmm1
-            | andps xmm1, xmm0
-            | cvttps2dq xmm1, xmm1
-            | cvtdq2ps xmm1, xmm1
-            | movaps xmm2, xmm0
-            | cmpps xmm2, xmm1, 1
-            | andps xmm2, xmm4
-            | subps xmm1, xmm2
-            | movaps xmm2, xmm5
-            | andps xmm2, xmm0
-            | orps xmm1, xmm2
-            | andps xmm1, xmm3
-            | andnps xmm3, xmm0
-            | orps xmm1, xmm3
-            | movaps xmm0, xmm1
+            | kernel_broadcast 2, edx
+            | kernel_vecimm cmpps, 1, 2, 1
+            | kernel_vec2 movaps, 3, 1
+            | kernel_vec3 andps, 1, 0
+            | kernel_vec2 cvttps2dq, 1, 1
+            | kernel_vec2 cvtdq2ps, 1, 1
+            | kernel_vec2 movaps, 2, 0
+            | kernel_vecimm cmpps, 2, 1, 1
+            | kernel_vec3 andps, 2, 4
+            | kernel_vec3 subps, 1, 2
+            | kernel_vec2 movaps, 2, 5
+            | kernel_vec3 andps, 2, 0
+            | kernel_vec3 orps, 1, 2
+            | kernel_vec3 andps, 1, 3
+            | kernel_vec3 andnps, 3, 0
+            | kernel_vec3 orps, 1, 3
+            | kernel_vec2 movaps, 0, 1
             break;
         case MESA_K_RCP:
-            | movaps xmm1, xmm4
-            | divps xmm1, xmm0
-            | movaps xmm0, xmm1
+            | kernel_vec2 movaps, 1, 4
+            | kernel_vec3 divps, 1, 0
+            | kernel_vec2 movaps, 0, 1
             break;
         case MESA_K_RSQ:
-            | movaps xmm1, xmm5
-            | andnps xmm1, xmm0
-            | sqrtps xmm1, xmm1
-            | movaps xmm0, xmm4
-            | divps xmm0, xmm1
+            | kernel_vec2 movaps, 1, 5
+            | kernel_vec3 andnps, 1, 0
+            | kernel_vec2 sqrtps, 1, 1
+            | kernel_vec2 movaps, 0, 4
+            | kernel_vec3 divps, 0, 1
             break;
         case MESA_K_INT:
-            | cvttps2dq xmm(result), xmm(result)
-            | cvtdq2ps xmm(result), xmm(result)
+            | kernel_vec2 cvttps2dq, result, result
+            | kernel_vec2 cvtdq2ps, result, result
             break;
         case MESA_K_POW:
 #ifdef _WIN32
@@ -746,7 +800,7 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                 const GLuint old = Dst->resident[i];
                 if (old == MESA_KERNEL_NONE) continue;
                 if (Dst->last_use[old] >= step) {
-                    | movups [rax + old * 16], xmm(i + 6)
+                    kernel_x64_store(Dst, old, i + 6);
                 }
                 Dst->registers[old] = -1;
                 Dst->resident[i] = MESA_KERNEL_NONE;
@@ -772,46 +826,44 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                 | pop r8
             }
             | mov edx, 0x3f800000
-            | movd xmm4, edx
-            | pshufd xmm4, xmm4, 0
+            | kernel_broadcast 4, edx
             | mov edx, 0x80000000
-            | movd xmm5, edx
-            | pshufd xmm5, xmm5, 0
-            | movups xmm0, [rax + id * 16]
+            | kernel_broadcast 5, edx
+            kernel_x64_load(Dst, id, 0);
             break;
 #endif
         case MESA_K_ADD:
-            | addps xmm(result), xmm(operand)
+            | kernel_vec3 addps, result, operand
             break;
         case MESA_K_SUB:
-            | subps xmm(result), xmm(operand)
+            | kernel_vec3 subps, result, operand
             break;
         case MESA_K_MUL:
-            | mulps xmm(result), xmm(operand)
+            | kernel_vec3 mulps, result, operand
             break;
         case MESA_K_MIN:
-            | minps xmm(result), xmm(operand)
+            | kernel_vec3 minps, result, operand
             break;
         case MESA_K_MAX:
-            | maxps xmm(result), xmm(operand)
+            | kernel_vec3 maxps, result, operand
             break;
         case MESA_K_EQ:
-            | cmpps xmm(result), xmm(operand), 0
-            | andps xmm(result), xmm4
+            | kernel_vecimm cmpps, result, operand, 0
+            | kernel_vec3 andps, result, 4
             break;
         case MESA_K_NE:
-            | cmpps xmm(result), xmm(operand), 4
-            | andps xmm(result), xmm4
+            | kernel_vecimm cmpps, result, operand, 4
+            | kernel_vec3 andps, result, 4
             break;
         case MESA_K_LT:
         case MESA_K_GT:
-            | cmpps xmm(result), xmm(operand), 1
-            | andps xmm(result), xmm4
+            | kernel_vecimm cmpps, result, operand, 1
+            | kernel_vec3 andps, result, 4
             break;
         case MESA_K_LE:
         case MESA_K_GE:
-            | cmpps xmm(result), xmm(operand), 2
-            | andps xmm(result), xmm4
+            | kernel_vecimm cmpps, result, operand, 2
+            | kernel_vec3 andps, result, 4
             break;
         case MESA_K_SELECT:
             if (uniform_select) {
@@ -830,11 +882,11 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                 break;
             }
             kernel_x64_load(Dst, n->src[2], 2);
-            | xorps xmm3, xmm3
-            | cmpps xmm0, xmm3, 4
-            | andps xmm1, xmm0
-            | andnps xmm0, xmm2
-            | orps xmm0, xmm1
+            | kernel_vec3 xorps, 3, 3
+            | kernel_vecimm cmpps, 0, 3, 4
+            | kernel_vec3 andps, 1, 0
+            | kernel_vec3 andnps, 0, 2
+            | kernel_vec3 orps, 0, 1
             break;
         default: return GL_FALSE;
         }
@@ -842,7 +894,7 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
         /* Windows XMM6..15 are nonvolatile. The first Windows backend
          * uses scratch slots so this stays a true leaf function: no
          * stack adjustment, saved registers, or unwind table is needed. */
-        | movups [rax + id * 16], xmm0
+        kernel_x64_store(Dst, id, 0);
 #else
         /* Retain SSA values in XMM6..15. Expired values need no store;
          * evict the value whose last use is furthest away if necessary.
@@ -865,18 +917,18 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                 if (Dst->last_use[Dst->resident[i]] >
                     Dst->last_use[Dst->resident[slot]]) slot = i;
             i = Dst->resident[slot];
-            | movups [rax + i * 16], xmm(slot + 6)
+            kernel_x64_store(Dst, i, slot + 6);
             Dst->registers[i] = -1;
         }
         Dst->resident[slot] = id;
         Dst->registers[id] = slot + 6;
         if (result != (GLint) slot + 6) {
-            | movaps xmm(slot + 6), xmm(result)
+            | kernel_vec2 movaps, slot + 6, result
         }
         if ((!vertex && !fragment && Dst->outputs[id]) ||
             (Dst->last_use[id] >= block_end &&
              ((!vertex && !fragment) || block_end < end || !Dst->outputs[id]))) {
-            | movups [rax + id * 16], xmm(result)
+            kernel_x64_store(Dst, id, result);
         }
 #endif
     }
@@ -903,13 +955,14 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
          * only once; evicted values and inputs are already in memory. */
         for (i = 0; i < k->count; ++i)
             if (Dst->outputs[i] && Dst->registers[i] >= 0) {
-                | movups [rax + i * 16], xmm(Dst->registers[i])
+                kernel_x64_store(Dst, i, Dst->registers[i]);
             }
         |=>label + 2:
     }
     | ret
     return GL_TRUE;
 }
+
 
 /* Unlike spatial lanes, these packet lanes may belong to different
  * triangles. Gather one column with the C adapter's scalar operation order;
