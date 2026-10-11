@@ -7983,6 +7983,80 @@ native-entry function probe exclusion remains; no suppression is added.
 Sources, libraries, census results, incomplete attempt, matched samples
 and validation logs remain in .build-component-layout-evidence/.
 
+Rejected reused-vertex perspective numerators
+
+A second producer/consumer prototype stored each varying * reciprocal-W
+product during emission of reused, unclipped compact triangle vertices.
+Specialized triangle entries then consumed those rounded numerators
+without repeating the products for gradients and left-edge origins. The
+common emitter fused weighting with viewport/snap preparation; other
+layouts used a separate pass. Position, raw offset X/Y, stride, semantic
+planes and later interpolation arithmetic stayed unchanged. Captured
+draws froze one format bit. Strict single-precision/SSE2 guards retained
+the original paths on other builds and with contraction/reassociation.
+No JIT or runtime compiler dependency was added.
+
+The separate-pass prototype passed 37 focused tests and 32 CAD audit
+executions. The fused version passed 41 focused checks and another 32
+CAD audit executions. Its expanded emitter oracle compared complete
+records, cursors, canaries and exception flags across four rounding
+modes, FTZ/DAZ, constant/strided sources, offset layouts and rejected
+maps. Each emitter variant subsequently passed 12,180 exact
+vertex-layout comparisons in the full GCC and Clang builds. A private
+mutation losing the captured format bit makes the worker fixture fail;
+the matching corrected library passes.
+
+An initial 56-run pilot and 112-run comparison retain 4,032 exact timed
+images. Broader sanitizer coverage then exposes pre-existing NULL + 0 in
+the grammar engine before rendering. Disabling numerator preparation
+still reproduces the failure. Guarding empty appends also exposes
+register-only emission into an empty buffer; those chains must still
+execute. Both guards are committed separately in 60815bd. The four
+texture cases pass under GCC and strict ASan/UBSan after that fix,
+without a new suppression.
+
+A freshly rebuilt parent and candidate both include the parser fix. Four
+alternating pairs for fourteen cases produce another 112 runs and 2,688
+exact timed images. Dense queued park-bench frame instructions fall
+0.069/0.501% for authored/derived normals, and temple falls
+0.224/0.446%. Ordinary park-bench saves 0.163/0.685%, temple
+0.321/0.539%, small temple 0.046/0.059%, and procedural 0.063/0.080%.
+Classic stays within 0.001%. Eight ordinary and eight dense queued pairs
+meet the predeclared 15% sibling-activity criterion. Their per-case CPU
+medians improve, but earlier comparisons are mixed and classic controls
+also vary substantially. These samples do not establish a consistent
+whole-frame speedup. Across all three comparisons, 280 matched runs
+retain 6,720 exact timed images.
+
+A private indexed adaptation of fragment_bench preserves the original
+grid payload and shaders, shares adjacent vertices, and measures process
+CPU only around draw/finish. Every frame's full image is checked outside
+timing. Four alternating pairs at grids 16/64/128 produce 24 runs and
+12,000 exact timed images across five modes. Both denser grids qualify
+all four pairs. Their normal-shading CPU medians regress 1.19/1.01%;
+derived-normal shading regresses 0.60% at grid 64 and improves 0.44% at
+grid 128. Fixed/unlit controls also vary, so this diagnostic does not
+isolate an attributable slowdown or establish a useful speedup.
+
+The numerator format is rejected. Its instruction savings are too small
+and its CPU results too inconsistent to justify another record contract,
+captured state and specialized walkers. All eleven experimental files,
+including the expanded emitter fixture, are restored. The independent
+parser fix remains. Future work should remove larger blocks of triangle
+and span processing or eliminate unused planes.
+
+Final validation of the restored pipeline passes all 266 GCC and 187
+JIT-disabled tests, 67 focused Clang and 67 strict ASan/UBSan checks,
+and 475 Obol tests with six existing skips. The existing native-entry
+function probe exclusion remains; no new suppression is added.
+Rebuilding reproduces the committed 60815bd GCC renderer byte for byte.
+All 1,007 exports and the libc/libm dependencies match the rebuilt
+baseline.
+
+Sources, libraries, mutations, incomplete sanitizer attempts, both
+matched baselines, exact images and final validation remain in
+.build-numerator-evidence/ and .build-grammar-empty-append-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
