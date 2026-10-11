@@ -1049,15 +1049,24 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #endif
 #ifdef INTERP_ATTRIBS
 	    /* Keep each active attribute's four components together. The active
-	     * list is stable for this triangle, so its dense index can address
-	     * private scratch while attr addresses the public span planes.
+	     * list is stable for this triangle, so its dense index addresses the
+	     * private step arrays while attr addresses the public span planes.
 	     *
 	     * Every left edge with rows initializes its active entries below.
 	     * The major edge is initialized even when the bottom half has no
 	     * rows; the top half either retains it or initializes a new edge.
 	     * Inner steps are assigned before scanning either nonempty half.
 	     * Inactive entries are never read and need no blanket clearing. */
+#ifdef TRIANGLE_FRAGMENT_SNAPSHOT
+            /* Captured span consumers leave interpolation planes unchanged.
+             * Keep the left-edge state in its final storage so each row can
+             * borrow it directly, without a second attribute copy. Row
+             * advances still occur after shading, in their original order. */
+#define TRI_ATTRIB_LEFT(a, attr) span.attrStart[attr]
+#else
 	    GLfloat attrLeft[FRAG_ATTRIB_MAX][4];
+#define TRI_ATTRIB_LEFT(a, attr) attrLeft[a]
+#endif
 	    GLfloat attrOuter[FRAG_ATTRIB_MAX][4];
 	    GLfloat attrInner[FRAG_ATTRIB_MAX][4];
 #endif
@@ -1339,10 +1348,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 		    const GLfloat t0 = TRI_ATTRIB(vLower, attr, a)[1] * invW;
 		    const GLfloat u0 = TRI_ATTRIB(vLower, attr, a)[2] * invW;
 		    const GLfloat v0 = TRI_ATTRIB(vLower, attr, a)[3] * invW;
-		    attrLeft[a][0] = s0 + (span.attrStepX[attr][0] * adjx + span.attrStepY[attr][0] * adjy) * (1.0F/FIXED_SCALE);
-		    attrLeft[a][1] = t0 + (span.attrStepX[attr][1] * adjx + span.attrStepY[attr][1] * adjy) * (1.0F/FIXED_SCALE);
-		    attrLeft[a][2] = u0 + (span.attrStepX[attr][2] * adjx + span.attrStepY[attr][2] * adjy) * (1.0F/FIXED_SCALE);
-		    attrLeft[a][3] = v0 + (span.attrStepX[attr][3] * adjx + span.attrStepY[attr][3] * adjy) * (1.0F/FIXED_SCALE);
+		    TRI_ATTRIB_LEFT(a, attr)[0] = s0 + (span.attrStepX[attr][0] * adjx + span.attrStepY[attr][0] * adjy) * (1.0F/FIXED_SCALE);
+		    TRI_ATTRIB_LEFT(a, attr)[1] = t0 + (span.attrStepX[attr][1] * adjx + span.attrStepY[attr][1] * adjy) * (1.0F/FIXED_SCALE);
+		    TRI_ATTRIB_LEFT(a, attr)[2] = u0 + (span.attrStepX[attr][2] * adjx + span.attrStepY[attr][2] * adjy) * (1.0F/FIXED_SCALE);
+		    TRI_ATTRIB_LEFT(a, attr)[3] = v0 + (span.attrStepX[attr][3] * adjx + span.attrStepY[attr][3] * adjy) * (1.0F/FIXED_SCALE);
 		    attrOuter[a][0] = span.attrStepY[attr][0] + dxOuter * span.attrStepX[attr][0];
 		    attrOuter[a][1] = span.attrStepY[attr][1] + dxOuter * span.attrStepX[attr][1];
 		    attrOuter[a][2] = span.attrStepY[attr][2] + dxOuter * span.attrStepX[attr][2];
@@ -1454,12 +1463,12 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 		    span.intTex[1] = tLeft;
 #endif
 
-#ifdef INTERP_ATTRIBS
+#if defined(INTERP_ATTRIBS) && !defined(TRIANGLE_FRAGMENT_SNAPSHOT)
 		    ATTRIB_LOOP_BEGIN
-		    span.attrStart[attr][0] = attrLeft[a][0];
-		    span.attrStart[attr][1] = attrLeft[a][1];
-		    span.attrStart[attr][2] = attrLeft[a][2];
-		    span.attrStart[attr][3] = attrLeft[a][3];
+		    span.attrStart[attr][0] = TRI_ATTRIB_LEFT(a, attr)[0];
+		    span.attrStart[attr][1] = TRI_ATTRIB_LEFT(a, attr)[1];
+		    span.attrStart[attr][2] = TRI_ATTRIB_LEFT(a, attr)[2];
+		    span.attrStart[attr][3] = TRI_ATTRIB_LEFT(a, attr)[3];
 		    ATTRIB_LOOP_END
 #endif
 
@@ -1548,10 +1557,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #ifdef INTERP_ATTRIBS
 			ATTRIB_LOOP_BEGIN
 			(void) attr;
-			attrLeft[a][0] += attrOuter[a][0];
-			attrLeft[a][1] += attrOuter[a][1];
-			attrLeft[a][2] += attrOuter[a][2];
-			attrLeft[a][3] += attrOuter[a][3];
+			TRI_ATTRIB_LEFT(a, attr)[0] += attrOuter[a][0];
+			TRI_ATTRIB_LEFT(a, attr)[1] += attrOuter[a][1];
+			TRI_ATTRIB_LEFT(a, attr)[2] += attrOuter[a][2];
+			TRI_ATTRIB_LEFT(a, attr)[3] += attrOuter[a][3];
 			ATTRIB_LOOP_END
 #endif
 		    } else {
@@ -1594,10 +1603,10 @@ static void NAME(GLcontext *ctx, const TRI_VERTEX *v0,
 #ifdef INTERP_ATTRIBS
 			ATTRIB_LOOP_BEGIN
 			(void) attr;
-			attrLeft[a][0] += attrInner[a][0];
-			attrLeft[a][1] += attrInner[a][1];
-			attrLeft[a][2] += attrInner[a][2];
-			attrLeft[a][3] += attrInner[a][3];
+			TRI_ATTRIB_LEFT(a, attr)[0] += attrInner[a][0];
+			TRI_ATTRIB_LEFT(a, attr)[1] += attrInner[a][1];
+			TRI_ATTRIB_LEFT(a, attr)[2] += attrInner[a][2];
+			TRI_ATTRIB_LEFT(a, attr)[3] += attrInner[a][3];
 			ATTRIB_LOOP_END
 #endif
 		    }
@@ -1639,6 +1648,7 @@ next_triangle:
 #undef TRI_WINDOW_SIZE
 #undef TRI_DEPTH
 #undef TRI_ATTRIB
+#undef TRI_ATTRIB_LEFT
 #undef TRI_STRIDE
 #undef REJECT_TRIANGLE
 #undef SETUP_CODE

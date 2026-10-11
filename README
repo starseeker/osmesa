@@ -7590,6 +7590,54 @@ work, without a general frame-time speedup. Sources, libraries, rejected
 trials, raw samples and validation logs remain in
 .build-native-span-init-evidence/.
 
+Retain captured raster row state in span planes
+
+Captured shader triangle batches now retain left-edge attribute values
+directly in their span start planes. Their dedicated consumer gathers
+inputs synchronously and leaves start/X/Y planes unchanged, including
+clipping and depth/stencil rejection. This removes the separate dense
+left-edge array and the copy into span storage on every row. Edge setup,
+inner/outer step expressions, repeated additions and their order remain
+the same. The ordinary triangle templates keep their existing private
+left-edge storage because their consumers have different contracts.
+
+Validation passes 266 GCC tests, 187 JIT-disabled tests, 19 focused Clang
+cases and 19 focused ASan/UBSan cases, plus 475 Obol tests with six existing
+skips. The sanitizer command was interrupted after eighteen passing cases;
+the remaining case passes separately. A retained fixture checks all three
+planes byte-for-byte after snapshot submission, with byte/float buffers,
+ordinary/derivative shaders, clipped spans of lengths 1/2/3/4/7/41,
+depth/stencil acceptance and rejection, and disabled color writes. Its 960
+comparisons pass with native, SSE2 and portable execution. It links the
+production GCC objects directly to access private helpers without exporting
+them. The 1,007 library exports are unchanged. Production preprocessing
+differs only in the two captured triangle functions; all other triangle
+paths remain identical at that level.
+
+Delayed 600-frame temple profiles place 34.6-35.7% of sampled cycles in
+the captured triangle walker, with startup parser symbols absent from
+the hot functions. The separate snapshot span adapter accounts for
+3.2-3.7%. These profiles identify targets; they do not isolate timed frames.
+
+Two final frame series use fixed or flexible thread placement, four
+alternating parent/current pairs per case and 24 timed frames per run:
+224 runs and 5,376 exact timed images. Dense queued park-bench authored/
+derived-normal instructions fall 6.489/7.840%; temple falls 5.644/6.192%.
+Small temple saves 1.786/1.774%, and procedural geometry saves
+6.128/6.690%. Ordinary GLSL and classic control instruction medians remain
+within 0.001%. The separate pilot adds 56 runs and 672 exact timed images.
+
+Fixed-placement dense park-bench CPU medians improve 5.47/13.44%, and
+temple improves 7.69/5.10%. Flexible-placement medians improve
+8.23/2.78% and 0.66/3.88%, respectively, but pair ranges and run-order
+effects remain large. Flexible small-temple authored CPU regresses 12.83%
+despite fewer instructions; fixed placement improves 2.13%. One ordinary
+GLSL control alternates between roughly 25 and 44 ms in both libraries
+with identical instruction counts; its cause is unresolved. These results
+establish reduced captured-raster work, without a general frame-time
+speedup. Sources, libraries, raw samples, the private read-only fixture
+and validation logs remain in .build-pipeline-next-evidence/.
+
 The next stages should address the costs the measurements leave exposed:
 
 * Extend conditional input liveness to components in raster/vertex setup
@@ -7619,8 +7667,10 @@ The next stages should address the costs the measurements leave exposed:
   across triangles, and native varying-W spans now cover partial packets;
   other input contracts still waste lanes on short spans.
   Proven primary-color copies now retain byte colors and use reduced
-  triangle setup; remaining edge walking, vertex data movement and
-  per-span validation costs still need work against the matched controls.
+  triangle setup. Captured rasterizers retain left-edge state in read-only
+  span planes, avoiding a copy on each row. Remaining edge walking, vertex
+  data movement and per-span validation costs still need work against the
+  matched controls.
 * Extend the span-invariance proof and direct interpolation to more input
   contracts. Reduce per-span machine setup and packet overhead before moving
   ordinary arithmetic shaders to tiles. Native span setup now borrows the

@@ -53,7 +53,10 @@ _swrast_queue_raster_batch(GLcontext *ctx, const GLfloat *vertices,
 extern void _swrast_flush_raster_queue(GLcontext *ctx);
 extern void _swrast_destroy_raster_pool(struct sw_raster_pool *pool);
 
-/* Dedicated template adapter: captured draws never consult a live shader. */
+/* Dedicated template adapter: captured draws never consult a live shader.
+ * Snapshot span submission reads attrStart/StepX/StepY without modifying
+ * them. The rasterizer may keep its row state directly in these planes;
+ * consumers must finish gathering before the caller advances that state. */
 struct sw_snapshot_packet {
     struct gl_fragment_snapshot *shader;
     GLuint count;
