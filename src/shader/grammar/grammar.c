@@ -916,7 +916,10 @@ static int barray_append(barray **ba, barray **nb)
     if (barray_resize(ba, (**ba).len + (**nb).len))
 	return 1;
 
-    mem_copy((**ba).data + len, (**nb).data, (**nb).len);
+    /* Empty arrays can have NULL data. Avoid pointer arithmetic before
+     * the copy wrapper has a chance to reject a zero-length copy. */
+    if ((**nb).len)
+	mem_copy((**ba).data + len, (**nb).data, (**nb).len);
 
     return 0;
 }
@@ -929,11 +932,15 @@ static int barray_append(barray **ba, barray **nb)
 static int barray_push(barray **ba, emit *em, byte c, unsigned int pos, regbyte_ctx **rbc)
 {
     unsigned int count = emit_size(em);
+    byte *data;
 
     if (barray_resize(ba, (**ba).len + count))
 	return 1;
 
-    return emit_push(em, (**ba).data + ((**ba).len - count), c, pos, rbc);
+    /* Register-only chains still need to run when no bytes are emitted.
+     * Their empty output buffer can be NULL, so do not offset it. */
+    data = (**ba).data;
+    return emit_push(em, data ? data + ((**ba).len - count) : NULL, c, pos, rbc);
 }
 
 /*
