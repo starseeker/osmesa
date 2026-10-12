@@ -1,0 +1,183 @@
+Selective production span8 integration, 2026-10-11
+================================================
+
+The justified part of the prototype is now integrated into the ordinary
+renderer: selective full-packet AVX2 spans, a shared arithmetic emitter,
+and compact independently owned scratch. The normal .build library has
+been rebuilt and checked against Obol images. The implementation remains
+self-contained C with the existing vendored minilua/DynASM build. Python
+and GDB are qualification tools, with no new build or runtime dependency.
+
+Admission and ownership
+-----------------------
+
+Automatic admission requires Linux SysV x64, runtime CPU/OS AVX2 support,
+the existing varying-W native-span contract, weighted varying arithmetic
+cost of at least 16, and a span length of at least 16. Ordinary arithmetic
+scores one, reciprocal/square-root/select four, and floor eight; uniform
+selects score zero. Varying scalar POW excludes automatic wide compilation.
+Every wide packet contains eight covered samples. Masks, tails, fixed-W,
+sampling and unsupported contracts keep their existing execution paths.
+
+OSMESA_NATIVE_SPAN8=0 disables wide compilation. Unset or auto selects
+automatic admission. An explicit nonzero request such as 1 bypasses the
+cost/length gates, with full packets of eight, while CPU/ABI and shader
+support remain mandatory. JIT/SIMD disable controls defeat this request.
+Other supported SysV GCC/Clang hosts can explicitly request the path;
+Windows keeps it disabled. Performance qualification here is Linux only.
+
+Both widths use the same arithmetic schedule, register allocation and
+spill policy. DynASM macros select width during generation. Interpolation
+preserves eight scalar numerator additions, the original Q sequences and
+two SSE divides. There is no approximate math or FMA substitution. Uniform
+guards and facing broadcast existing scalar slots; only varying values
+need wide slots. Output publication is packed RGBA, with no promise about
+incidental narrow varying scratch after a wide call.
+
+Cache keys distinguish disabled, automatic and forced policies while old
+adapters remain live. Programs and frozen snapshots independently own
+both scratch banks, including size accounting. Generated code retains
+W^X publication and allocation-failure fallback.
+
+Validation and actual dispatch
+------------------------------
+
+GCC 13.3 passes all 285 JIT-enabled tests. The no-JIT build passes all 192
+tests. Clang 17 and GCC ASan/UBSan each pass the 33 selected native-span
+and snapshot checks, without suppressions. The normal .build passes two
+additional wide fixtures and matches six complete parent Temple images.
+
+Eleven new CTests cover admission, width-policy cache transitions, guarded
+and varying selects, register pressure, scalar POW under forced admission,
+uncached plans, C tails and 17 arithmetic-operation fixtures. A complete
+run checks 6,940,080 combinations against the existing C adapter: exact
+color bits and sticky FP flags across rounding modes, FTZ, uniform epochs,
+exceptional planes, masks and selected lengths from 1 through 513. Compact
+scratch and all output boundaries have canaries at both ends. Workers run
+after source deletion. Generated instructions are not themselves sanitizer
+instrumented; the bounds checks and native-code mutant provide additional
+coverage. A separately compiled vaddss-to-vsubss mutant is rejected by the
+unchanged fixture, while the measured candidate stays untouched.
+
+Twenty-four Obol correctness executions produce 144 matching full PPMs
+across pristine parent, disabled candidate and automatic candidate. This
+includes authored/face normals and queued execution with three background
+workers. All 1,007 public exports and existing libc/libm dependencies agree.
+
+A separate read-only debugger observation confirms an actual automatic
+wide call inside a larger Temple frame. That shader has 278 nodes, 118
+uniforms, 318 extra four-float scratch vectors, minimum span 16 and 31,164
+bytes of total native code. Total value scratch is 596 vectors / 9,536
+bytes, compared with the prototype's 834 vectors / 13,344 bytes: 28.5%
+less. All debugger timings are excluded from performance comparisons.
+
+Actual frame performance
+-------------------------
+
+Measurements use the frozen real perspective and Obol consumers on the
+i7-8700K, with serial execution and no raster workers. Each complete series
+has four rotated/reversed repetitions of pristine four-lane parent,
+candidate disabled and candidate automatic. Positive percentages below
+mean lower time. Medians use matched repetitions where both runs pass
+the selected-core and SMT-sibling external-activity limit of 15%.
+
+The complete CPU 5 synthetic repeat provides at least two qualified
+parent/automatic pairs for every case, including the JIT-disabled control.
+Its median frame-time reductions are:
+
+  Perspective case       Parent/auto (pairs)   Disabled/auto (pairs)
+  Normal, grid 1             40.45% (3)             40.13% (3)
+  Normal, grid 32            15.26% (2)             16.98% (3)
+  Face, grid 1               37.95% (2)             37.65% (2)
+  Face, grid 32              17.32% (3)             17.96% (3)
+
+These are matched elapsed/nominal-viewport-pixel measurements, not a count
+of covered pixels. The earlier CPU 2 series confirms 39.70-40.94% for long
+spans and 14.98-15.78% for the fine grid. CPU 5 parent/automatic control
+medians are flat +0.44%, copy +0.69%, texture +1.16%, JIT-disabled -0.94%
+and classic -1.16%, each with two or three qualified pairs. No gain is
+attributed to those controls. The initial CPU 2 JIT-disabled result has
+only one qualified pair and is not evidence of a JIT-disabled improvement.
+
+The complete initial CPU 2 CAD series has the better quiet-pair coverage.
+Median per-frame process CPU reductions are:
+
+  Obol case                    Parent/auto (pairs)  Disabled/auto (pairs)
+  Parkbench authored, 16/512        +0.37% (3)           +0.67% (3)
+  Parkbench face, 16/512            +0.11% (1)           +0.08% (3)
+  Temple authored, 16/512           -1.25% (2)           -2.10% (1)
+  Temple face, 16/512               -0.39% (1)           +0.65% (1)
+  Parkbench authored, 2/512         -0.40% (2)           +2.10% (2)
+  Temple authored, 2/1024          +16.53% (2)          +16.07% (2)
+  Classic Parkbench, 16/512         +1.04% (2)           +0.20% (2)
+  Classic Temple, 16/512            -0.47% (2)           -1.46% (2)
+
+The larger Temple parent/automatic CPU pairs improve 15.17-17.88%; wall
+time improves 16.49% at the median and instructions fall 18.62%. The noisy
+CPU 5 repeat has one qualified pair for this case, improving CPU 15.56%
+with the same instruction reduction. Most other CPU 5 CAD comparisons
+have zero or one qualified pair; they do not establish additional effects.
+
+Dense scenes and larger Parkbench have no reliable demonstrated benefit.
+Small positive and negative differences are comparable to disabled/parent
+and classic controls, with sparse quiet-pair coverage. This is selective
+acceleration for long arithmetic spans, not evidence of a universal GLSL
+advantage or a justification for broad raster/tile redesign. First-frame
+and frontend/compilation costs are outside these frame timing windows.
+Queued performance and other CPUs/operating systems remain unqualified.
+
+Generation and storage costs
+-----------------------------
+
+After all frame jobs finished, compile_bench.c reused immutable regression
+plans and the qualified GCC unit-test objects. It performs 3,600 fresh
+native compilations: nine batches of 100 adjacent off/auto pairs for each
+of two shaders, alternating pair order. Intervals include native emission,
+link/encode and W^X publication, and exclude IR construction, cache lookup,
+destruction and rendering. CPU and wall clock read overhead is included.
+These synthetic diagnostics are separate from actual frame measurements.
+
+The 58-node guarded shader stays narrow automatically: both policies emit
+9,134 bytes with zero wide scratch. Its paired median extra CPU cost is
+0.7 microseconds, with mixed signs across batches. The admitted 36-node
+pressure shader grows from 5,051 to 6,991 code bytes (+38.4%) and allocates
+72 extra scratch vectors. Its paired median extra native generation cost
+is 13.7 microseconds / 25.0%, ranging 9.5-20.8 microseconds across batches.
+Per-policy median CPU times are approximately 49 and 62 microseconds.
+These are local synthetic emission costs, not end-to-end shader startup
+latencies; absolute timings vary with host load. Code and storage costs
+reinforce keeping the cost gate and excluding scalar POW by default.
+
+Evidence and reproduction
+-------------------------
+
+Local evidence is in .build-span8-integration-evidence/. Frame inputs were
+frozen at 1d4f000b31280b95065723ec9a90f3f54f98dd7c. The pristine parent
+is the earlier frozen four-lane build, whose core sources match e69f867.
+The independent audit passes source/archive/library pins, all validation,
+actual dispatch, complete images, placement/activity decisions, raw metrics
+and paired medians. evidence.json retains its compact digests and the
+separately pinned post-timing generation records. Earlier sealed evidence
+directories and external Obol inputs were not modified.
+
+Across four complete series, 408 executions render 18,816 frames and save
+1,368 full performance images. Every rejected run remains. Quiet run
+counts are fragments CPU 2: 89/108, CPU 5: 74/108; CAD CPU 2: 49/96,
+CPU 5: 23/96. Series are not pooled or filtered by favorable results.
+No builds, tests, diagnostics, debuggers or profilers overlap frame timing.
+CPU 0 observes from a separate physical core.
+
+Initial serial CTest runs interrupted by the execution time limit, the
+unsupported CMP fixture setup and initial debugger setup attempts remain
+archived. The corrected fixture, completed parallel test suites and final
+dispatch observation pass. Initial generation batches with load drift
+also remain archived; the final tool compares adjacent compilations.
+
+README documents frame validation and timing. Run generation diagnostics
+only after every frame job has finished, using the qualified Ninja build:
+
+  python3 experiments/span8_integration/compile_cost.py ROOT 3
+
+This diagnostic refuses an existing compile-cost directory. For fresh
+evidence, keep ROOT/audit.json as the new checkpoint; do not overwrite a
+tracked historical evidence file included in the new freeze.

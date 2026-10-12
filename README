@@ -9024,9 +9024,29 @@ snapshot workers and an actual generated-code mutant test. Selected
 ASan/UBSan checks pass, as do all 274 existing tests with the experiment
 disabled. Complete perspective and Obol images agree across pristine
 parent, candidate off and candidate on, including queued snapshots.
-Production sources, the normal build and the main library are unchanged.
+That prototype left production sources and the normal build unchanged.
 See experiments/span8/RESULTS for paired frame measurements, packet-use
 diagnostics, retained controls, evidence audit and integration limits.
+
+Selective eight-lane production integration, 2026-10-11
+
+The ordinary renderer now integrates the justified span improvements:
+shared SSE2/AVX2 arithmetic emission, compact private varying scratch and
+automatic full eight-sample packets for sufficiently expensive varying-W
+shaders on spans of at least 16 samples. Automatic admission requires a
+supported Linux x64 CPU/OS; scalar POW, masked packets, tails and unsupported
+contracts retain existing paths. OSMESA_NATIVE_SPAN8=0 disables the path;
+unset or auto selects the conservative policy. The C/minilua build has no
+new dependency, and the normal .build library has been rebuilt.
+
+Measured perspective frame time falls 38-40% for long spans and 15-17% for
+the fine grid. Larger Obol Temple frame CPU time falls 16.5%, with 18.6%
+fewer instructions. Dense CAD remains near unchanged with noisy small
+differences. The observed Temple shader uses 28.5% less value scratch than
+the prototype. All 285 GCC tests, 192 no-JIT tests and selected Clang and
+ASan/UBSan checks pass, with matching complete Obol images and unchanged
+public exports. See experiments/span8_integration/RESULTS for admission,
+generation/storage costs, paired measurements, controls and limitations.
 
 
 --------------------------------------------------------------------------------

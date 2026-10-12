@@ -1,0 +1,184 @@
+{
+  "evidence_root": ".build-span8-integration-evidence",
+  "frame_audit_sha256": "0d3723c0ea685e454a61837d8625ba7e738bc02b4b8832f969151c3f6307ea35",
+  "frame_audit": {
+    "freeze_sha256": "8be012333bebdc31cbec2c3ec02aa51a47d13b98c27e8f22dc8b29ad4d137738",
+    "commit": "1d4f000b31280b95065723ec9a90f3f54f98dd7c",
+    "series": [
+      {
+        "directory": "measured-cad-cpu2",
+        "runs": 96,
+        "quiet_runs": 49,
+        "metadata_sha256": "2b14c1166d0893512451f0348523bf440d331ad7531fa83c581be6ef1df4daf3",
+        "runs_sha256": "a7ff5803dd33f6a844e52c8672dcfebb295781052535daaf425b152b16f3d6fb",
+        "summary_sha256": "3166efa35a43c61ed1bf915878417c975b77eddeb739825fdf2793c00359c1ae"
+      },
+      {
+        "directory": "measured-cad-cpu5",
+        "runs": 96,
+        "quiet_runs": 23,
+        "metadata_sha256": "c8e3044ea03be78408d0f1750bfbf42c2870ff724d05d94aa2c33259cda34b29",
+        "runs_sha256": "30e31e4a9a34606e61075f4e9d019538f966c97f1066ddf3c2bbe9a5c3979064",
+        "summary_sha256": "f8e7b3914bd8548e3220d96ab0c5f8dc29e30fb14f0ff99f34cf4fd4fec02abc"
+      },
+      {
+        "directory": "measured-fragments-cpu2",
+        "runs": 108,
+        "quiet_runs": 89,
+        "metadata_sha256": "5834608f3ada3e46e269d5b563b7603f0419750f7b907c6f0fefffaace3f86e5",
+        "runs_sha256": "3c1a971ded448d541ebedfa862812ea4bca542dc11ff19095fa650a142820a85",
+        "summary_sha256": "e005264a06a6e7c2c29ebfef5da28d711f1e16a0aaddb39344531ec180d7b5d2"
+      },
+      {
+        "directory": "measured-fragments-cpu5",
+        "runs": 108,
+        "quiet_runs": 74,
+        "metadata_sha256": "e7225d1e7c1c3556fd04d949355e4d9d6a109dbf0e1e25b061f3a09591beef6a",
+        "runs_sha256": "00228af9094a275859a9de444629d4ba78dcaf730b411a93cda9058b3ec8ccdb",
+        "summary_sha256": "eba4caaabbf362289b107df0bac699dc580c293a820720f9d3514b93e69d6e7b"
+      }
+    ],
+    "validation": {
+      "gcc": 285,
+      "nojit": 192,
+      "clang": 33,
+      "asan_ubsan": 33,
+      "obol_executions": 24,
+      "obol_images": 144,
+      "actual_automatic_kernel": {
+        "count": 278,
+        "uniforms": 118,
+        "scratch_vectors": 318,
+        "minimum_span": 16,
+        "code_bytes": 31164
+      }
+    },
+    "exports": 1007,
+    "needed": [
+      "libm.so.6",
+      "libc.so.6"
+    ],
+    "libraries": {
+      "parent": "e08f4fb08330a73c1b22a4b1e0187d964085d29a319f9dd89f3ac225cafdf9ae",
+      "candidate": "2e6148435d379e25418c1959fa83639d516c9e47ebadc7941e4ce82441d6fcaa"
+    },
+    "auditor_sha256": "f126c95b0f8b38079819da742ea61118f7476178f123630f44038c7667c41383",
+    "main_library_sha256": "be2051eeb96b0400e3807419d1c6866dfa2d3154ba4e5eac43d3c74c4aa8ca70",
+    "main_validation_sha256": "1216a01e650066a929f1859d409feab3a39c62a60df8575fed07a2f354943f9c"
+  },
+  "generation_validation": {
+    "records_sha256": "eb3d1bc7eddb8b28db1c23b693c3595d1f1ee04b478e950729211dd44c69e27a",
+    "source_sha256": "3cdcb88b23065baf371b334970243859f51729d4bfaf19773ad7a7cf8975f536",
+    "driver_sha256": "1a03ec1b268f50fd749c56b24f8d31c3107ca7f48a2e7aca0e2f6ae4435f8e04",
+    "raw_log_sha256": "7073c90d82ed7e9fef851f38ec8a225f528da8b97d70fdcda47603e0a40b83ac",
+    "compilations": 3600,
+    "paired": [
+      {
+        "fixture": "guarded",
+        "cpu_additional_us": {
+          "median": 0.67539,
+          "min": -6.21697,
+          "max": 5.18559
+        },
+        "cpu_additional_percent": 0.8647296566289375
+      },
+      {
+        "fixture": "pressure",
+        "cpu_additional_us": {
+          "median": 13.72432,
+          "min": 9.49491,
+          "max": 20.81997
+        },
+        "cpu_additional_percent": 24.982788883268412
+      }
+    ],
+    "scope": "Synthetic immutable plans; fresh emission/link/encode/W^X publication only. IR construction, cache, destruction and rendering are outside each interval. Nine batches of 100 adjacent off/auto pairs, with alternating pair order; thread CPU and wall time include clock read overhead. No real-frame performance jobs overlap."
+  },
+  "generation_summary": [
+    {
+      "fixture": "guarded",
+      "policy": "off",
+      "batches": 9,
+      "iterations": 900,
+      "count": 58,
+      "uniforms": 18,
+      "code_bytes": 9134,
+      "extra_vectors": 0,
+      "cpu_us": {
+        "median": 87.46239999999999,
+        "min": 77.33825999999999,
+        "max": 126.88305
+      },
+      "wall_us": {
+        "median": 90.10314,
+        "min": 77.99877000000001,
+        "max": 128.93234
+      }
+    },
+    {
+      "fixture": "guarded",
+      "policy": "auto",
+      "batches": 9,
+      "iterations": 900,
+      "count": 58,
+      "uniforms": 18,
+      "code_bytes": 9134,
+      "extra_vectors": 0,
+      "cpu_us": {
+        "median": 91.54409,
+        "min": 76.32099000000001,
+        "max": 130.88067
+      },
+      "wall_us": {
+        "median": 92.54245,
+        "min": 77.18010000000001,
+        "max": 131.69167000000002
+      }
+    },
+    {
+      "fixture": "pressure",
+      "policy": "off",
+      "batches": 9,
+      "iterations": 900,
+      "count": 36,
+      "uniforms": 0,
+      "code_bytes": 5051,
+      "extra_vectors": 0,
+      "cpu_us": {
+        "median": 49.39131,
+        "min": 44.933099999999996,
+        "max": 70.08160000000001
+      },
+      "wall_us": {
+        "median": 51.84621,
+        "min": 45.57543,
+        "max": 71.42542999999999
+      }
+    },
+    {
+      "fixture": "pressure",
+      "policy": "auto",
+      "batches": 9,
+      "iterations": 900,
+      "count": 36,
+      "uniforms": 0,
+      "code_bytes": 6991,
+      "extra_vectors": 72,
+      "cpu_us": {
+        "median": 62.14455,
+        "min": 55.42315,
+        "max": 90.90157
+      },
+      "wall_us": {
+        "median": 64.10058000000001,
+        "min": 56.489419999999996,
+        "max": 94.74083
+      }
+    }
+  ],
+  "reported_series": {
+    "fragments": "measured-fragments-cpu5",
+    "cad": "measured-cad-cpu2"
+  },
+  "scope": "Selective production integration. All four complete frame series retained and audited; no pooling by favorable result. Synthetic generation diagnostics were added and pinned separately after frame timing. Source, libraries and the seven frozen timing/validation tools are unchanged."
+}
