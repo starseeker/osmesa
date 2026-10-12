@@ -1,0 +1,55 @@
+Production fused span8 qualification
+===================================
+
+Production rendering now uses the shared SSE2/AVX2 emitter. Automatic
+eight-lane admission requires Linux SysV x64, runtime CPU/OS AVX2 support,
+the existing varying-W native-span contract, enough varying arithmetic,
+and a span of at least 16 samples. Every wide packet must contain eight
+covered samples. Masks, tails and unsupported contracts retain existing
+execution. Scalar POW is excluded from automatic wide compilation.
+
+OSMESA_NATIVE_SPAN8=0 disables wide compilation. Leaving the variable
+unset, or setting it to auto, selects the automatic policy. An explicit
+nonzero request such as 1 bypasses the cost/length gates for validation,
+using full eight-sample packets; CPU/ABI and shader support still apply.
+The optional JIT/SIMD disable controls also disable wide compilation.
+The kernel cache distinguishes these policies while old owners stay live.
+
+The ordinary C/minilua build has no new dependency. Python and GDB are
+only qualification tools. Build normally with OSMESA_ENABLE_SHADER_JIT=ON
+and run CTest. Eleven new native-span tests cover exact colors/FP flags,
+compact scratch bounds, arithmetic operations, cache transitions, automatic
+admission, uncached plans, C tails and frozen worker snapshots. Unsupported
+hosts skip native AVX2 fixtures. The portable/no-JIT build remains supported.
+
+These local evidence scripts reuse the earlier assessment's instrumented
+consumers and Obol build/assets. ROOT contains candidate, nojit, clang and
+asan build directories, a copy of the pristine four-lane library under
+parent/src, and copies of the frozen perspective_bench and its C source.
+Preserve the respective configure/build/CTest logs in ROOT. The baseline
+core source hashes are checked against pre-integration e69f867. Nothing
+writes to the earlier evidence directories.
+
+Before timing, complete all builds and tests and run:
+
+  python3 experiments/span8_integration/verify_mutant.py ROOT
+  python3 experiments/span8_integration/verify_obol.py ROOT
+  python3 experiments/span8_integration/proof.py ROOT
+  python3 experiments/span8_integration/freeze.py ROOT
+
+Save an ABI/export comparison as ROOT/abi.json before freezing. The freeze
+pins source, archive, libraries, tools, build configuration and validation;
+it refuses an existing manifest. Finish every build, test, diagnostic and
+debugger process before starting performance measurements. Run sequentially
+on a quiet physical core with a separate observer core:
+
+  python3 experiments/span8_integration/measure.py ROOT fragments 2
+  python3 experiments/span8_integration/measure.py ROOT cad 2
+  python3 experiments/span8_integration/audit.py ROOT
+
+Four rotated/reversed comparisons use pristine parent, candidate disabled
+and candidate automatic. The shared observer verifies actual executable,
+mapped renderer, affinity, loop boundaries and selected-core/SMT activity.
+Every rejected run remains. The independent audit reconstructs raw frame
+metrics, placement/activity decisions, full image comparisons and paired
+medians. Queued correctness is checked separately; timings are serial.
