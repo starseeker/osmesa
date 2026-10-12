@@ -151,6 +151,9 @@ for directory in sorted(root.glob('measured-*')):
     audited.append(dict(directory=directory.name, runs=len(records), quiet_runs=sum(x['activity']['quiet'] for x in records),
                         metadata_sha256=sha(directory / 'metadata.json'), runs_sha256=sha(directory / 'runs.json'),
                         summary_sha256=sha(directory / 'summary.json')))
+assert any(r['directory'].startswith('measured-fragments-') for r in audited)
+assert any(r['directory'].startswith('measured-cad-') for r in audited)
+
 def exports(path):
     return sorted(line.split()[-1] for line in subprocess.check_output(['nm', '-D', '--defined-only', str(path)], text=True).splitlines())
 def needed(path):
@@ -158,11 +161,24 @@ def needed(path):
 parent, candidate = [root / v / 'src/libosmesa.so' for v in ('parent', 'candidate')]
 assert exports(parent) == exports(candidate) and len(exports(candidate)) == 1007
 assert needed(parent) == needed(candidate)
+main = read(root / 'main-image/records.json')
+main_library = repo / '.build/src/libosmesa.so'
+assert main['exit'] == 0 and sha(main_library) == main['library_sha256']
+assert exports(main_library) == exports(candidate) and needed(main_library) == needed(candidate)
+assert '100% tests passed, 0 tests failed out of 2' in (root / 'main-tests.log').read_text()
+reference = next(r for r in obol if r['variant'] == 'parent' and
+                 r['case']['model'] == 'temple' and r['case']['instances'] == 2)
+assert main['images'] == reference['images']
+for i, digest in enumerate(main['images']):
+    p = root / 'main-image' / f'temple-{i}.ppm'
+    assert sha(p) == digest
+    assert p.read_bytes() == (root / 'obol-validation' / (reference['prefix'] + f'-{i}.ppm')).read_bytes()
 report = dict(freeze_sha256=sha(root / 'freeze.json'), commit=freeze['commit'], series=audited,
     validation=dict(gcc=285, nojit=192, clang=33, asan_ubsan=33, obol_executions=24, obol_images=144,
                     actual_automatic_kernel=proof['kernel']),
     exports=len(exports(candidate)), needed=needed(candidate), libraries=freeze['libraries'],
-    auditor_sha256=sha(Path(__file__)))
+    auditor_sha256=sha(Path(__file__)), main_library_sha256=main['library_sha256'],
+    main_validation_sha256=sha(root / 'main-image/records.json'))
 (root / 'audit.json').write_text(json.dumps(report, indent=2) + '\n')
 print('PASS frozen production inputs, validators, actual dispatch, raw metrics, complete images and paired quiet-core medians')
 for row in audited: print(row['directory'], row['runs'], 'runs,', row['quiet_runs'], 'quiet')
