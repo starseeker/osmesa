@@ -151,6 +151,25 @@ if (OSMESA_ENABLE_SHADER_JIT)
   if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(native_span_test PRIVATE -O3)
   endif ()
+  add_executable(native_span8_test native_span8_test.c
+    ../src/shader/prog_kernel.c ../src/shader/prog_kernel_cache.c
+    ../src/shader/prog_kernel_jit.c ../src/shader/prog_vertex_transform.c
+    ../src/shader/prog_instruction.c ../src/shader/slang/slang_library_noise.c
+    ../src/main/imports.c ../src/glapi/glthread.c)
+  target_include_directories(native_span8_test PRIVATE
+    ../src/main ../src/glapi ../src/shader ../src/shader/slang)
+  target_link_libraries(native_span8_test ${M_LIBRARY} Threads::Threads)
+  target_compile_definitions(native_span8_test PRIVATE OSMESA_ENABLE_SHADER_JIT)
+  osmesa_use_shader_codegen(native_span8_test)
+  if (CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(native_span8_test PRIVATE -O3)
+  endif ()
+  foreach (variant guarded mixed unconditional pressure pow pressure-pow
+                   auto-pressure policy ops pressure-uncached pressure-c-tails)
+    add_test(NAME osmesa_native_span8_${variant}
+      COMMAND native_span8_test ${variant})
+    set_tests_properties(osmesa_native_span8_${variant} PROPERTIES SKIP_RETURN_CODE 77)
+  endforeach ()
   foreach (variant cached uncached pow pow_uncached disabled tails_disabled
                    mixed mixed_uncached unconditional unconditional_uncached
                    pressure pressure_uncached pressure_pow pressure_pow_uncached

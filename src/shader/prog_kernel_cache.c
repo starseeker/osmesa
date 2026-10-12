@@ -92,6 +92,10 @@ _mesa_kernel_cache_acquire(const struct gl_program *program,
     struct mesa_kernel_cache_entry *entry = NULL;
     GLuint options = kernel_cache_option("OSMESA_DISABLE_KERNEL_SIMD") |
         (_mesa_kernel_native_enabled() << 1);
+    /* Keep width policies distinct while old adapters and snapshots
+     * continue to own their immutable code. */
+    if (program->Target == GL_FRAGMENT_PROGRAM_ARB)
+        options |= _mesa_kernel_native_span8_policy() << 2;
     *kernel = NULL;
     _glthread_LOCK_MUTEX(kernel_cache_mutex);
     if (cache) {

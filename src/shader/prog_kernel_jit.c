@@ -34,6 +34,7 @@ struct kernel_assembler {
     GLuint vertex_label;
     GLuint fragment_label;
     GLuint span_label;
+    GLuint span8_label, span8_scratch, span8_min;
     GLuint span_tail_label;
     GLuint span_init_label;
     GLuint packet_input_label;
@@ -116,6 +117,17 @@ kernel_native_pow(GLfloat (*values)[4], GLuint result, GLuint a, GLuint b)
         values[result][lane] = (GLfloat) pow((double) values[a][lane],
                                             (double) values[b][lane]);
 }
+/* Keep scalar POW semantics even for explicitly requested wide shaders.
+ * Automatic admission excludes it: scalar libm calls do not widen. */
+static void
+kernel_native_pow8(GLfloat *result, const GLfloat *a, const GLfloat *b,
+                    GLuint varying_a, GLuint varying_b)
+{
+    GLuint lane;
+    for (lane = 0; lane < 8; ++lane)
+        result[lane] = (GLfloat) pow((double) a[varying_a ? lane : 0],
+                                    (double) b[varying_b ? lane : 0]);
+}
 #endif
 
 #include "prog_kernel_x64.h"
@@ -171,6 +183,10 @@ kernel_native_compile(struct mesa_kernel *k)
             if (offset < 0 || (size_t) offset >= a->size) goto cleanup;
         }
     }
+    if (a->span8_label) {
+        const int offset = dasm_getpclabel(a, a->span8_label);
+        if (offset < 0 || (size_t) offset >= a->size) goto cleanup;
+    }
     a->code = kernel_code_alloc(a->size);
     if (!a->code || dasm_encode(a, a->code) != DASM_S_OK ||
         !kernel_code_seal(a->code, a->size)) goto cleanup;
@@ -215,12 +231,19 @@ kernel_native_compile(struct mesa_kernel *k)
             memcpy(k->native_packet_input + column, &entry, sizeof(k->native_packet_input[0]));
         }
     }
+    if (a->span8_label) {
+        void *entry = (GLubyte *) a->code + dasm_getpclabel(a, a->span8_label);
+        memcpy(&k->native_span8, &entry, sizeof(k->native_span8));
+        k->native_span8_scratch = a->span8_scratch;
+        k->native_span8_min = a->span8_min;
+    }
     a->code = NULL;
 cleanup:
     kernel_code_free(a->code, a->size);
     if (a->state) dasm_free(a);
     free(a->registers);
     free(a->last_use);
+    free(a->wide_offsets);
     free(a->outputs);
     free(a);
 }
@@ -241,6 +264,27 @@ _mesa_kernel_native_enabled(void)
 #endif
 #endif
     return GL_FALSE;
+}
+
+GLuint
+_mesa_kernel_native_span8_policy(void)
+{
+#if defined(KERNEL_NATIVE_X64) && !defined(_WIN32) && \
+    (defined(__clang__) || (defined(__GNUC__) && \
+     (__GNUC__ > 4 || (__GNUC__ == 4 && __GNUC_MINOR__ >= 8))))
+    const char *request = getenv("OSMESA_NATIVE_SPAN8");
+    if (request && (!request[0] || request[0] == '0')) return 0;
+    if (!_mesa_kernel_native_enabled()) return 0;
+    /* The runtime feature check includes OS AVX state support. Building
+     * this backend never requires a global -mavx2 compiler flag. */
+    __builtin_cpu_init();
+    if (!__builtin_cpu_supports("avx2")) return 0;
+    if (request && strcmp(request, "auto")) return 2;
+#ifdef __linux__
+    return 1; /* Automatic policy is qualified on Linux SysV x64. */
+#endif
+#endif
+    return 0;
 }
 
 void

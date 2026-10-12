@@ -92,7 +92,7 @@ struct mesa_kernel_span_interpolant {
 struct mesa_kernel_span_packet {
     GLfloat (*current)[4];
     const GLfloat (*stepX)[4], (*stepY)[4];
-    GLfloat inverseQ[4];
+    GLfloat inverseQ[8];
     GLuint lanes; /* Only the partial entry reads this: one to three. */
     const GLfloat (*start)[4]; /* Only initialization reads these planes. */
 };
@@ -154,6 +154,13 @@ struct mesa_kernel {
      * Coverage stays with C; this entry does not read the lane count. */
     void (*native_span)(GLfloat (*)[4], const struct mesa_kernel_span_packet *,
                        GLfloat (*)[4]);
+    /* Full covered eight-sample packets use a private varying bank after
+     * ordinary scratch. Uniforms and facing broadcast the narrow bank;
+     * only packed colors are published. Partial packets keep native_span. */
+    void (*native_span8)(GLfloat (*)[4], const struct mesa_kernel_span_packet *,
+                        GLfloat (*)[4]);
+    GLuint native_span8_scratch; /* Extra four-float vectors, excluding scalars. */
+    GLuint native_span8_min; /* Minimum span length that amortizes wide setup. */
     /* Advance one to three samples, padding with the last real numerator.
      * Interpolation prologues join the full entry's shader/store body. */
     void (*native_span_tail)(GLfloat (*)[4], const struct mesa_kernel_span_packet *,
@@ -171,6 +178,14 @@ struct mesa_kernel {
     GLboolean (*native_packet_input[3])(GLfloat (*)[4],
                                   const struct gl_fragment_span_inputs *, GLuint);
 };
+
+/* Programs and snapshots own both banks. Independent four-lane packet
+ * blocks still need only count vectors: they never call native_span8. */
+static INLINE GLuint
+_mesa_kernel_value_count(const struct mesa_kernel *k)
+{
+    return k->count + k->native_span8_scratch;
+}
 
 extern struct mesa_kernel *
 _mesa_kernel_create(const struct gl_program *program);
@@ -208,6 +223,10 @@ _mesa_kernel_execute_texture_batch(const struct mesa_kernel *kernel,
 
 /* One policy for automatic selection, compilation and the cache key. */
 extern GLboolean _mesa_kernel_native_enabled(void);
+/* Zero disables wide compilation, one selects the conservative automatic
+ * policy, two explicitly requests full packets for validation. CPU/OS
+ * support is mandatory for both enabled policies. */
+extern GLuint _mesa_kernel_native_span8_policy(void);
 extern void _mesa_kernel_native_create(struct mesa_kernel *kernel);
 extern void _mesa_kernel_native_destroy(struct mesa_kernel *kernel);
 

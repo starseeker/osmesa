@@ -730,6 +730,7 @@ snapshot_spans(struct source_program *source)
     return 0;
 }
 
+#ifndef NATIVE_SPAN_FIXTURE
 int
 main(int argc, char **argv)
 {
@@ -758,6 +759,9 @@ main(int argc, char **argv)
     }
     option("OSMESA_SHADER_KERNEL", "1");
     option("OSMESA_KERNEL_JIT", "1");
+    /* This fixture checks the narrow entry's incidental scratch contract.
+     * The wide fixture separately checks its packed-color contract. */
+    option("OSMESA_NATIVE_SPAN8", "0");
     option("OSMESA_DISABLE_KERNEL_SIMD", "0");
     option("OSMESA_DISABLE_FAST_FRAGMENT_SIMD", "0");
     option("OSMESA_DISABLE_SPAN_PLANS", uncached ? "1" : "0");
@@ -849,3 +853,5 @@ main(int argc, char **argv)
 #endif
     return 0;
 }
+
+#endif /* NATIVE_SPAN_FIXTURE */

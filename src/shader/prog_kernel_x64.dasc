@@ -615,6 +615,112 @@ kernel_x64_vertex_outputs(struct kernel_assembler *Dst,
     }
 }
 
+/* Full eight-sample interpolation for the native varying-W contract. These scalar additions
+ * deliberately retain the four-lane adapter's repeated-add sequence.
+ * Only finite initial planes and completely covered packets reach here.
+ * Uniform guards are tested before reading any inactive numerator.
+ */
+static void
+kernel_x64_span8_inputs(struct kernel_assembler *Dst, const struct mesa_kernel *k,
+             GLuint labels)
+{
+    GLuint mapping[FRAG_ATTRIB_MAX][4][3];
+    GLuint attr, c, kind;
+    const GLuint inverse = offsetof(struct mesa_kernel_span_packet, inverseQ);
+    const GLuint qstep = (4 * FRAG_ATTRIB_WPOS + 3) * sizeof(GLfloat);
+    const GLuint current = offsetof(struct mesa_kernel_span_packet, current);
+    const GLuint stepX = offsetof(struct mesa_kernel_span_packet, stepX);
+    const GLuint stepY = offsetof(struct mesa_kernel_span_packet, stepY);
+    | mov r10, [r9 + current]
+    | mov r11, [r9 + stepX]
+    | mov rdx, [r9 + stepY]
+    kernel_x64_span_mapping(k, mapping);
+    for (attr = FRAG_ATTRIB_TEX0; attr < FRAG_ATTRIB_MAX; ++attr)
+        for (c = 0; c < 4; ++c) {
+            const GLuint *values = mapping[attr][c];
+            const GLuint done = labels + 5 * (4 * attr + c);
+            const GLuint offset = (4 * attr + c) * sizeof(GLfloat);
+            GLuint guards[3];
+            GLboolean mixed, unconditional;
+            if (!kernel_x64_span_guards(Dst, k, values, done, guards,
+                                        &mixed, &unconditional)) continue;
+            | vmovss xmm0, dword [r10 + offset]
+            | vmovss xmm1, dword [r11 + offset]
+            | vaddss xmm2, xmm0, xmm1
+            | vaddss xmm3, xmm2, xmm1
+            | vaddss xmm4, xmm3, xmm1
+            | vaddss xmm6, xmm4, xmm1
+            | vaddss xmm7, xmm6, xmm1
+            | vaddss xmm8, xmm7, xmm1
+            | vaddss xmm9, xmm8, xmm1
+            | vaddss xmm10, xmm9, xmm1
+            | vmovss dword [r10 + offset], xmm10
+            | vunpcklps xmm0, xmm0, xmm2
+            | vunpcklps xmm3, xmm3, xmm4
+            | vshufps xmm0, xmm0, xmm3, 0x44
+            | vunpcklps xmm6, xmm6, xmm7
+            | vunpcklps xmm8, xmm8, xmm9
+            | vshufps xmm6, xmm6, xmm8, 0x44
+            | vinsertf128 ymm0, ymm0, xmm6, 1
+            | vmovups ymm5, [r9 + inverse]
+            | vmulps ymm0, ymm0, ymm5
+            for (kind = 0; kind < 3; ++kind) {
+                if (values[kind] == MESA_KERNEL_NONE) continue;
+                if (guards[kind] != MESA_KERNEL_NONE && (mixed || unconditional)) {
+                    | cmp dword [rax + guards[kind] * 16], 0
+                    | je =>done + 2 + kind
+                }
+                if (!kind) {
+                    kernel_x64_store(Dst, values[kind], 0);
+                } else {
+                    | vmovaps ymm1, ymm0
+                    if (kind == 1) {
+                        | vbroadcastss ymm2, dword [r11 + qstep]
+                    } else {
+                        | vbroadcastss ymm2, dword [rdx + qstep]
+                    }
+                    | vmulps ymm1, ymm1, ymm2
+                    if (kind == 1) {
+                        | vbroadcastss ymm2, dword [r11 + offset]
+                    } else {
+                        | vbroadcastss ymm2, dword [rdx + offset]
+                    }
+                    | vsubps ymm2, ymm2, ymm1
+                    | vmulps ymm2, ymm2, ymm5
+                    kernel_x64_store(Dst, values[kind], 2);
+                }
+                if (guards[kind] != MESA_KERNEL_NONE && (mixed || unconditional)) {
+                    |=>done + 2 + kind:
+                }
+            }
+            |=>done:
+        }
+}
+
+static void
+kernel_x64_span8_store(struct kernel_assembler *Dst)
+{
+    static const GLuint registers[] = {1, 2, 3, 5};
+    GLuint i;
+    /* Transpose independently within each 128-bit half. Low halves hold
+     * pixels 0-3; high halves hold pixels 4-7 in the same RGBA order. */
+    | vmovaps ymm4, ymm0
+    | vunpcklps ymm0, ymm0, ymm1
+    | vunpckhps ymm4, ymm4, ymm1
+    | vmovaps ymm5, ymm2
+    | vunpcklps ymm2, ymm2, ymm3
+    | vunpckhps ymm5, ymm5, ymm3
+    | vshufps ymm1, ymm0, ymm2, 0x44
+    | vshufps ymm2, ymm0, ymm2, 0xee
+    | vshufps ymm3, ymm4, ymm5, 0x44
+    | vshufps ymm5, ymm4, ymm5, 0xee
+    for (i = 0; i < 4; ++i) {
+        | vmovups [r8 + i * 16], xmm(registers[i])
+        | vextractf128 xmm0, ymm(registers[i]), 1
+        | vmovups [r8 + (i + 4) * 16], xmm0
+    }
+}
+
 static GLboolean
 kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                       GLuint first, GLuint end, GLuint label,
@@ -656,7 +762,10 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
     if (fragment)
         kernel_x64_fragment_inputs(Dst, k, label_base + 3 * k->count);
     if (span) {
-        kernel_x64_span_inputs(Dst, k, label_base + 3 * k->count, 4);
+        if (Dst->wide)
+            kernel_x64_span8_inputs(Dst, k, label_base + 3 * k->count);
+        else
+            kernel_x64_span_inputs(Dst, k, label_base + 3 * k->count, 4);
         |=>label + 1:
     }
     if (vertex) {
@@ -814,12 +923,29 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
             /* Entry RSP is eight bytes off 16-byte alignment. Saving the
              * scratch pointer supplies the required alignment for call. */
             | push rax
-            | mov rdi, rax
-            | mov esi, id
-            | mov edx, n->src[0]
-            | mov ecx, n->src[1]
-            | mov64 r11, (uintptr_t) &kernel_native_pow
-            | call r11
+            if (Dst->wide) {
+                const GLuint a = n->src[0], b = n->src[1];
+                const GLboolean va = Dst->wide_offsets[a] != MESA_KERNEL_NONE;
+                const GLboolean vb = Dst->wide_offsets[b] != MESA_KERNEL_NONE;
+                const GLuint oa = va ? Dst->wide_offsets[a] : a * 16;
+                const GLuint ob = vb ? Dst->wide_offsets[b] : b * 16;
+                const GLuint result_offset = Dst->wide_offsets[id];
+                | lea rdi, [rax + result_offset]
+                | lea rsi, [rax + oa]
+                | lea rdx, [rax + ob]
+                | mov ecx, va
+                | mov r8d, vb
+                | mov64 r11, (uintptr_t) &kernel_native_pow8
+                | vzeroupper
+                | call r11
+            } else {
+                | mov rdi, rax
+                | mov esi, id
+                | mov edx, n->src[0]
+                | mov ecx, n->src[1]
+                | mov64 r11, (uintptr_t) &kernel_native_pow
+                | call r11
+            }
             | pop rax
             if (span) {
                 | pop r9
@@ -938,11 +1064,15 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
     if (fragment || span) {
         for (i = 0; i < 4; ++i)
             kernel_x64_load(Dst, k->output[FRAG_RESULT_COLR][i], i);
-        kernel_x64_transpose(Dst);
-        | movups [r8], xmm0
-        | movups [r8 + 16], xmm2
-        | movups [r8 + 32], xmm4
-        | movups [r8 + 48], xmm5
+        if (Dst->wide) {
+            kernel_x64_span8_store(Dst);
+        } else {
+            kernel_x64_transpose(Dst);
+            | movups [r8], xmm0
+            | movups [r8 + 16], xmm2
+            | movups [r8 + 32], xmm4
+            | movups [r8 + 48], xmm5
+        }
     }
     if (vertex) {
         kernel_x64_vertex_outputs(Dst, k,
@@ -958,6 +1088,9 @@ kernel_x64_emit_range(struct kernel_assembler *Dst, const struct mesa_kernel *k,
                 kernel_x64_store(Dst, i, Dst->registers[i]);
             }
         |=>label + 2:
+    }
+    if (Dst->wide) {
+        | vzeroupper
     }
     | ret
     return GL_TRUE;
@@ -1144,6 +1277,24 @@ kernel_x64_packet_input(struct kernel_assembler *Dst,
     | ret
 }
 
+/* Wide admission is intentionally conservative. Uniform selects do not
+ * become cheaper SIMD work, and scalar libm POW cannot amortize a wide
+ * bank. Score actual varying arithmetic; span length is checked by C. */
+static GLboolean
+kernel_x64_span8_profitable(const struct mesa_kernel *k)
+{
+    GLuint step, cost = 0;
+    for (step = k->uniform_count + k->input_count; step < k->count; ++step) {
+        const struct mesa_kernel_node *n = k->nodes + k->schedule[step];
+        if (n->op == MESA_K_POW) return GL_FALSE;
+        if (n->op == MESA_K_SELECT && k->nodes[n->src[0]].uniform) continue;
+        cost += n->op == MESA_K_FLOOR ? 8 :
+            n->op == MESA_K_RCP || n->op == MESA_K_RSQ ||
+            n->op == MESA_K_SELECT ? 4 : 1;
+    }
+    return cost >= 16;
+}
+
 static GLboolean
 kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
 {
@@ -1162,7 +1313,28 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
         3 * 5 * FRAG_ATTRIB_MAX * 4;
     const GLuint packet_stride = KERNEL_PACKET_LABEL_STRIDE;
     const GLuint packet_label = span_init_label + 1 + 5 * FRAG_ATTRIB_MAX * 4;
+    const GLuint span8_label = packet_label + (k->derivatives ? 3 * packet_stride : 0);
+    const GLuint span8_policy = span ? _mesa_kernel_native_span8_policy() : 0;
+    const GLboolean span8 = span8_policy &&
+        (span8_policy == 2 || kernel_x64_span8_profitable(k));
     GLboolean emitted = GL_FALSE;
+    if (span8) {
+        Dst->wide_offsets = (GLuint *) malloc(k->count * sizeof(GLuint));
+        if (!Dst->wide_offsets) return GL_FALSE;
+        /* Compact only varying vectors. Uniforms and facing use their
+         * ordinary slots, avoiding the prototype's duplicate wide scalars. */
+        for (i = 0; i < k->count; ++i) {
+            const struct mesa_kernel_node *n = k->nodes + i;
+            if (n->uniform || (n->op == MESA_K_INPUT &&
+                n->index == FRAG_ATTRIB_FOGC && n->component == 1)) {
+                Dst->wide_offsets[i] = MESA_KERNEL_NONE;
+            } else {
+                Dst->wide_offsets[i] = (k->count + Dst->span8_scratch) * 16;
+                Dst->span8_scratch += 2;
+            }
+        }
+        Dst->span8_min = span8_policy == 2 ? 8 : 16;
+    }
     memset(Dst->registers, 0xff, k->count * sizeof(GLint));
     memset(Dst->resident, 0xff, sizeof(Dst->resident));
     /* Global last uses include all five sample inputs: both coordinates
@@ -1180,7 +1352,8 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
     dasm_init(Dst, 1);
     dasm_setupglobal(Dst, NULL, 0);
     dasm_setup(Dst, kernel_actions);
-    dasm_growpc(Dst, span ? packet_label + (k->derivatives ? 3 * packet_stride : 0) : span_label);
+    dasm_growpc(Dst, span8 ? span8_label + 2 + 3 * k->count + 5 * FRAG_ATTRIB_MAX * 4 :
+                span ? span8_label : span_label);
     if (!k->texture_count) {
         if (!kernel_x64_emit_range(Dst, k, first, k->count, 0, labels, GL_FALSE, GL_FALSE, GL_FALSE))
             return GL_FALSE;
@@ -1220,6 +1393,21 @@ kernel_x64_emit(struct kernel_assembler *Dst, const struct mesa_kernel *k)
                     kernel_x64_packet_input(Dst, k, packet_label + c * packet_stride, c);
                 Dst->packet_input_label = packet_label;
             }
+        }
+        if (span8) {
+            memset(Dst->registers, 0xff, k->count * sizeof(GLint));
+            memset(Dst->resident, 0xff, sizeof(Dst->resident));
+            memset(Dst->last_use, 0, k->count * sizeof(GLuint));
+            for (step = first; step < k->count; ++step) {
+                const struct mesa_kernel_node *n = k->nodes + k->schedule[step];
+                const GLuint arity = n->op <= MESA_K_RSQ ? 1 : n->op == MESA_K_SELECT ? 3 : 2;
+                for (c = 0; c < arity; ++c) Dst->last_use[n->src[c]] = step;
+            }
+            Dst->wide = GL_TRUE;
+            if (!kernel_x64_emit_range(Dst, k, first, k->count, span8_label,
+                                      span8_label + 2, GL_FALSE, GL_FALSE, GL_TRUE)) return GL_FALSE;
+            Dst->span8_label = span8_label;
+            Dst->wide = GL_FALSE;
         }
         return GL_TRUE;
     }

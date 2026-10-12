@@ -1129,7 +1129,7 @@ compile_kernel:
             if (!(disable && disable[0] && disable[0] != '0'))
                 fast->kernelActiveInputs = fast_create_input_bindings(k);
             fast->kernelValues = (GLfloat (*)[4])
-                calloc(fast->kernel->count, sizeof(*fast->kernelValues));
+                calloc(_mesa_kernel_value_count(fast->kernel), sizeof(*fast->kernelValues));
             if (!fast->kernelValues) {
                 fast->kernel = NULL;
             } else if (program->Target == GL_VERTEX_PROGRAM_ARB) {
@@ -1790,7 +1790,7 @@ fast_execute_native_fragment_span(const struct gl_program_fast *program,
     GLfloat current[FRAG_ATTRIB_MAX][4];
     GLfloat q, dq, dqy;
     __m128i nonfinite = _mm_setzero_si128();
-    GLuint input, base, lane;
+    GLuint input, base, lane, wide_end;
 
     if (!k || !program->kernelFragmentBatch || k->quad || k->output_count != 1 ||
         k->output_attributes[0] != FRAG_RESULT_COLR ||
@@ -1846,7 +1846,26 @@ fast_execute_native_fragment_span(const struct gl_program_fast *program,
         for (lane = 0; lane < 4; ++lane)
             program->kernelValues[plan->facing][lane] = span->facing;
 
+    /* Decide once per span. Short spans pay only the predicted comparison
+     * in the packet loop; masks and tails retain the original entries. */
+    wide_end = k->native_span8 && count >= k->native_span8_min ? count - 7 : 0;
     for (base = 0; base < count; base += 4) {
+        if (base < wide_end &&
+            mask[base] && mask[base + 1] && mask[base + 2] && mask[base + 3] &&
+            mask[base + 4] && mask[base + 5] && mask[base + 6] && mask[base + 7]) {
+            GLfloat w[4];
+            /* Preserve the scalar Q sequence and both SSE divides. The
+             * generated entry advances every numerator eight times. */
+            fast_span_four(&q, dq, 4, w);
+            _mm_storeu_ps(packet.inverseQ,
+                _mm_div_ps(_mm_set1_ps(1.0f), _mm_loadu_ps(w)));
+            fast_span_four(&q, dq, 4, w);
+            _mm_storeu_ps(packet.inverseQ + 4,
+                _mm_div_ps(_mm_set1_ps(1.0f), _mm_loadu_ps(w)));
+            k->native_span8(program->kernelValues, &packet, colors + base);
+            base += 4;
+            continue;
+        }
         const GLuint lanes = MIN2(4, count - base);
         GLuint bits = 0;
         GLfloat w[4];
@@ -2189,7 +2208,8 @@ _mesa_fragment_snapshot_size(const struct gl_fragment_snapshot *snapshot)
     const struct gl_program_fast *program = &snapshot->program;
     const struct fast_kernel_inputs *inputs = program->kernelActiveInputs;
     /* Include owned scratch and bindings, not the shared immutable kernel. */
-    return sizeof(*snapshot) + program->kernel->count * sizeof(*program->kernelValues) +
+    return sizeof(*snapshot) + _mesa_kernel_value_count(program->kernel) *
+        sizeof(*program->kernelValues) +
         sizeof(*program->kernelSpanPlan) + (inputs ? sizeof(*inputs) +
         inputs->groupCount * sizeof(*inputs->groups) +
         inputs->count * sizeof(*inputs->values) : 0);
@@ -2218,7 +2238,7 @@ _mesa_capture_fragment_snapshot(const struct gl_program_fast *source,
     program->kernelNativeSpanTail = source->kernelNativeSpanTail;
     program->kernelNativeSpanInit = source->kernelNativeSpanInit;
     program->kernelNativePacketInputs = source->kernelNativePacketInputs;
-    program->kernelValues = (GLfloat (*)[4]) calloc(kernel->count, sizeof(*program->kernelValues));
+    program->kernelValues = (GLfloat (*)[4]) calloc(_mesa_kernel_value_count(kernel), sizeof(*program->kernelValues));
     program->kernelSpanPlan = (struct fast_span_plan *) malloc(sizeof(*program->kernelSpanPlan));
     if (!program->kernelValues || !program->kernelSpanPlan) goto fail;
     /* Do not copy invocation scratch: only scheduled uniform values are
