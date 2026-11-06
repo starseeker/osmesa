@@ -220,9 +220,11 @@ NAME(line)(GLcontext *ctx, const SWvertex *v0, const SWvertex *v1)
 	if (attr < FRAG_ATTRIB_VAR0 && attr >= FRAG_ATTRIB_TEX0) {
 	    const GLuint u = attr - FRAG_ATTRIB_TEX0;
 	    const struct gl_texture_object *obj = ctx->Texture.Unit[u]._Current;
-	    const struct gl_texture_image *texImage = obj->Image[0][obj->BaseLevel];
-	    line.texWidth[attr]  = (GLfloat) texImage->Width;
-	    line.texHeight[attr] = (GLfloat) texImage->Height;
+	    if (obj) {
+		const struct gl_texture_image *texImage = obj->Image[0][obj->BaseLevel];
+		line.texWidth[attr]  = (GLfloat) texImage->Width;
+		line.texHeight[attr] = (GLfloat) texImage->Height;
+	    }
 	}
 	ATTRIB_LOOP_END
     }
