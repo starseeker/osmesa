@@ -91,6 +91,26 @@ int main(void)
     CHECK(glGetError() == GL_INVALID_OPERATION);
     glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glClearStencil(0);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(0, 0, 1, 1);
+    glClearStencil(1);
+    glClear(GL_STENCIL_BUFFER_BIT);
+    glDisable(GL_SCISSOR_TEST);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, buffer);
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glPixelStorei(GL_PACK_INVERT_MESA, GL_TRUE);
+    glBufferData(GL_PIXEL_PACK_BUFFER, 1, NULL, GL_STREAM_READ);
+    glReadPixels(0, 0, 1, 2, GL_STENCIL_INDEX, GL_BITMAP, NULL);
+    CHECK(glGetError() == GL_INVALID_OPERATION);
+    glBufferData(GL_PIXEL_PACK_BUFFER, 2, NULL, GL_STREAM_READ);
+    glReadPixels(0, 0, 1, 2, GL_STENCIL_INDEX, GL_BITMAP, NULL);
+    glGetBufferSubData(GL_PIXEL_PACK_BUFFER, 0, 2, result);
+    CHECK(glGetError() == GL_NO_ERROR && result[0] == 0 && result[1] == 0x80);
+    glPixelStorei(GL_PACK_INVERT_MESA, GL_FALSE);
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     glDeleteBuffers(1, &buffer);
     {
         GLuint tex;

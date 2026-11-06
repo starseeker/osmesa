@@ -39,6 +39,14 @@ int main(void)
     CHECK(_mesa_image_access_bounds(2, &pack, 2, 1, 1, GL_COLOR_INDEX,
                                     GL_BITMAP, &lo, &hi));
     CHECK(lo == 0 && hi == 2); /* Two pixels crossing a byte boundary. */
+    pack.RowLength = 9;
+    pack.SkipPixels = 0;
+    CHECK(_mesa_image_row_stride(&pack, 1, GL_COLOR_INDEX, GL_BITMAP) == -2);
+    CHECK(_mesa_image_offset(2, &pack, 1, 2, GL_COLOR_INDEX, GL_BITMAP,
+                             0, 0, 0, &offset) && offset == 2);
+    CHECK(_mesa_image_offset(2, &pack, 1, 2, GL_COLOR_INDEX, GL_BITMAP,
+                             0, 1, 0, &offset) && offset == 0);
+
     pack.SkipPixels = 0;
     pack.Invert = GL_FALSE;
     CHECK(!_mesa_valid_image_address(2, &pack, 1, 1, 1, GL_RGBA,

@@ -313,7 +313,7 @@ _mesa_image_row_stride(const struct gl_pixelstore_attrib *packing,
     GLintptr stride;
     if (!row_stride(packing, width, format, type, &stride))
         return -1;
-    return packing->Invert && type != GL_BITMAP ? -stride : stride;
+    return packing->Invert ? -stride : stride;
 }
 
 GLintptr
@@ -352,7 +352,7 @@ _mesa_image_offset(GLuint dimensions,
             !scale_offset(images, imageBytes, &result))
             return GL_FALSE;
     }
-    if (packing->Invert && type != GL_BITMAP) {
+    if (packing->Invert) {
         if (!subtract_offset((GLintptr) height - 1, rows, &rows))
             return GL_FALSE;
     }
@@ -383,7 +383,7 @@ _mesa_image_access_bounds(GLuint dimensions,
         *minimum = *maximum = 0;
         return GL_TRUE;
     }
-    lowRow = packing->Invert && type != GL_BITMAP ? height - 1 : 0;
+    lowRow = packing->Invert ? height - 1 : 0;
     highRow = height - 1 - lowRow;
     if (!_mesa_image_offset(dimensions, packing, width, height, format, type,
                             0, lowRow, 0, &first) ||
