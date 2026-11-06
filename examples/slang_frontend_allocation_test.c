@@ -28,7 +28,11 @@ static const char *sources[] = {
     "gl_FragColor=vec4(adjust(a.x),a.y,0.75,1.0);if(x>1.0)return;}",
     "varying mat2 a[2];uniform int idx;void main(){gl_Position=gl_Vertex;"
     "a[0]=mat2(0.0);a[1]=mat2(0.0);a[idx][idx].y=0.75;"
-    "a[0][0].x=0.25;a[0][1].y=0.5;}"
+    "a[0][0].x=0.25;a[0][1].y=0.5;}",
+    "struct Part{float weights[2];mat2 basis[2];};"
+    "struct Light{vec4 color;Part part;};uniform Light lights[2];uniform int index;"
+    "void main(){Light value=lights[index];mat2 m=lights[index].part.basis[index];"
+    "gl_FragColor=value.color*value.part.weights[index]+vec4(m[0],m[1]);}"
 };
 
 static int compile(GLuint shader)

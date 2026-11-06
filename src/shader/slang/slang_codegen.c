@@ -99,73 +99,132 @@ qualify_uniform_name(const char *prefix, const char *field)
 }
 
 
-/**
- * Recursively add the basic leaves of a user-defined uniform structure.
- * The OpenGL API exposes structure uniforms by their qualified leaf names,
- * not by the aggregate name.
- */
-static GLboolean
-add_uniform_struct(struct gl_program *prog, const slang_type_specifier *spec,
-		   const char *prefix)
+static const slang_type_specifier *
+uniform_element_type(const slang_type_specifier *spec)
 {
-    GLuint i;
-
-    assert(spec->type == SLANG_SPEC_STRUCT);
-    for (i = 0; i < spec->_struct->fields->num_variables; i++) {
-	const slang_variable *field = spec->_struct->fields->variables[i];
-	const char *field_name = (const char *) field->a_name;
-	char *name = qualify_uniform_name(prefix, field_name);
-	GLenum datatype;
-	GLint location;
-	GLint size;
-
-	if (!name)
-	    return GL_FALSE;
-	if (field->array_len) {
-	    /* Keep rejecting arrays until the array-location API path can
-	     * represent them without changing existing uniform-array behavior.
-	     */
-	    return GL_FALSE;
-	}
-	if (field->type.specifier.type == SLANG_SPEC_STRUCT) {
-	    if (!add_uniform_struct(prog, &field->type.specifier, name))
-		return GL_FALSE;
-	    continue;
-	}
-
-	datatype = _slang_gltype_from_specifier(&field->type.specifier);
-	if (datatype == GL_NONE)
-	    return GL_FALSE;
-	if (is_sampler_type(&field->type)) {
-	    location = _mesa_add_sampler(prog->Parameters, name, datatype);
-	} else {
-	    size = _slang_sizeof_type_specifier(&field->type.specifier);
-	    location = _mesa_add_uniform(prog->Parameters, name, size, datatype);
-	}
-	if (location < 0)
-	    return GL_FALSE;
-    }
-    return GL_TRUE;
+    return spec->type == SLANG_SPEC_ARRAY ? spec->_array : spec;
 }
 
-
-/**
- * Resolve a qualified basic uniform leaf to its program parameter storage.
- */
-static slang_ir_storage *
-uniform_leaf_storage(slang_assemble_ctx *A, const slang_typeinfo *type,
-		     const char *name)
+static char *
+index_uniform_name(const char *prefix, GLuint index)
 {
-    const GLint location = _mesa_lookup_parameter_index(A->program->Parameters,
-							 -1, name);
-    const GLint sampler = sampler_to_texture_index(type->spec.type);
-    const GLint size = _slang_sizeof_type_specifier(&type->spec);
+    char *name = (char *) _slang_alloc(strlen(prefix) + 24);
+    if (name) _mesa_sprintf(name, "%s[%u]", prefix, index);
+    return name;
+}
 
-    if (location < 0)
-	return NULL;
-    if (sampler >= 0)
-	return _slang_new_ir_storage(PROGRAM_SAMPLER, location, sampler);
-    return _slang_new_ir_storage(PROGRAM_UNIFORM, location, size);
+/* Arrays use one padded register span per element, including scalars. */
+static GLint
+uniform_size(const slang_type_specifier *spec, GLuint arraySize)
+{
+    GLuint size = _slang_sizeof_type_specifier(spec);
+    if (!size || size > INT_MAX - 3) return -1;
+    if (arraySize) {
+        size = (size + 3) & ~3u;
+        if (arraySize > INT_MAX / size) return -1;
+        size *= arraySize;
+    }
+    return size;
+}
+
+/* Structures are reflected as basic leaves. A basic array is one leaf;
+ * arrays of structures are recursively expanded into indexed member names.
+ */
+static GLint
+add_uniform_leaves(struct gl_program *prog, const slang_type_specifier *spec,
+                   GLuint arraySize, const char *prefix)
+{
+    const slang_type_specifier *base = uniform_element_type(spec);
+    GLuint i;
+    GLint location, first = -1, size;
+    GLenum datatype;
+    const char *name = prefix;
+    if (base->type == SLANG_SPEC_STRUCT) {
+        if (arraySize) {
+            for (i = 0; i < arraySize; i++) {
+                char *indexed = index_uniform_name(prefix, i);
+                if (!indexed) return -1;
+                location = add_uniform_leaves(prog, base, 0, indexed);
+                if (location < 0) return -1;
+                if (first < 0) first = location;
+            }
+        } else {
+            for (i = 0; i < base->_struct->fields->num_variables; i++) {
+                const slang_variable *field = base->_struct->fields->variables[i];
+                char *qualified = qualify_uniform_name(prefix, (char *) field->a_name);
+                if (!qualified) return -1;
+                location = add_uniform_leaves(prog, &field->type.specifier,
+                                              field->array_len, qualified);
+                if (location < 0) return -1;
+                if (first < 0) first = location;
+            }
+        }
+        return first;
+    }
+    if (arraySize) name = index_uniform_name(prefix, 0);
+    if (!name) return -1;
+    datatype = _slang_gltype_from_specifier(base);
+    size = uniform_size(base, arraySize);
+    if (datatype == GL_NONE || size < 0) return -1;
+    if (sampler_to_texture_index(base->type) >= 0)
+        return _mesa_add_sampler(prog->Parameters, name, datatype, arraySize);
+    return _mesa_add_uniform(prog->Parameters, name, size, datatype, arraySize);
+}
+
+/* Keep a structural declaration description for cross-stage type checks.
+ * Flattened leaf types alone cannot distinguish a struct from a struct array,
+ * or detect different field order and missing/renamed fields.
+ */
+static char *
+uniform_type_signature(const slang_type_specifier *spec, GLuint arraySize)
+{
+    const slang_type_specifier *base = uniform_element_type(spec);
+    char *signature = (char *) _slang_alloc(48);
+    GLuint i;
+    if (!signature) return NULL;
+    _mesa_sprintf(signature, "%u[%u]", (unsigned) base->type, arraySize);
+    if (base->type == SLANG_SPEC_STRUCT) {
+        signature = qualify_uniform_name(signature, base->_struct->a_name
+                                          ? (char *) base->_struct->a_name : "");
+        if (!signature) return NULL;
+        {
+            char *group = (char *) _slang_alloc(strlen(signature) + 2);
+            if (!group) return NULL;
+            _mesa_sprintf(group, "%s{", signature);
+            signature = group;
+        }
+        for (i = 0; i < base->_struct->fields->num_variables; i++) {
+            const slang_variable *field = base->_struct->fields->variables[i];
+            char *type = uniform_type_signature(&field->type.specifier, field->array_len);
+            char *qualified, *combined;
+            if (!type) return NULL;
+            qualified = qualify_uniform_name((char *) field->a_name, type);
+            if (!qualified) return NULL;
+            combined = qualify_uniform_name(signature, qualified);
+            if (!combined) return NULL;
+            signature = combined;
+        }
+        {
+            char *group = (char *) _slang_alloc(strlen(signature) + 2);
+            if (!group) return NULL;
+            _mesa_sprintf(group, "%s}", signature);
+            signature = group;
+        }
+    }
+    return signature;
+}
+
+static slang_ir_storage *
+uniform_leaf_storage(slang_assemble_ctx *A, const slang_type_specifier *spec,
+                     GLuint arraySize, const char *name)
+{
+    const slang_type_specifier *base = uniform_element_type(spec);
+    const GLint location = _mesa_lookup_uniform_location(A->program->Parameters, name);
+    const GLint sampler = sampler_to_texture_index(base->type);
+    const GLint size = uniform_size(base, arraySize);
+    if (location < 0 || size < 0) return NULL;
+    return _slang_new_ir_storage(sampler >= 0 ? PROGRAM_SAMPLER : PROGRAM_UNIFORM,
+                                 location, sampler >= 0 ? sampler : size);
 }
 
 
@@ -181,8 +240,11 @@ _slang_field_offset(const slang_type_specifier *spec, slang_atom field)
     GLuint i;
     for (i = 0; i < spec->_struct->fields->num_variables; i++) {
 	const slang_variable *v = spec->_struct->fields->variables[i];
-	const GLuint sz = _slang_sizeof_type_specifier(&v->type.specifier);
-	if (sz > 1) {
+        const GLint fieldSize = uniform_size(&v->type.specifier, v->array_len);
+        GLuint sz;
+        if (fieldSize < 0 || offset > INT_MAX - fieldSize - 3) return -1;
+        sz = fieldSize;
+	if (sz > 1 || v->array_len) {
 	    /* types larger than 1 float are register (4-float) aligned */
 	    offset = (offset + 3) & ~3;
 	}
@@ -711,6 +773,10 @@ new_if(slang_ir_node *cond, slang_ir_node *ifPart, slang_ir_node *elsePart)
 }
 
 
+static slang_ir_node *
+uniform_aggregate_value(slang_assemble_ctx *, const slang_type_specifier *,
+                        GLuint, const char *);
+
 /**
  * New IR_VAR node - a reference to a previously declared variable.
  */
@@ -730,11 +796,11 @@ new_var(slang_assemble_ctx *A, slang_operation *oper, slang_atom name)
             slang_info_log_memory(A->log);
             return NULL;
         }
-        /* Built-in uniform structures are resolved lazily as state vars. */
-	if (var->type.qualifier == SLANG_QUAL_UNIFORM &&
-	    var->type.specifier.type == SLANG_SPEC_STRUCT &&
+        if (var->type.qualifier == SLANG_QUAL_UNIFORM &&
+            uniform_element_type(&var->type.specifier)->type == SLANG_SPEC_STRUCT &&
             n->Store->File == PROGRAM_UNIFORM)
-	    n->UniformName = (const char *) var->a_name;
+            return uniform_aggregate_value(A, &var->type.specifier,
+                                            var->array_len, (char *) var->a_name);
     }
     return n;
 }
@@ -1961,6 +2027,133 @@ _slang_gen_temporary(GLint size)
 }
 
 
+/* Assemble an aggregate from its separately linked leaves. This preserves
+ * ordinary struct/array layout for dynamic indexing and whole-value copies.
+ */
+static GLboolean
+fill_uniform_aggregate(slang_assemble_ctx *A, const slang_type_specifier *spec,
+                       GLuint arraySize, const char *name,
+                       slang_ir_storage *storage, GLint offset,
+                       slang_ir_node **tree)
+{
+    const slang_type_specifier *base = uniform_element_type(spec);
+    GLuint i;
+    if (arraySize) {
+        const GLint stride = uniform_size(base, 1);
+        if (stride < 0) return GL_FALSE;
+        for (i = 0; i < arraySize; i++) {
+            char *indexed = index_uniform_name(name, i);
+            if (!indexed || !fill_uniform_aggregate(A, base, 0, indexed, storage,
+                                                     offset + i * stride, tree))
+                return GL_FALSE;
+        }
+    } else if (base->type == SLANG_SPEC_STRUCT) {
+        for (i = 0; i < base->_struct->fields->num_variables; i++) {
+            const slang_variable *field = base->_struct->fields->variables[i];
+            const GLint fieldOffset = _slang_field_offset(base, field->a_name);
+            char *qualified = qualify_uniform_name(name, (char *) field->a_name);
+            if (!qualified || fieldOffset < 0 ||
+                !fill_uniform_aggregate(A, &field->type.specifier, field->array_len,
+                                         qualified, storage, offset + fieldOffset, tree))
+                return GL_FALSE;
+        }
+    } else {
+        slang_ir_node *reference = new_node0(IR_VAR);
+        slang_ir_node *destination, *source, *move;
+        const GLint size = uniform_size(base, 0);
+        if (sampler_to_texture_index(base->type) >= 0) {
+            slang_info_log_error(A->log, "Cannot copy a uniform aggregate containing a sampler");
+            return GL_FALSE;
+        }
+        if (!reference || size < 0) return GL_FALSE;
+        reference->Store = storage;
+        destination = new_node1(IR_FIELD, reference);
+        source = new_node0(IR_VAR);
+        if (!destination || !source) return GL_FALSE;
+        destination->FieldOffset = offset;
+        destination->Store = _slang_new_ir_storage(PROGRAM_TEMPORARY, -1, size);
+        source->Store = uniform_leaf_storage(A, base, 0, name);
+        if (!destination->Store || !source->Store) return GL_FALSE;
+        move = new_node2(IR_MOVE, destination, source);
+        if (!move) return GL_FALSE;
+        if (size == 1) move->Writemask = WRITEMASK_X << (offset % 4);
+        *tree = new_seq(*tree, move);
+        if (!*tree) return GL_FALSE;
+    }
+    return GL_TRUE;
+}
+
+static slang_ir_node *
+uniform_aggregate_value(slang_assemble_ctx *A, const slang_type_specifier *spec,
+                        GLuint arraySize, const char *name)
+{
+    const GLint size = uniform_size(spec, arraySize);
+    slang_ir_node *declaration, *tree, *value;
+    if (size < 0) return NULL;
+    declaration = _slang_gen_temporary(size);
+    if (!declaration) return NULL;
+    tree = declaration;
+    if (!fill_uniform_aggregate(A, spec, arraySize, name, declaration->Store, 0, &tree))
+        return NULL;
+    value = new_node0(IR_VAR);
+    if (!value) return NULL;
+    value->Store = declaration->Store;
+    tree = new_seq(tree, value);
+    if (tree) tree->Store = declaration->Store;
+    return tree;
+}
+
+/* Resolve constant structure-member paths without constructing the aggregate.
+ * Matrix columns and vector components are deliberately left to normal IR.
+ */
+static char *
+uniform_access_name(slang_assemble_ctx *A, slang_operation *oper)
+{
+    slang_typeinfo type;
+    char *base;
+    if (oper->type == SLANG_OPER_IDENTIFIER) {
+        slang_variable *var = _slang_locate_variable(oper->locals, oper->a_id, GL_TRUE);
+        slang_ir_storage *storage;
+        if (!var || var->type.qualifier != SLANG_QUAL_UNIFORM) return NULL;
+        storage = (slang_ir_storage *) var->aux;
+        if (!storage || storage->File != PROGRAM_UNIFORM ||
+            uniform_element_type(&var->type.specifier)->type != SLANG_SPEC_STRUCT)
+            return NULL;
+        return (char *) var->a_name;
+    }
+    if (oper->type != SLANG_OPER_FIELD && oper->type != SLANG_OPER_SUBSCRIPT)
+        return NULL;
+    base = uniform_access_name(A, &oper->children[0]);
+    if (!base) return NULL;
+    slang_typeinfo_construct(&type);
+    _slang_typeof_operation(A, &oper->children[0], &type);
+    if (oper->type == SLANG_OPER_FIELD && type.spec.type == SLANG_SPEC_STRUCT)
+        return qualify_uniform_name(base, (char *) oper->a_id);
+    if (oper->type == SLANG_OPER_SUBSCRIPT && type.spec.type == SLANG_SPEC_ARRAY &&
+        oper->children[1].type == SLANG_OPER_LITERAL_INT &&
+        oper->children[1].literal[0] >= 0 &&
+        oper->children[1].literal[0] < type.array_len)
+        return index_uniform_name(base, (GLuint) oper->children[1].literal[0]);
+    return NULL;
+}
+
+static slang_ir_node *
+direct_uniform_access(slang_assemble_ctx *A, slang_operation *oper)
+{
+    slang_typeinfo type;
+    char *name = uniform_access_name(A, oper);
+    slang_ir_node *node;
+    if (!name) return NULL;
+    slang_typeinfo_construct(&type);
+    _slang_typeof_operation(A, oper, &type);
+    if (uniform_element_type(&type.spec)->type == SLANG_SPEC_STRUCT) return NULL;
+    node = new_node0(IR_VAR);
+    if (!node) return NULL;
+    node->Store = uniform_leaf_storage(A, &type.spec, type.array_len, name);
+    return node->Store ? node : NULL;
+}
+
+
 /**
  * Generate IR node for allocating/declaring a variable.
  */
@@ -2595,6 +2788,8 @@ static slang_ir_node *
 _slang_gen_field(slang_assemble_ctx * A, slang_operation *oper)
 {
     slang_typeinfo ti;
+    slang_ir_node *direct = direct_uniform_access(A, oper);
+    if (direct) return direct;
 
     /* type of struct */
     slang_typeinfo_construct(&ti);
@@ -2648,7 +2843,7 @@ _slang_gen_field(slang_assemble_ctx * A, slang_operation *oper)
 	slang_typeinfo_construct(&field_ti);
 	_slang_typeof_operation(A, oper, &field_ti);
 
-	fieldSize = _slang_sizeof_type_specifier(&field_ti.spec);
+	fieldSize = uniform_size(&field_ti.spec, field_ti.array_len);
 	if (fieldSize > 0)
 	    fieldOffset = _slang_field_offset(&ti.spec, oper->a_id);
 
@@ -2672,29 +2867,8 @@ _slang_gen_field(slang_assemble_ctx * A, slang_operation *oper)
 	    n->Field = (char *) oper->a_id;
 	    n->FieldOffset = fieldOffset;
 	    assert(n->FieldOffset >= 0);
-	    if (base->UniformName) {
-		char *name = qualify_uniform_name(base->UniformName,
-					  (const char *) oper->a_id);
-		if (!name)
-		    return NULL;
-		n->UniformName = name;
-		if (field_ti.spec.type == SLANG_SPEC_STRUCT) {
-		    n->Store = _slang_new_ir_storage(PROGRAM_UNIFORM, -1,
-						     fieldSize);
-		} else {
-		    n->Store = uniform_leaf_storage(A, &field_ti, name);
-		    if (!n->Store) {
-			slang_info_log_error(A->log,
-					     "uniform structure member %s has no storage",
-					     name);
-			return NULL;
-		    }
-		}
-	    } else {
-		n->Store = _slang_new_ir_storage(base->Store->File,
-						 base->Store->Index,
-						 fieldSize);
-	    }
+	    n->Store = _slang_new_ir_storage(base->Store->File,
+                                         base->Store->Index, fieldSize);
 	}
 	return n && n->Store ? n : NULL;
 
@@ -2713,6 +2887,8 @@ static slang_ir_node *
 _slang_gen_subscript(slang_assemble_ctx * A, slang_operation *oper)
 {
     slang_typeinfo array_ti;
+    slang_ir_node *direct = direct_uniform_access(A, oper);
+    if (direct) return direct;
 
     /* get array's type info */
     slang_typeinfo_construct(&array_ti);
@@ -2727,7 +2903,7 @@ _slang_gen_subscript(slang_assemble_ctx * A, slang_operation *oper)
 
 	index = (GLint) oper->children[1].literal[0];
 	if (oper->children[1].type != SLANG_OPER_LITERAL_INT ||
-	    index >= (GLint)max) {
+	    index < 0 || index >= (GLint)max) {
 	    slang_info_log_error(A->log, "Invalid array index for vector type");
 	    return NULL;
 	}
@@ -2740,6 +2916,7 @@ _slang_gen_subscript(slang_assemble_ctx * A, slang_operation *oper)
 					   SWIZZLE_NIL,
 					   SWIZZLE_NIL);
 	    n = _slang_gen_swizzle(n, swizzle);
+	    if (!n) return NULL;
 	    /*n->Store = _slang_clone_ir_storage_swz(n->Store, */
 	    n->Writemask = WRITEMASK_X << index;
 	}
@@ -3215,57 +3392,46 @@ _slang_codegen_global_variable(slang_assemble_ctx *A, slang_variable *var,
     GLboolean success = GL_TRUE;
     slang_ir_storage *store = NULL;
     const GLenum datatype = _slang_gltype_from_specifier(&var->type.specifier);
-    const GLint texIndex = sampler_to_texture_index(var->type.specifier.type);
 
-    if (texIndex != -1) {
-	/* Texture sampler:
-	 * store->File = PROGRAM_SAMPLER
-	 * store->Index = sampler uniform location
-	 * store->Size = texture type index (1D, 2D, 3D, cube, etc)
-	 */
-	GLint samplerUniform
-	    = _mesa_add_sampler(prog->Parameters, varName, datatype);
-	store = _slang_new_ir_storage(PROGRAM_SAMPLER, samplerUniform, texIndex);
-#ifdef SCGV_DBG
-	printf("SAMPLER ");
-#endif
+    if (var->type.qualifier == SLANG_QUAL_UNIFORM && prog) {
+        GLint first;
+        const GLint size = uniform_size(&var->type.specifier, var->array_len);
+        const slang_type_specifier *base = uniform_element_type(&var->type.specifier);
+        const GLint sampler = sampler_to_texture_index(base->type);
+        char *signature, *declaration;
+        if (size < 0) {
+            slang_info_log_error(A->log, "Uniform %s is too large", varName);
+            return GL_FALSE;
+        }
+        signature = uniform_type_signature(&var->type.specifier, var->array_len);
+        if (!signature) goto out_of_memory;
+        declaration = qualify_uniform_name(varName, signature);
+        if (!declaration) goto out_of_memory;
+        {
+            GLuint i;
+            const size_t length = strlen(varName);
+            for (i = 0; i < prog->Parameters->NumParameters; i++) {
+                const char *previous = prog->Parameters->Parameters[i].UniformDeclaration;
+                if (previous && strcspn(previous, ".") == length &&
+                    !strncmp(previous, varName, length) && strcmp(previous, declaration)) {
+                    slang_info_log_error(A->log, "Uniform %s redeclared with a different type", varName);
+                    return GL_FALSE;
+                }
+            }
+        }
+        first = add_uniform_leaves(prog, &var->type.specifier, var->array_len, varName);
+        if (first < 0) goto out_of_memory;
+        if (!prog->Parameters->Parameters[first].UniformDeclaration) {
+            prog->Parameters->Parameters[first].UniformDeclaration =
+                _slang_allocation_allowed(SLANG_ALLOC_LINK) ? _mesa_strdup(declaration) : NULL;
+            if (!prog->Parameters->Parameters[first].UniformDeclaration) goto out_of_memory;
+        }
+        store = _slang_new_ir_storage(sampler >= 0 ? PROGRAM_SAMPLER : PROGRAM_UNIFORM,
+                                      base->type == SLANG_SPEC_STRUCT ? -1 : (GLint) first,
+                                      sampler >= 0 ? sampler : size);
     } else if (var->type.qualifier == SLANG_QUAL_UNIFORM) {
-	/* Uniform variable */
-	const GLint size = _slang_sizeof_type_specifier(&var->type.specifier)
-			   * MAX2(var->array_len, 1);
-	if (prog) {
-	    /* user-defined uniform */
-	    if (datatype == GL_NONE) {
-		if (var->type.specifier.type == SLANG_SPEC_STRUCT) {
-		    if (var->array_len ||
-			!add_uniform_struct(prog, &var->type.specifier, varName)) {
-			slang_info_log_error(A->log,
-					     "unsupported member in uniform structure %s",
-					     varName);
-			return GL_FALSE;
-		    }
-		    store = _slang_new_ir_storage(PROGRAM_UNIFORM, -1, size);
-		} else {
-		    slang_info_log_error(A->log,
-					 "invalid datatype for uniform variable %s",
-					 (char *) var->a_name);
-		    return GL_FALSE;
-		}
-	    } else {
-		GLint uniformLoc = _mesa_add_uniform(prog->Parameters, varName,
-						     size, datatype);
-		store = _slang_new_ir_storage(PROGRAM_UNIFORM, uniformLoc, size);
-	    }
-	} else {
-	    /* pre-defined uniform, like gl_ModelviewMatrix */
-	    /* We know it's a uniform, but don't allocate storage unless
-	     * it's really used.
-	     */
-	    store = _slang_new_ir_storage(PROGRAM_STATE_VAR, -1, size);
-	}
-#ifdef SCGV_DBG
-	printf("UNIFORM (sz %d) ", size);
-#endif
+        const GLint size = uniform_size(&var->type.specifier, var->array_len);
+        store = _slang_new_ir_storage(PROGRAM_STATE_VAR, -1, size);
     } else if (var->type.qualifier == SLANG_QUAL_VARYING) {
         const GLuint elementSize = _slang_sizeof_type_specifier(&var->type.specifier);
         GLuint size = 4; /* Built-in varying registers retain their fixed layout. */

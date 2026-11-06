@@ -1104,6 +1104,8 @@ emit_tex(slang_emit_info *emitInfo, slang_ir_node *n)
 {
     struct prog_instruction *inst;
 
+    (void) emit(emitInfo, n->Children[0]);
+    if (emitInfo->log->error_flag) return NULL;
     (void) emit(emitInfo, n->Children[1]);
     if (emitInfo->log->error_flag)
         return NULL;
@@ -1752,6 +1754,17 @@ emit_array_element(slang_emit_info *emitInfo, slang_ir_node *n)
 {
     assert(n->Store);
     assert(n->Store->File != PROGRAM_UNDEFINED);
+    if (n->Store->File == PROGRAM_SAMPLER) {
+        emit(emitInfo, n->Children[0]);
+        if (emitInfo->log->error_flag) return NULL;
+        if (n->Children[1]->Opcode != IR_FLOAT) {
+            slang_info_log_error(emitInfo->log, "Sampler array index must be constant");
+            return NULL;
+        }
+        n->Store->Index = n->Children[0]->Store->Index + (GLint) n->Children[1]->Value[0];
+        n->Store->Size = n->Children[0]->Store->Size;
+        return NULL;
+    }
     assert(n->Store->Size > 0);
 
     if (n->Store->File == PROGRAM_STATE_VAR) {
@@ -1847,7 +1860,7 @@ emit_array_element(slang_emit_info *emitInfo, slang_ir_node *n)
 	    sourceChunk.Swizzle = SWIZZLE_NOOP;
 	    resultChunk.Index += offset / 4;
 	    resultChunk.Size = chunkSize;
-	    resultChunk.Swizzle = SWIZZLE_NOOP;
+            if (size > 1) resultChunk.Swizzle = SWIZZLE_NOOP;
 
 	    inst = new_instruction(emitInfo, OPCODE_MOV);
 	    if (!inst)
@@ -1868,16 +1881,13 @@ emit_array_element(slang_emit_info *emitInfo, slang_ir_node *n)
 static struct prog_instruction *
 emit_struct_field(slang_emit_info *emitInfo, slang_ir_node *n)
 {
-    if (n->UniformName && n->Store->Index >= 0) {
-	/* User-defined uniform structures are flattened into separately named
-	 * leaves, so their storage is already fully resolved during codegen.
-	 */
-	return NULL;
-    } else if (n->Store->File == PROGRAM_STATE_VAR) {
+    if (n->Store->File == PROGRAM_STATE_VAR) {
 	if (!allocate_statevar(emitInfo, n))
 	    return NULL;
     } else {
 	GLint offset = n->FieldOffset / 4;
+        emit(emitInfo, n->Children[0]);
+        if (emitInfo->log->error_flag) return NULL;
 	assert(n->Children[0]->Store->Index >= 0);
 	n->Store->Index = n->Children[0]->Store->Index + offset;
 	if (n->Store->Size == 1) {
@@ -1988,7 +1998,7 @@ emit(slang_emit_info *emitInfo, slang_ir_node *n)
 		/* probably ran out of registers */
 		return NULL;
 	    }
-	    assert(n->Store->Size > 0);
+	    assert(n->Store->File == PROGRAM_SAMPLER || n->Store->Size > 0);
 	    break;
 
 	case IR_ELEMENT:

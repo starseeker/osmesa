@@ -55,6 +55,7 @@ _mesa_free_parameter_list(struct gl_program_parameter_list *paramList)
 {
     GLuint i;
     for (i = 0; i < paramList->NumParameters; i++) {
+        free((void *) paramList->Parameters[i].UniformDeclaration);
 	if (paramList->Parameters[i].Name)
 	    free((void *) paramList->Parameters[i].Name);
     }
@@ -273,6 +274,59 @@ _mesa_add_unnamed_constant(struct gl_program_parameter_list *paramList,
 }
 
 
+/* A uniform location is an element's first register, never a matrix column.
+ * Array elements occupy padded register strides even for scalar/vec2 arrays.
+ */
+static void
+uniform_metadata(struct gl_program_parameter_list *list, GLuint first,
+                 GLuint size, GLuint arraySize)
+{
+    const GLuint count = arraySize ? arraySize : 1;
+    const GLuint stride = (size + 3) / 4 / count;
+    GLuint i;
+    for (i = 0; i < count; i++) {
+        struct gl_program_parameter *p = list->Parameters + first + i * stride;
+        p->UniformStart = GL_TRUE;
+        p->UniformActive = i == 0;
+        p->ArraySize = arraySize ? count - i : 0;
+    }
+}
+
+GLint
+_mesa_lookup_uniform_location(const struct gl_program_parameter_list *list,
+                              const char *name)
+{
+    GLuint i;
+    const size_t length = strlen(name);
+    if (!list) return -1;
+    for (i = 0; i < list->NumParameters; i++) {
+        const struct gl_program_parameter *p = list->Parameters + i;
+        size_t base;
+        const char *suffix;
+        GLuint element = 0, stride;
+        if (!p->UniformActive || !p->Name) continue;
+        if (!strcmp(p->Name, name)) return i;
+        if (!p->ArraySize) continue;
+        base = strlen(p->Name);
+        if (base < 3 || strcmp(p->Name + base - 3, "[0]")) continue;
+        base -= 3;
+        if (length < base || strncmp(p->Name, name, base)) continue;
+        if (length == base) return i; /* Base spelling of the final array. */
+        suffix = name + base;
+        if (*suffix++ != '[' || *suffix < '0' || *suffix > '9') continue;
+        while (*suffix >= '0' && *suffix <= '9') {
+            GLuint digit = *suffix++ - '0';
+            if (element > (UINT_MAX - digit) / 10) break;
+            element = element * 10 + digit;
+        }
+        if (*suffix != ']' || suffix[1] || element >= p->ArraySize) continue;
+        stride = (p->Size + 3) / 4 / p->ArraySize;
+        return i + element * stride;
+    }
+    return -1;
+}
+
+
 /**
  * Add a uniform to the parameter list.
  * Note that if the uniform is an array, size may be greater than
@@ -283,7 +337,7 @@ _mesa_add_unnamed_constant(struct gl_program_parameter_list *paramList,
  */
 GLint
 _mesa_add_uniform(struct gl_program_parameter_list *paramList,
-		  const char *name, GLuint size, GLenum datatype)
+		  const char *name, GLuint size, GLenum datatype, GLuint arraySize)
 {
     GLint i = _mesa_lookup_parameter_index(paramList, -1, name);
     ASSERT(datatype != GL_NONE);
@@ -295,6 +349,7 @@ _mesa_add_uniform(struct gl_program_parameter_list *paramList,
     } else {
 	i = _mesa_add_parameter(paramList, PROGRAM_UNIFORM, name,
 				size, datatype, NULL, NULL);
+        if (i >= 0) uniform_metadata(paramList, i, size, arraySize);
 	return i;
     }
 }
@@ -307,18 +362,19 @@ _mesa_add_uniform(struct gl_program_parameter_list *paramList,
  */
 GLint
 _mesa_add_sampler(struct gl_program_parameter_list *paramList,
-		  const char *name, GLenum datatype)
+		  const char *name, GLenum datatype, GLuint arraySize)
 {
     GLint i = _mesa_lookup_parameter_index(paramList, -1, name);
     if (i >= 0 && paramList->Parameters[i].Type == PROGRAM_SAMPLER) {
-	ASSERT(paramList->Parameters[i].Size == 1);
+	ASSERT(paramList->Parameters[i].Size == (arraySize ? 4 * arraySize : 1));
 	ASSERT(paramList->Parameters[i].DataType == datatype);
 	/* already in list */
 	return i;
     } else {
-	const GLint size = 1; /* a sampler is basically a texture unit number */
+	const GLint size = arraySize ? 4 * arraySize : 1;
 	i = _mesa_add_parameter(paramList, PROGRAM_SAMPLER, name,
 				size, datatype, NULL, NULL);
+        if (i >= 0) uniform_metadata(paramList, i, size, arraySize);
 	return i;
     }
 }
@@ -604,6 +660,17 @@ _mesa_clone_parameter_list(const struct gl_program_parameter_list *list)
                sizeof(p->StateIndexes));
         clone->Parameters[j].Size = p->Size;
         clone->Parameters[j].ArraySize = p->ArraySize;
+        clone->Parameters[j].UniformStart = p->UniformStart;
+        clone->Parameters[j].UniformActive = p->UniformActive;
+        if (p->UniformDeclaration) {
+            clone->Parameters[j].UniformDeclaration =
+                _slang_allocation_allowed(SLANG_ALLOC_LINK)
+                ? _mesa_strdup(p->UniformDeclaration) : NULL;
+            if (!clone->Parameters[j].UniformDeclaration) {
+                _mesa_free_parameter_list(clone);
+                return NULL;
+            }
+        }
     }
     clone->StateFlags = list->StateFlags;
 

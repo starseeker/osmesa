@@ -118,6 +118,14 @@ add_test(NAME osmesa_builtin_uniform_scalar COMMAND builtin_uniform_test)
 set_tests_properties(osmesa_builtin_uniform_scalar PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 
+add_executable(uniform_structure_test uniform_structure_test.c)
+target_link_libraries(uniform_structure_test osmesa ${M_LIBRARY})
+target_compile_definitions(uniform_structure_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_uniform_structure COMMAND uniform_structure_test)
+add_test(NAME osmesa_uniform_structure_scalar COMMAND uniform_structure_test)
+set_tests_properties(osmesa_uniform_structure_scalar PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+
 add_executable(varying_layout_test varying_layout_test.c)
 target_link_libraries(varying_layout_test osmesa ${M_LIBRARY})
 target_compile_definitions(varying_layout_test PRIVATE GL_DLL_IMPORTS)

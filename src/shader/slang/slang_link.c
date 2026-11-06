@@ -244,10 +244,14 @@ link_uniform_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 	}
 
 	if (j >= 0) {
-	    /* already in list, check size XXX check this */
-#if 0
-	    assert(p->Size == shProg->Uniforms->Parameters[j].Size);
-#endif
+            const struct gl_program_parameter *other = shProg->Uniforms->Parameters + j;
+            if ((p->Type == PROGRAM_UNIFORM || p->Type == PROGRAM_SAMPLER) &&
+                (p->Type != other->Type || p->Size != other->Size ||
+                 p->DataType != other->DataType || p->ArraySize != other->ArraySize)) {
+                link_error(shProg, "Uniform declarations have different types or array lengths\n");
+                free(map);
+                return GL_FALSE;
+            }
 	} else {
 	    /* not already in linked list */
 	    switch (p->Type) {
@@ -267,7 +271,7 @@ link_uniform_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 			    free(map);
 			return GL_FALSE;
 		    }
-		    j = _mesa_add_uniform(shProg->Uniforms, p->Name, p->Size, p->DataType);
+		    j = _mesa_add_uniform(shProg->Uniforms, p->Name, p->Size, p->DataType, p->ArraySize);
 		    break;
 		case PROGRAM_SAMPLER:
 		    if (!p->Name) {
@@ -276,7 +280,7 @@ link_uniform_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 			    free(map);
 			return GL_FALSE;
 		    }
-		    j = _mesa_add_sampler(shProg->Uniforms, p->Name, p->DataType);
+		    j = _mesa_add_sampler(shProg->Uniforms, p->Name, p->DataType, p->ArraySize);
 		    break;
 		default:
 		    _mesa_problem(NULL, "bad parameter type in link_uniform_vars()");
@@ -598,6 +602,29 @@ link_error(struct gl_shader_program *shProg, const char *msg)
  *    varying storage locations.
  */
 static GLboolean
+uniform_declarations_match(struct gl_shader_program *shProg,
+                           const struct gl_program *vertex,
+                           const struct gl_program *fragment)
+{
+    GLuint i, j;
+    if (!vertex || !fragment) return GL_TRUE;
+    for (i = 0; i < vertex->Parameters->NumParameters; i++) {
+        const char *a = vertex->Parameters->Parameters[i].UniformDeclaration;
+        size_t length;
+        if (!a) continue;
+        length = strcspn(a, ".");
+        for (j = 0; j < fragment->Parameters->NumParameters; j++) {
+            const char *b = fragment->Parameters->Parameters[j].UniformDeclaration;
+            if (b && strcspn(b, ".") == length && !strncmp(a, b, length) && strcmp(a, b)) {
+                link_error(shProg, "Uniform declarations have different types or array lengths\n");
+                return GL_FALSE;
+            }
+        }
+    }
+    return GL_TRUE;
+}
+
+static GLboolean
 link_candidate(GLcontext *ctx,
 	    GLhandleARB programObj,
 	    struct gl_shader_program *shProg)
@@ -633,6 +660,10 @@ link_candidate(GLcontext *ctx,
 	else
 	    _mesa_problem(ctx, "unexpected shader target in slang_link()");
     }
+
+    if (!uniform_declarations_match(shProg, vertProg ? &vertProg->Base : NULL,
+                                     fragProg ? &fragProg->Base : NULL))
+        return GL_FALSE;
 
     /*
      * Make copies of the vertex/fragment programs now since we'll be

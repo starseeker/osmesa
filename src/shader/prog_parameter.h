@@ -47,7 +47,10 @@ struct gl_program_parameter {
     enum register_file Type; /**< PROGRAM_NAMED_PARAM, CONSTANT or STATE_VAR */
     GLenum DataType;         /**< GL_FLOAT, GL_FLOAT_VEC2, etc */
     GLuint Size;             /**< Remaining components in this register span. */
-    GLuint ArraySize;        /**< Varying array length, or zero for non-arrays. */
+    GLuint ArraySize;        /**< Array length (remaining elements for uniforms). */
+    GLboolean UniformStart; /**< A location that the uniform API may access. */
+    GLboolean UniformActive; /**< First register of a reflected uniform leaf. */
+    const char *UniformDeclaration; /**< Owned, complete GLSL declaration type. */
     /**
      * A sequence of STATE_* tokens and integers to identify GL state.
      */
@@ -98,12 +101,16 @@ _mesa_add_unnamed_constant(struct gl_program_parameter_list *paramList,
 			   GLuint *swizzleOut);
 
 extern GLint
+_mesa_lookup_uniform_location(const struct gl_program_parameter_list *list,
+                              const char *name);
+
+extern GLint
 _mesa_add_uniform(struct gl_program_parameter_list *paramList,
-		  const char *name, GLuint size, GLenum datatype);
+		  const char *name, GLuint size, GLenum datatype, GLuint arraySize);
 
 extern GLint
 _mesa_add_sampler(struct gl_program_parameter_list *paramList,
-		  const char *name, GLenum datatype);
+		  const char *name, GLenum datatype, GLuint arraySize);
 
 extern GLint
 _mesa_add_varying(struct gl_program_parameter_list *paramList,

@@ -27,7 +27,7 @@ struct table {
     slang_variable **Vars;  /* array [NumVars] */
 
     TempState Temps[MAX_PROGRAM_TEMPS * 4];  /* per-component state */
-    int ValSize[MAX_PROGRAM_TEMPS];     /* For debug only */
+    int ValSize[MAX_PROGRAM_TEMPS * 4]; /* Allocation size at its first component */
 
     struct table *Parent;  /** Parent scope table */
 };
@@ -211,6 +211,9 @@ alloc_reg(slang_var_table *vt, GLint size, GLboolean isTemp)
     GLuint i, j;
     assert(size > 0); /* number of floats */
 
+    if ((GLuint) size > vt->MaxRegisters * 4)
+        return -1;
+
     for (i = 0; i <= vt->MaxRegisters * 4 - size; i += step) {
 	GLuint found = 0;
 	for (j = 0; j < (GLuint)size; j++) {
@@ -224,8 +227,10 @@ alloc_reg(slang_var_table *vt, GLint size, GLboolean isTemp)
 	    /* found block of size free regs */
 	    if (size > 1)
 		assert(i % 4 == 0);
-	    for (j = 0; j < (GLuint)size; j++)
-		t->Temps[i + j] = isTemp ? TEMP : VAR;
+            for (j = 0; j < (GLuint)size; j++) {
+                t->Temps[i + j] = isTemp ? TEMP : VAR;
+                t->ValSize[i + j] = 0;
+            }
 	    t->ValSize[i] = size;
 	    return i;
 	}
@@ -329,7 +334,9 @@ _slang_is_temp(const slang_var_table *vt, const slang_ir_storage *store)
     else
 	comp = GET_SWZ(store->Swizzle, 0);
 
-    if (t->Temps[store->Index * 4 + comp] == TEMP)
+    /* A field/element view does not own its enclosing temporary block. */
+    if (t->Temps[store->Index * 4 + comp] == TEMP &&
+        t->ValSize[store->Index * 4 + comp] == store->Size)
 	return GL_TRUE;
     else
 	return GL_FALSE;

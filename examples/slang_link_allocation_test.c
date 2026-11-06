@@ -35,9 +35,10 @@ static int setup(GLuint p)
 {
     GLint index=glGetAttribLocation(p,"automatic");
     if (index<0 || index==1 || index==2) return 1;
-    glUniform4f(glGetUniformLocation(p,"tint"),0.25f,0.5f,0.75f,1);
+    glUniform4f(glGetUniformLocation(p,"materials[1].tint"),0.25f,0.5f,0.75f,1);
     glVertexAttrib4f(1,0,0,0,0); glVertexAttrib4f(2,0,0,0,0);
     glVertexAttrib4f(index,1,1,1,1);
+    glUniform1f(glGetUniformLocation(p,"materials[1].weights[1]"),1);
     return glGetError()!=GL_NO_ERROR;
 }
 int main(void)
@@ -48,7 +49,7 @@ int main(void)
     CHECK(ctx && OSMesaMakeCurrent(ctx,pixels,GL_UNSIGNED_BYTE,4,4));
     CHECK(_mesa_test_slang_parameter_recovery());
     v=shader(GL_VERTEX_SHADER,"attribute vec4 bound1,bound2,automatic;varying vec4 color;void main(){gl_Position=gl_Vertex;color=bound1+bound2+automatic;}");
-    f=shader(GL_FRAGMENT_SHADER,"uniform vec4 tint;varying vec4 color;void main(){gl_FragColor=color*tint;}");
+    f=shader(GL_FRAGMENT_SHADER,"struct Material{vec4 tint;float weights[2];};uniform Material materials[2];varying vec4 color;void main(){gl_FragColor=color*materials[1].tint*materials[1].weights[1];}");
     CHECK(v && f);p=glCreateProgram();glAttachShader(p,v);glAttachShader(p,f);
     glBindAttribLocation(p,1,"bound1");glBindAttribLocation(p,2,"bound2");
     _mesa_test_slang_phase_fail_after(3,-1); glLinkProgram(p);
