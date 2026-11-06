@@ -562,12 +562,15 @@ _mesa_bitcount(unsigned int n)
 GLhalfARB
 _mesa_float_to_half(float val)
 {
-    const int flt = (const int)val;
-    const int flt_m = flt & 0x7fffff;
-    const int flt_e = (flt >> 23) & 0xff;
-    const int flt_s = (flt >> 31) & 0x1;
+    GLuint flt;
+    int flt_m, flt_e, flt_s;
     int s, e, m = 0;
     GLhalfARB result;
+
+    memcpy(&flt, &val, sizeof(flt));
+    flt_m = flt & 0x7fffff;
+    flt_e = (flt >> 23) & 0xff;
+    flt_s = (flt >> 31) & 0x1;
 
     /* sign bit */
     s = flt_s;
@@ -664,7 +667,8 @@ _mesa_half_to_float(GLhalfARB val)
     const int m = val & 0x3ff;
     const int e = (val >> 10) & 0x1f;
     const int s = (val >> 15) & 0x1;
-    int flt_m, flt_e, flt_s, flt;
+    int flt_m, flt_e, flt_s;
+    GLuint flt;
     float result;
 
     /* sign bit */
@@ -695,8 +699,8 @@ _mesa_half_to_float(GLhalfARB val)
 	flt_m = m << 13;
     }
 
-    flt = (flt_s << 31) | (flt_e << 23) | flt_m;
-    result = (int)flt;
+    flt = ((GLuint) flt_s << 31) | ((GLuint) flt_e << 23) | (GLuint) flt_m;
+    memcpy(&result, &flt, sizeof(result));
     return result;
 }
 
