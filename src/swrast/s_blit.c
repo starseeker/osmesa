@@ -46,7 +46,7 @@ NAME(GLint srcWidth, GLint dstWidth,			\
 							\
    if (flip) {						\
       for (dstCol = 0; dstCol < dstWidth; dstCol++) {	\
-         GLint srcCol = (dstCol * srcWidth) / dstWidth;	\
+         GLint srcCol = IFLOOR(((GLdouble) dstCol + 0.5) * srcWidth / dstWidth);	\
          ASSERT(srcCol >= 0);				\
          ASSERT(srcCol < srcWidth);			\
          srcCol = srcWidth - 1 - srcCol; /* flip */	\
@@ -67,7 +67,7 @@ NAME(GLint srcWidth, GLint dstWidth,			\
    }							\
    else {						\
       for (dstCol = 0; dstCol < dstWidth; dstCol++) {	\
-         GLint srcCol = (dstCol * srcWidth) / dstWidth;	\
+         GLint srcCol = IFLOOR(((GLdouble) dstCol + 0.5) * srcWidth / dstWidth);	\
          ASSERT(srcCol >= 0);				\
          ASSERT(srcCol < srcWidth);			\
          if (SIZE == 1) {				\
@@ -210,7 +210,7 @@ blit_nearest(GLcontext *ctx,
 
     for (dstRow = 0; dstRow < dstHeight; dstRow++) {
 	const GLint dstY = dstYpos + dstRow;
-	GLint srcRow = (dstRow * srcHeight) / dstHeight;
+	GLint srcRow = IFLOOR(((GLdouble) dstRow + 0.5) * srcHeight / dstHeight);
 	GLint srcY;
 
 	ASSERT(srcRow >= 0);
@@ -263,11 +263,11 @@ resample_linear_row_ub(GLint srcWidth, GLint dstWidth,
     const GLubyte(*srcColor0)[4] = (const GLubyte(*)[4]) srcBuffer0;
     const GLubyte(*srcColor1)[4] = (const GLubyte(*)[4]) srcBuffer1;
     GLubyte(*dstColor)[4] = (GLubyte(*)[4]) dstBuffer;
-    const GLfloat dstWidthF = (GLfloat) dstWidth;
     GLint dstCol;
 
     for (dstCol = 0; dstCol < dstWidth; dstCol++) {
-	const GLfloat srcCol = (dstCol * srcWidth) / dstWidthF;
+	const GLfloat srcCol = CLAMP((dstCol + 0.5F) * srcWidth / dstWidth - 0.5F,
+				     0.0F, (GLfloat) srcWidth - 1.0F);
 	GLint srcCol0 = IFLOOR(srcCol);
 	GLint srcCol1 = srcCol0 + 1;
 	GLfloat colWeight = srcCol - srcCol0; /* fractional part of srcCol */
@@ -325,7 +325,6 @@ blit_linear(GLcontext *ctx,
     const GLint dstWidth = ABS(dstX1 - dstX0);
     const GLint srcHeight = ABS(srcY1 - srcY0);
     const GLint dstHeight = ABS(dstY1 - dstY0);
-    const GLfloat dstHeightF = (GLfloat) dstHeight;
 
     const GLint srcXpos = MIN2(srcX0, srcX1);
     const GLint srcYpos = MIN2(srcY0, srcY1);
@@ -385,7 +384,8 @@ blit_linear(GLcontext *ctx,
 
     for (dstRow = 0; dstRow < dstHeight; dstRow++) {
 	const GLint dstY = dstYpos + dstRow;
-	const GLfloat srcRow = (dstRow * srcHeight) / dstHeightF;
+	const GLfloat srcRow = CLAMP((dstRow + 0.5F) * srcHeight / dstHeight - 0.5F,
+				     0.0F, (GLfloat) srcHeight - 1.0F);
 	GLint srcRow0 = IFLOOR(srcRow);
 	GLint srcRow1 = srcRow0 + 1;
 	GLfloat rowWeight = srcRow - srcRow0; /* fractional part of srcRow */
