@@ -688,6 +688,7 @@ unbind_texobj_from_fbo(GLcontext *ctx, struct gl_texture_object *texObj)
 		if (fb->Attachment[j].Type == GL_TEXTURE &&
 		    fb->Attachment[j].Texture == texObj) {
 		    _mesa_remove_attachment(ctx, fb->Attachment + j);
+                    ctx->NewState |= _NEW_BUFFERS;
 		}
 	    }
 	}

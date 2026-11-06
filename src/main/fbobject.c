@@ -591,6 +591,31 @@ _mesa_BindRenderbufferEXT(GLenum target, GLuint renderbuffer)
 }
 
 
+/* Deletion detaches only the current read/draw framebuffers.  Other
+ * framebuffer objects keep their attachment references until explicit detach.
+ */
+static void
+detach_bound_renderbuffer(GLcontext *ctx, struct gl_renderbuffer *rb)
+{
+    GLuint i, j, count = ctx->DrawBuffer == ctx->ReadBuffer ? 1 : 2;
+    for (i = 0; i < count; i++) {
+        struct gl_framebuffer *fb = i ? ctx->ReadBuffer : ctx->DrawBuffer;
+        GLboolean changed = GL_FALSE;
+        if (!fb->Name) continue;
+        _glthread_LOCK_MUTEX(fb->Mutex);
+        for (j = 0; j < BUFFER_COUNT; j++) {
+            struct gl_renderbuffer_attachment *att = fb->Attachment + j;
+            if (att->Type == GL_RENDERBUFFER_EXT && att->Renderbuffer == rb) {
+                _mesa_remove_attachment(ctx, att);
+                changed = GL_TRUE;
+            }
+        }
+        _glthread_UNLOCK_MUTEX(fb->Mutex);
+        if (changed) _mesa_update_framebuffer_visual(fb);
+    }
+}
+
+
 void GLAPIENTRY
 _mesa_DeleteRenderbuffersEXT(GLsizei n, const GLuint *renderbuffers)
 {
@@ -598,6 +623,11 @@ _mesa_DeleteRenderbuffersEXT(GLsizei n, const GLuint *renderbuffers)
     GET_CURRENT_CONTEXT(ctx);
 
     ASSERT_OUTSIDE_BEGIN_END(ctx);
+    if (n < 0) {
+        _mesa_error(ctx, GL_INVALID_VALUE, "glDeleteRenderbuffersEXT(n < 0)");
+        return;
+    }
+    if (!renderbuffers) return;
     FLUSH_VERTICES(ctx, _NEW_BUFFERS);
 
     for (i = 0; i < n; i++) {
@@ -605,6 +635,10 @@ _mesa_DeleteRenderbuffersEXT(GLsizei n, const GLuint *renderbuffers)
 	    struct gl_renderbuffer *rb;
 	    rb = _mesa_lookup_renderbuffer(ctx, renderbuffers[i]);
 	    if (rb) {
+                if (rb != &DummyRenderbuffer) {
+                    if (ctx->Driver.Flush) ctx->Driver.Flush(ctx);
+                    detach_bound_renderbuffer(ctx, rb);
+                }
 		/* check if deleting currently bound renderbuffer object */
 		if (rb == ctx->CurrentRenderbuffer) {
 		    /* bind default */
