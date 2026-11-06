@@ -53,6 +53,21 @@ shader_probe(const char *name)
         glMatrixMode(GL_MODELVIEW);
         glScalef(2, 4, 8);
         expected[0] = 128; expected[1] = 64; expected[2] = 32;
+    } else if (!strcmp(name, "texture-q-derivative")) {
+        GLuint tex; int level,i;
+        const GLubyte colors[4][4]={{255,0,0,255},{0,255,0,255},{0,0,255,255},{255,255,255,255}};
+        GLubyte pixels[8*8*4];
+        glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+        for(level=0;level<4;level++) {
+            int side=8>>level;
+            for(i=0;i<side*side;i++) memcpy(pixels+4*i,colors[level],4);
+            glTexImage2D(GL_TEXTURE_2D,level,GL_RGBA,side,side,0,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
+        }
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_NEAREST_MIPMAP_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+        vs="varying vec4 tc; void main(){gl_Position=gl_Vertex;tc=vec4(0.5,0.5,gl_Vertex.y*32.0,1.0);}";
+        fs="uniform sampler2D tex; varying vec4 tc; void main(){gl_FragColor=texture2DProj(tex,tc);}";
+        expected[0]=255; expected[1]=expected[2]=0;
     } else if (!strcmp(name, "rgb-alpha")) {
         GLuint tex; const GLubyte rgb[3]={200,100,50};
         glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
@@ -85,6 +100,15 @@ shader_probe(const char *name)
              "void main(){gl_FragColor=vec4(SECOND(vec2(0.0,1.0),1.0));}";
     } else if (!strcmp(name, "macro-simple")) {
         fs = "#define SECOND(a,b) (b)\nvoid main(){gl_FragColor=vec4(SECOND(0.0,1.0));}";
+    } else if (!strcmp(name, "continue-nested")) {
+        fs = "void main(){float a=0.0;for(int i=0;i<4;i++){for(int j=0;j<3;j++){if(j==1)continue;a+=0.05;}}gl_FragColor=vec4(a,a,a,1.0);}";
+        expected[0]=expected[1]=expected[2]=102;
+    } else if (!strcmp(name, "continue-do")) {
+        fs = "void main(){float a=0.0;int i=0;do{i++;if(i<3)continue;a+=0.25;}while(i<4);gl_FragColor=vec4(a,a,a,1.0);}";
+        expected[0]=expected[1]=expected[2]=128;
+    } else if (!strcmp(name, "break-else")) {
+        fs = "void main(){float a=0.0;for(int i=0;i<4;i++){if(i>1)break;else a+=0.25;}gl_FragColor=vec4(a,a,a,1.0);}";
+        expected[0]=expected[1]=expected[2]=128;
     } else if (!strcmp(name, "continue")) {
         fs = "void main(){float a=0.0;for(int i=0;i<4;i++){if(i<2)continue;a+=0.25;}"
              "gl_FragColor=vec4(a,a,a,1.0);}";
@@ -104,7 +128,8 @@ shader_probe(const char *name)
         glVertex2f(-0.75f,0); glVertex2f(0.75f,0); glEnd();
     } else quad();
     glReadPixels(4, 4, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
-    printf("%s: rgba=%u,%u,%u,%u expected=%d,%d,%d,%d\n",name,
+    if (!strcmp(name,"aa-no-texture")) printf("aa-no-texture: draw completed\n");
+    else printf("%s: rgba=%u,%u,%u,%u expected=%d,%d,%d,%d\n",name,
            pixel[0],pixel[1],pixel[2],pixel[3],expected[0],expected[1],expected[2],expected[3]);
     if (strcmp(name,"aa-no-texture"))
         for (i=0;i<4;i++) if (abs((int)pixel[i]-expected[i])>1) fail=1;
@@ -113,13 +138,13 @@ shader_probe(const char *name)
 }
 
 static int
-blit_probe(GLenum filter)
+blit_probe(GLenum filter, GLboolean flip)
 {
     PFNGLBLITFRAMEBUFFEREXTPROC blit = (PFNGLBLITFRAMEBUFFEREXTPROC) OSMesaGetProcAddress("glBlitFramebufferEXT");
     GLuint fb[2], rb[2];
-    if (!blit) return 2;
     int i;
     GLubyte row[8];
+    if (!blit) return 2;
     glGenFramebuffersEXT(2,fb); glGenRenderbuffersEXT(2,rb);
     for(i=0;i<2;i++) {
         glBindFramebufferEXT(GL_FRAMEBUFFER,fb[i]);
@@ -136,9 +161,10 @@ blit_probe(GLenum filter)
     glDisable(GL_SCISSOR_TEST);
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER,fb[0]);
     glBindFramebufferEXT(GL_DRAW_FRAMEBUFFER,fb[1]);
-    blit(0,0,3,1,0,0,2,1,GL_COLOR_BUFFER_BIT,filter);
+    blit(0,0,3,1,flip?2:0,0,flip?0:2,1,GL_COLOR_BUFFER_BIT,filter);
     glBindFramebufferEXT(GL_READ_FRAMEBUFFER,fb[1]);
     glReadPixels(0,0,2,1,GL_RGBA,GL_UNSIGNED_BYTE,row);
+    if (flip) { GLubyte tmp=row[0]; row[0]=row[4]; row[4]=tmp; }
     printf("blit-%s: red=%u,%u expected=%s\n",filter==GL_NEAREST?"nearest":"linear",
            row[0],row[4],filter==GL_NEAREST?"0,200":"25,175");
     glBindFramebufferEXT(GL_FRAMEBUFFER,0); glDeleteFramebuffersEXT(2,fb); glDeleteRenderbuffersEXT(2,rb);
@@ -167,6 +193,23 @@ main(int argc, char **argv)
         printf("clip-restore: plane0=%d plane1=%d expected=1,0\n",
                glIsEnabled(GL_CLIP_PLANE0),glIsEnabled(GL_CLIP_PLANE1));
         result=!glIsEnabled(GL_CLIP_PLANE0) || glIsEnabled(GL_CLIP_PLANE1);
+    } else if(!strcmp(name,"transform-flags")) {
+        glEnable(GL_NORMALIZE); glEnable(GL_RESCALE_NORMAL);
+        glPushAttrib(GL_TRANSFORM_BIT);
+        glDisable(GL_NORMALIZE); glDisable(GL_RESCALE_NORMAL); glPopAttrib();
+        result=!glIsEnabled(GL_NORMALIZE) || !glIsEnabled(GL_RESCALE_NORMAL);
+        printf("transform-flags: normalize=%d rescale=%d expected=1,1\n",glIsEnabled(GL_NORMALIZE),glIsEnabled(GL_RESCALE_NORMAL));
+    } else if(!strcmp(name,"half-float-store")) {
+        GLuint tex; GLushort h[4]; const GLfloat f[4]={-2,0.5f,0.25f,1};
+        glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA16F_ARB,1,1,0,GL_RGBA,GL_FLOAT,f);
+        glGetTexImage(GL_TEXTURE_2D,0,GL_RGBA,GL_HALF_FLOAT_ARB,h);
+        printf("half-float-store: %x,%x,%x,%x expected=c000,3800,3400,3c00\n",h[0],h[1],h[2],h[3]);
+        result=h[0]!=0xc000 || h[1]!=0x3800 || h[2]!=0x3400 || h[3]!=0x3c00;
+        glGetTexImage(GL_TEXTURE_2D,0,GL_LUMINANCE_ALPHA,GL_HALF_FLOAT_ARB,h);
+        printf("half-float-luminance: %x,%x expected=bd00,3c00\n",h[0],h[1]);
+        result |= h[0]!=0xbd00 || h[1]!=0x3c00;
+        glDeleteTextures(1,&tex);
     } else if(!strcmp(name,"srgb-enable-restore")) {
         glEnable(GL_FRAMEBUFFER_SRGB); glPushAttrib(GL_ENABLE_BIT);
         glDisable(GL_FRAMEBUFFER_SRGB); glPopAttrib();
@@ -181,7 +224,8 @@ main(int argc, char **argv)
         bounds(0.3,0.7); glDisable(GL_DEPTH_BOUNDS_TEST_EXT); glPopAttrib();
         glGetDoublev(GL_DEPTH_BOUNDS_EXT,b);
         printf("depth-bounds-restore: enabled=%d bounds=%g,%g expected=1 0.2,0.8\n",glIsEnabled(GL_DEPTH_BOUNDS_TEST_EXT),b[0],b[1]);
-        result=!glIsEnabled(GL_DEPTH_BOUNDS_TEST_EXT) || b[0]!=0.2 || b[1]!=0.8;
+        result=!glIsEnabled(GL_DEPTH_BOUNDS_TEST_EXT) ||
+            !(b[0]>0.199999 && b[0]<0.200001 && b[1]>0.799999 && b[1]<0.800001);
     } else if(!strcmp(name,"depth-texture-restore")) {
         GLuint tex; GLint mode,func,depth;
         glGenTextures(1,&tex); glBindTexture(GL_TEXTURE_2D,tex);
@@ -270,12 +314,29 @@ main(int argc, char **argv)
         GLuint id;
         glGenProgramsARB(1,&id); glBindProgramARB(GL_VERTEX_PROGRAM_ARB,id);
         glProgramStringARB(GL_VERTEX_PROGRAM_ARB,GL_PROGRAM_FORMAT_ASCII_ARB,(GLsizei)strlen(p),p);
-        printf("arb-attrib: error=0x%x\n",glGetError()); glDeleteProgramsARB(1,&id); result=0;
+        { GLenum e=glGetError(); printf("arb-attrib: error=0x%x expected=0\n",e); result=e!=GL_NO_ERROR; }
+        glDeleteProgramsARB(1,&id);
+    } else if(!strcmp(name,"shader-destroy")) {
+        GLuint sh=glCreateShader(GL_FRAGMENT_SHADER), prog, fillers[1022];
+        int i;
+        /* Put the program before its deleted attached shader in one hash
+         * bucket, so its cleanup callback removes the next walk entry. */
+        for (i=0;i<1022;i++) fillers[i]=glCreateProgram();
+        prog=glCreateProgram();
+        for (i=0;i<1022;i++) glDeleteProgram(fillers[i]);
+        glAttachShader(prog,sh); glDeleteShader(sh);
+        printf("shader-destroy: releasing program %u with deleted shader %u\n",prog,sh);
+        result=0;
     } else if(!strcmp(name,"material-scalar")) {
+        GLenum e;
         glMateriali(GL_FRONT,GL_AMBIENT,1);
-        printf("material-scalar: error=0x%x\n",glGetError()); result=0;
-    } else if(!strcmp(name,"blit-nearest")) result=blit_probe(GL_NEAREST);
-    else if(!strcmp(name,"blit-linear")) result=blit_probe(GL_LINEAR);
+        e=glGetError();
+        printf("material-scalar: error=0x%x expected=0x%x\n",e,GL_INVALID_ENUM);
+        result=e!=GL_INVALID_ENUM;
+    } else if(!strcmp(name,"blit-nearest")) result=blit_probe(GL_NEAREST,GL_FALSE);
+    else if(!strcmp(name,"blit-linear")) result=blit_probe(GL_LINEAR,GL_FALSE);
+    else if(!strcmp(name,"blit-nearest-flip")) result=blit_probe(GL_NEAREST,GL_TRUE);
+    else if(!strcmp(name,"blit-linear-flip")) result=blit_probe(GL_LINEAR,GL_TRUE);
     else result=shader_probe(name);
     if(glGetError()!=GL_NO_ERROR) { printf("unexpected GL error\n"); result=2; }
     OSMesaDestroyContext(ctx);

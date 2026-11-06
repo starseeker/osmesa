@@ -63,6 +63,41 @@ target_link_libraries(lighting_reuse_test osmesa ${M_LIBRARY})
 set_property(TARGET lighting_reuse_test APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")
 add_test(NAME osmesa_lighting_reuse COMMAND lighting_reuse_test)
 
+add_executable(hash_walk_test hash_walk_test.c
+  ../src/main/hash.c ../src/glapi/glthread.c)
+target_include_directories(hash_walk_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/main
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/glapi)
+target_link_libraries(hash_walk_test Threads::Threads ${M_LIBRARY})
+add_test(NAME osmesa_hash_walk COMMAND hash_walk_test)
+set_tests_properties(osmesa_hash_walk PROPERTIES TIMEOUT 15)
+
+# Keep the upstream-history reproductions as ordinary passing regressions.
+# The audit directory is optional for projects embedding a stripped tree.
+if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../audit/mesa-history-probe.c)
+  add_executable(mesa_history_test ../audit/mesa-history-probe.c)
+  target_link_libraries(mesa_history_test osmesa ${M_LIBRARY})
+  target_compile_definitions(mesa_history_test PRIVATE GL_DLL_IMPORTS)
+  foreach(case
+      arb-attrib material-scalar aa-no-texture struct-single rgb-alpha
+      normal-matrix texture-matrix macro continue atan half-float float-blend
+      cube-tie blit-nearest blit-linear clip-restore material-face
+      material-shininess buffer-replace depth-texture-restore
+      srgb-enable-restore depth-bounds-restore degrees asin macro-simple srgb
+      continue-nested continue-do break-else half-float-store
+      blit-nearest-flip blit-linear-flip transform-flags
+      shader-destroy texture-q-derivative)
+    add_test(NAME osmesa_history_${case} COMMAND mesa_history_test ${case})
+    set_tests_properties(osmesa_history_${case} PROPERTIES TIMEOUT 15)
+  endforeach()
+  foreach(case normal-matrix texture-matrix macro continue continue-nested
+      continue-do break-else atan rgb-alpha struct-single)
+    add_test(NAME osmesa_history_scalar_${case} COMMAND mesa_history_test ${case})
+    set_tests_properties(osmesa_history_scalar_${case} PROPERTIES
+      ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1" TIMEOUT 15)
+  endforeach()
+endif()
+
 # TODO -see if we can adapt this as an example:
 # https://github.com/danginsburg/opengles3-book/blob/master/Chapter_2/Hello_Triangle/Hello_Triangle.c
 
