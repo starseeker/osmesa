@@ -2126,7 +2126,7 @@ uniform_access_name(slang_assemble_ctx *A, slang_operation *oper)
     base = uniform_access_name(A, &oper->children[0]);
     if (!base) return NULL;
     slang_typeinfo_construct(&type);
-    _slang_typeof_operation(A, &oper->children[0], &type);
+    if (!_slang_typeof_operation(A, &oper->children[0], &type)) return NULL;
     if (oper->type == SLANG_OPER_FIELD && type.spec.type == SLANG_SPEC_STRUCT)
         return qualify_uniform_name(base, (char *) oper->a_id);
     if (oper->type == SLANG_OPER_SUBSCRIPT && type.spec.type == SLANG_SPEC_ARRAY &&
@@ -2145,7 +2145,7 @@ direct_uniform_access(slang_assemble_ctx *A, slang_operation *oper)
     slang_ir_node *node;
     if (!name) return NULL;
     slang_typeinfo_construct(&type);
-    _slang_typeof_operation(A, oper, &type);
+    if (!_slang_typeof_operation(A, oper, &type)) return NULL;
     if (uniform_element_type(&type.spec)->type == SLANG_SPEC_STRUCT) return NULL;
     node = new_node0(IR_VAR);
     if (!node) return NULL;
@@ -2793,7 +2793,7 @@ _slang_gen_field(slang_assemble_ctx * A, slang_operation *oper)
 
     /* type of struct */
     slang_typeinfo_construct(&ti);
-    _slang_typeof_operation(A, &oper->children[0], &ti);
+    if (!_slang_typeof_operation(A, &oper->children[0], &ti)) return NULL;
 
     if (_slang_type_is_vector(ti.spec.type)) {
 	/* the field should be a swizzle */
@@ -2841,7 +2841,7 @@ _slang_gen_field(slang_assemble_ctx * A, slang_operation *oper)
 	GLint fieldSize, fieldOffset = -1;
 	/* type of field */
 	slang_typeinfo_construct(&field_ti);
-	_slang_typeof_operation(A, oper, &field_ti);
+        if (!_slang_typeof_operation(A, oper, &field_ti)) return NULL;
 
 	fieldSize = uniform_size(&field_ti.spec, field_ti.array_len);
 	if (fieldSize > 0)
@@ -2892,7 +2892,7 @@ _slang_gen_subscript(slang_assemble_ctx * A, slang_operation *oper)
 
     /* get array's type info */
     slang_typeinfo_construct(&array_ti);
-    _slang_typeof_operation(A, &oper->children[0], &array_ti);
+    if (!_slang_typeof_operation(A, &oper->children[0], &array_ti)) return NULL;
 
     if (_slang_type_is_vector(array_ti.spec.type)) {
 	/* indexing a simple vector type: "vec4 v; v[0]=p;" */
@@ -2929,7 +2929,7 @@ _slang_gen_subscript(slang_assemble_ctx * A, slang_operation *oper)
 
 	/* size of array element */
 	slang_typeinfo_construct(&elem_ti);
-	_slang_typeof_operation(A, oper, &elem_ti);
+        if (!_slang_typeof_operation(A, oper, &elem_ti)) return NULL;
 	elemSize = _slang_sizeof_type_specifier(&elem_ti.spec);
 
 	if (_slang_type_is_matrix(array_ti.spec.type))

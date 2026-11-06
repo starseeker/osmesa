@@ -203,6 +203,7 @@ slang_type_specifier_copy(slang_type_specifier * x,
 	}
 	if (!slang_struct_construct(z._struct)) {
 	    _slang_free(z._struct);
+            z._struct = NULL;
 	    slang_type_specifier_dtr(&z);
 	    return GL_FALSE;
 	}

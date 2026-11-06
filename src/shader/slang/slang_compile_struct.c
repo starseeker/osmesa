@@ -46,6 +46,7 @@ slang_struct_scope_destruct(slang_struct_scope * scope)
 {
     GLuint i;
 
+    if (!scope) return;
     for (i = 0; i < scope->num_structs; i++)
 	slang_struct_destruct(scope->structs + i);
     _slang_free(scope->structs);
@@ -101,6 +102,8 @@ int
 slang_struct_construct(slang_struct * stru)
 {
     stru->a_name = SLANG_ATOM_NULL;
+    stru->fields = NULL;
+    stru->structs = NULL;
     stru->fields = (slang_variable_scope *)
 		   _slang_alloc(sizeof(slang_variable_scope));
     if (stru->fields == NULL)
@@ -112,6 +115,7 @@ slang_struct_construct(slang_struct * stru)
     if (stru->structs == NULL) {
 	slang_variable_scope_destruct(stru->fields);
 	_slang_free(stru->fields);
+        stru->fields = NULL;
 	return 0;
     }
     _slang_struct_scope_ctr(stru->structs);
@@ -121,6 +125,7 @@ slang_struct_construct(slang_struct * stru)
 void
 slang_struct_destruct(slang_struct * stru)
 {
+    if (!stru) return;
     slang_variable_scope_destruct(stru->fields);
     _slang_free(stru->fields);
     slang_struct_scope_destruct(stru->structs);
