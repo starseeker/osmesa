@@ -262,6 +262,8 @@ _mesa_PushAttrib(GLbitfield mask)
 	attr->Map2Vertex4 = ctx->Eval.Map2Vertex4;
 	memcpy(attr->Map2Attrib, ctx->Eval.Map2Attrib, sizeof(ctx->Eval.Map2Attrib));
 	attr->Normalize = ctx->Transform.Normalize;
+	attr->DepthBoundsTest = ctx->Depth.BoundsTest;
+	attr->sRGBEnabled = ctx->Color.sRGBEnabled;
 	attr->RasterPositionUnclipped = ctx->Transform.RasterPositionUnclipped;
 	attr->PointSmooth = ctx->Point.SmoothFlag;
 	attr->PointSprite = ctx->Point.PointSprite;
@@ -540,6 +542,14 @@ pop_enable_group(GLcontext *ctx, const struct gl_enable_attrib *enable)
 		    GL_POST_COLOR_MATRIX_COLOR_TABLE);
     TEST_AND_UPDATE(ctx->Polygon.CullFlag, enable->CullFace, GL_CULL_FACE);
     TEST_AND_UPDATE(ctx->Depth.Test, enable->DepthTest, GL_DEPTH_TEST);
+    if (ctx->Extensions.EXT_depth_bounds_test) {
+	TEST_AND_UPDATE(ctx->Depth.BoundsTest, enable->DepthBoundsTest,
+		       GL_DEPTH_BOUNDS_TEST_EXT);
+    }
+    if (ctx->Extensions.ARB_framebuffer_sRGB) {
+	TEST_AND_UPDATE(ctx->Color.sRGBEnabled, enable->sRGBEnabled,
+		       GL_FRAMEBUFFER_SRGB);
+    }
     TEST_AND_UPDATE(ctx->Color.DitherFlag, enable->Dither, GL_DITHER);
     TEST_AND_UPDATE(ctx->Pixel.Convolution1DEnabled, enable->Convolution1D,
 		    GL_CONVOLUTION_1D);
@@ -887,6 +897,14 @@ pop_texture_group(GLcontext *ctx, struct texture_state *texstate)
 		_mesa_TexParameterf(target, GL_SHADOW_AMBIENT_SGIX,
 				    obj->ShadowAmbient);
 	    }
+	    if (ctx->Extensions.ARB_shadow) {
+		_mesa_TexParameteri(target, GL_TEXTURE_COMPARE_MODE_ARB,
+				    obj->CompareMode);
+		_mesa_TexParameteri(target, GL_TEXTURE_COMPARE_FUNC_ARB,
+				    obj->CompareFunc);
+	    }
+	    if (ctx->Extensions.ARB_depth_texture)
+		_mesa_TexParameteri(target, GL_DEPTH_TEXTURE_MODE_ARB, obj->DepthMode);
 	}
 
 	/* remove saved references to the texture objects */
@@ -1031,6 +1049,10 @@ _mesa_PopAttrib(void)
 		_mesa_ClearDepth(depth->Clear);
 		_mesa_set_enable(ctx, GL_DEPTH_TEST, depth->Test);
 		_mesa_DepthMask(depth->Mask);
+		if (ctx->Extensions.EXT_depth_bounds_test) {
+		    _mesa_set_enable(ctx, GL_DEPTH_BOUNDS_TEST_EXT, depth->BoundsTest);
+		    _mesa_DepthBoundsEXT(depth->BoundsMin, depth->BoundsMax);
+		}
 	    }
 	    break;
 	    case GL_ENABLE_BIT: {
@@ -1247,7 +1269,7 @@ _mesa_PopAttrib(void)
 
 		/* restore clip planes */
 		for (i = 0; i < MAX_CLIP_PLANES; i++) {
-		    const GLuint mask = 1 << 1;
+		    const GLuint mask = 1u << i;
 		    const GLfloat *eyePlane = xform->EyeUserPlane[i];
 		    COPY_4V(ctx->Transform.EyeUserPlane[i], eyePlane);
 		    if (xform->ClipPlanesEnabled & mask) {
@@ -1261,10 +1283,10 @@ _mesa_PopAttrib(void)
 
 		/* normalize/rescale */
 		if (xform->Normalize != ctx->Transform.Normalize)
-		    _mesa_set_enable(ctx, GL_NORMALIZE,ctx->Transform.Normalize);
+		    _mesa_set_enable(ctx, GL_NORMALIZE, xform->Normalize);
 		if (xform->RescaleNormals != ctx->Transform.RescaleNormals)
 		    _mesa_set_enable(ctx, GL_RESCALE_NORMAL_EXT,
-				     ctx->Transform.RescaleNormals);
+				     xform->RescaleNormals);
 	    }
 	    break;
 	    case GL_TEXTURE_BIT:

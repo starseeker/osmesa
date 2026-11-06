@@ -664,6 +664,7 @@ struct gl_enable_attrib {
     GLboolean Separable2D;
     GLboolean CullFace;
     GLboolean DepthTest;
+    GLboolean DepthBoundsTest;
     GLboolean Dither;
     GLboolean Fog;
     GLboolean Histogram;
@@ -723,6 +724,7 @@ struct gl_enable_attrib {
     /* GL_ARB_point_sprite / GL_NV_point_sprite */
     GLboolean PointSprite;
     GLboolean FragmentShaderATI;
+    GLboolean sRGBEnabled;
 };
 
 
