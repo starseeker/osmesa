@@ -80,7 +80,7 @@ lookup_statevar(const char *var, GLint index1, GLint index2, const char *field,
 	{ "gl_TextureMatrixInverseTranspose", STATE_TEXTURE_MATRIX, STATE_MATRIX_INVERSE },
 
 	/* XXX verify these!!! */
-	{ "gl_NormalMatrix", STATE_MODELVIEW_MATRIX, STATE_MATRIX_TRANSPOSE },
+	{ "gl_NormalMatrix", STATE_MODELVIEW_MATRIX, STATE_MATRIX_INVERSE },
 	{ "__NormalMatrixTranspose", STATE_MODELVIEW_MATRIX, (gl_state_index)0 },
 
 	{ NULL, (gl_state_index)0, (gl_state_index)0 }
@@ -114,10 +114,8 @@ lookup_statevar(const char *var, GLint index1, GLint index2, const char *field,
 
     if (isMatrix) {
 	if (tokens[0] == STATE_TEXTURE_MATRIX) {
-	    if (index1 >= 0) {
-		tokens[1] = (gl_state_index)index1;
-		index1 = 0; /* prevent extra addition at end of function */
-	    }
+	    tokens[1] = (gl_state_index)(index1 >= 0 ? index1 : 0);
+	    index1 = index2; /* column within the selected texture matrix */
 	}
     } else if (strcmp(var, "gl_DepthRange") == 0) {
 	tokens[0] = STATE_DEPTH_RANGE;
@@ -374,7 +372,8 @@ _slang_alloc_statevar(slang_ir_node *n,
     if (n->Opcode == IR_ELEMENT) {
 	/* XXX can only handle constant indexes for now */
 	assert(n->Children[1]->Opcode == IR_FLOAT);
-	index2 = (GLint) n->Children[1]->Value[0];
+	index2 = index1;
+	index1 = (GLint) n->Children[1]->Value[0];
 	n = n->Children[0];
     }
 
