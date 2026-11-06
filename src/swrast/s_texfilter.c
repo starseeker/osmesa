@@ -1318,7 +1318,7 @@ opt_sample_rgb_2d(GLcontext *ctx,
 	rgba[k][RCOMP] = texel[0];
 	rgba[k][GCOMP] = texel[1];
 	rgba[k][BCOMP] = texel[2];
-	rgba[k][ACOMP] = 1.0F;
+	rgba[k][ACOMP] = CHAN_MAX;
     }
 }
 
@@ -2026,7 +2026,7 @@ choose_cube_face(const struct gl_texture_object *texObj,
     GLuint face;
     GLfloat sc, tc, ma;
 
-    if (arx > ary && arx > arz) {
+    if (arx >= ary && arx >= arz) {
 	if (rx >= 0.0F) {
 	    face = FACE_POS_X;
 	    sc = -rz;
@@ -2038,7 +2038,7 @@ choose_cube_face(const struct gl_texture_object *texObj,
 	    tc = -ry;
 	    ma = arx;
 	}
-    } else if (ary > arx && ary > arz) {
+    } else if (ary >= arx && ary >= arz) {
 	if (ry >= 0.0F) {
 	    face = FACE_POS_Y;
 	    sc = rx;
