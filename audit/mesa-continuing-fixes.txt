@@ -166,3 +166,11 @@ The rendering executable ran 481 cases from 73 suites in 15.60 seconds;
 3D texture updates, bump mapping and shadows. They are explicit backend
 skips, and passing the suite does not establish full shadow support.
 The separate concurrent executable passed its three cases in 0.30 seconds.
+
+Later cleanup and varying work
+-------------------------------
+
+See mesa-cleanup-varyings.txt for the subsequent context teardown, deeper
+arena/IR allocation testing, varying array/matrix support and matching,
+and fragment VM cache fixes. Its results supersede the varying-array
+limitation noted above and record the remaining broader recommendations.

@@ -1,0 +1,190 @@
+Context cleanup, compiler recovery, and varying fixes, 2026-11-06
+================================================================
+
+This implements follow-ups 1, 2 and 4 approved after the previous report.
+The earlier reports record the Mesa history and earlier fixes. This pass
+also found rendering defects while exercising the new varying support.
+
+Commits
+-------
+
+  de9551b  Release client snapshots and retained buffers during context teardown
+  bee7c32  Propagate real slang arena and IR allocation failures
+  00ebdf0  Lay out, match, and index complete shader varying register spans
+
+Context teardown
+----------------
+
+Context destruction now drains unpopped client attribute snapshots and
+releases their buffer references without replaying GL state. Live array,
+element, pack and unpack bindings are released as well. Array destruction
+releases its retained buffers; shared arrays are destroyed before the
+shared buffer namespace so deleted buffers held only by arrays are freed.
+
+The old explicit array-deletion loops reused the enclosing batch index,
+which skipped later names in glDeleteVertexArraysAPPLE. Centralizing the
+buffer-reference release in the array destructor fixes both explicit and
+context-driven deletion. A regression with three array names failed with
+the old library and now passes.
+
+Name zero uses a process-lifetime immutable buffer sentinel. Shared arrays
+can outlive their creating context, so their unbound array descriptors
+must not point at a default buffer freed with that context. The sentinel
+is never reference-counted, mutated through buffer APIs, or deleted.
+
+The new test uses sixteen small shared-context lifetimes, two buffers,
+three arrays, nested unpopped client snapshots, deleted names and final
+share-group cleanup. It destroys both current and non-current contexts.
+Optional test-build counters check that named buffer counts return to
+baseline. This provides a local ownership check without exhausting RAM
+or relying on LeakSanitizer support.
+
+Actual arena and IR failures
+----------------------------
+
+The compiler now records an arena allocation failure until that compile
+finishes. It reports out-of-memory even if the failing helper has no log
+argument. Parser child-array growth and hidden return-variable creation
+are checked before use. Partial operation destruction tolerates a missing
+node. Failed function code generation propagates back through parsing.
+
+IR construction checks allocations for literals, variables/storage,
+assembly wrappers, loops, selections, assignments, swizzles, fields,
+subscripts and global initializers. Incomplete bodies and final scope/
+label nodes are rejected before emission. Error cleanup balances the
+function's variable-table scope, eliminating the non-empty-table
+implementation diagnostic observed during initial fault testing.
+
+Test builds can use 128-KB arena blocks instead of the normal one-MB block
+size. The test fails every arena creation/extension allocation reached by
+one shader, covering built-in parsing as well as user code. For subsequent
+shaders it repeats the final eight arena checkpoints, avoiding repeated
+coverage of identical built-in parsing. Separate IR injection checks each
+node/storage allocation. All test controls compile out of normal builds.
+
+The four shader sources cover structures, inout and return parameters,
+built-in functions, logical expressions, selections, loops, continue,
+early returns, matrices and dynamically indexed vertex varying stores.
+Every selected failure must report compilation failure and an OOM log,
+then successfully recompile the same shader with injection disabled.
+The final frontend run passed 1,834 selected failure/recovery pairs;
+the existing emitter and relink runs passed 483 and 41 respectively.
+
+Varying layout and linkage
+--------------------------
+
+A varying declaration retains its GLSL element type, array length and
+full register span. Matrices use one four-component register per column;
+array elements use padded strides. Cloning preserves this metadata.
+The linker maps every register in a declaration and rejects mismatched
+types, array lengths and scalar-versus-array shapes, including vec4[1].
+
+Fragment inputs determine interpolator allocation. Unaccessed declarations
+consume neither varying registers nor vertex temporaries. Vertex-only varying storage is mapped to
+vertex temporaries, preserving reads after writes without reserving
+fragment interpolators. Both interpolator and temporary limits are
+checked. Declaration types are checked even for an unread declaration
+present in both stages.
+
+Relative fragment reads mark the complete varying span as required input,
+and the later input/output scan preserves those range bits. Otherwise
+only the base register was interpolated. The program VM now dispatches
+relative reads to the appropriate input, output, temporary, local or
+shared parameter storage with bounded, wide index arithmetic. It formerly
+treated almost all relative reads as shared parameters.
+
+The retained machine has no relative destination register. Dynamic
+varying writes are lowered to conditional stores in a temporary scope.
+The index and right-hand side are each evaluated once, including nested
+array/matrix/component writes and expressions with side effects. Constant
+indexing retains direct stores. Dynamic writes introduce branches; no
+claim of a throughput improvement is made.
+
+Nested array/matrix element emission now resolves the base before adding
+an element offset and preserves its resulting storage file. This fixes
+both lost outer offsets and a dynamic matrix-array base materialized into
+a temporary being incorrectly read from the original varying file.
+
+The normal and scalar rendering regressions cover fourteen shader pairs:
+vector/scalar arrays, matrices, matrix arrays, declaration reordering,
+dynamic fragment reads, dynamic vertex writes, nested dynamic indexing,
+side effects, unused declarations beyond the temporary limit, vertex-only
+storage and the eight-slot boundary. Negative tests cover incompatible widths/types/array lengths,
+scalar versus array-of-one, and nine active varying registers.
+
+The reference for allowed varying types and cross-stage declaration
+matching is GLSL 1.20 section 4.3.6:
+  https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.20.pdf
+This is a fix for the retained compiler's layout and matching, not a claim
+of complete GLSL conformance or new centroid/invariant support.
+
+Fragment VM cache
+-----------------
+
+The varying regression passed a matrix case in isolation but failed when
+it followed other programs in the normal VM. The fragment cache compared
+program/instruction addresses and instruction count, which can all be
+reused by the allocator. Unlike the vertex VM, it did not receive program
+string notifications to discard decoded instructions.
+
+The common driver callback now notifies both TNL and swrast. A matching
+fragment cache is discarded when program storage is supplied or changed.
+Ordinary uniform value updates retain the decoded cache. The sequence of
+rendering cases now passes in both normal and scalar VM modes.
+
+Validation
+----------
+
+FreeBSD 15.1, Clang. Builds used one compiler job per build, with at most
+two builds overlapping. Tests ran serially. Sanitizer quarantine stayed
+at 16 MB. No system memory exhaustion or memory caps were used.
+
+  Normal build:       61/61 CTests passed.
+  ASan/UBSan:         64/64 CTests passed (292.20 seconds).
+  Frontend failures:  1,834 failure/recovery pairs passed.
+  Emitter failures:   483 failure/recovery pairs passed.
+  Linker failures:    41 failure/recovery pairs passed.
+  Obol rendering:    475 passed, six skipped, no failures.
+  Obol concurrency:  Three cases passed, no failures.
+  Extra examples:    gl2_ext_test and vbo_range_test passed.
+
+After the final dead-declaration allocation change, the expanded varying
+regression passed in both sanitizer VM modes and all 41 failed-relink
+cases passed again (three CTests, 3.64 seconds). No non-empty-variable-
+table diagnostic or sanitizer error occurred in the final runs.
+
+LeakSanitizer is unavailable on this FreeBSD runtime; the allocation and
+live-buffer counters do not establish leak freedom for every subsystem.
+Hosted CI and ThreadSanitizer were outside the selected work for this pass.
+Normal library exports were checked for absence of test hooks.
+
+Obol is pinned to 3f3df2e70d9bec0bbebdf4e443af5770e1d186a1 and uses this
+workspace's shared library. Configuration and commands are recorded in
+mesa-larger-fixes.txt and mesa-continuing-fixes.txt. The same six explicit
+backend/reference skips remain: 3D texture updates, bump mapping and
+shadows. Passing the other cases does not establish those capabilities.
+
+Recommended further work beyond memory pressure
+------------------------------------------------
+
+1. Review buffer and draw-range arithmetic. The retained buffer subdata
+   helper still tests offset + size before proving that addition fits;
+   draw validation similarly uses start + count. Large-buffer use is
+   relevant even on a machine with ample free RAM. Reproduce these with
+   tiny buffers and extreme numeric arguments, then use checked ranges.
+   These are source observations, not claimed runtime reproductions here.
+
+2. Uniform structure arrays remain an explicit compiler limitation:
+   add_uniform_struct rejects array members, and arrays of structures are
+   not flattened into addressable leaves. Supporting those shapes is the
+   next concrete shader-compatibility piece if application shaders use
+   material/light arrays. It needs uniform lookup/reflection and both
+   shader stages tested together, beyond merely accepting the syntax.
+
+3. Turn the skipped Obol feature contracts into small direct OSMesa
+   reproductions. Investigate 3D texture update/upload/sampling behavior
+   independently of scene-graph caching, and then isolate the requirements
+   for the bump and shadow shaders. Framebuffer attachment/deletion and
+   shader-versus-fixed-function depth/stencil parity tests would broaden
+   ordinary rendering coverage. Establish an actual divergence before
+   selecting another larger implementation project.
