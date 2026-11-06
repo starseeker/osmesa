@@ -1382,7 +1382,7 @@ void
 _swrast_write_rgba_span(GLcontext *ctx, SWspan *span)
 {
     const SWcontext *swrast = SWRAST_CONTEXT(ctx);
-    const GLuint colorMask = *((GLuint *) ctx->Color.ColorMask);
+    GLuint colorMask;
     const GLbitfield origInterpMask = span->interpMask;
     const GLbitfield origArrayMask = span->arrayMask;
     const GLenum chanType = span->array->ChanType;
@@ -1392,6 +1392,8 @@ _swrast_write_rgba_span(GLcontext *ctx, SWspan *span)
     struct gl_framebuffer *fb = ctx->DrawBuffer;
     GLuint output;
     GLboolean deferredTexture;
+
+    memcpy(&colorMask, ctx->Color.ColorMask, sizeof(colorMask));
 
     /*
     printf("%s()  interp 0x%x  array 0x%x\n", __func__,

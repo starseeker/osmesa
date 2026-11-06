@@ -58,7 +58,8 @@ _swrast_mask_rgba_span(GLcontext *ctx, struct gl_renderbuffer *rb,
      */
     if (span->array->ChanType == GL_UNSIGNED_BYTE) {
 	/* treat 4xGLubyte as 1xGLuint */
-	const GLuint srcMask = *((GLuint *) ctx->Color.ColorMask);
+	GLuint srcMask;
+	memcpy(&srcMask, ctx->Color.ColorMask, sizeof(srcMask));
 	const GLuint dstMask = ~srcMask;
 	const GLuint *dst = (const GLuint *) rbPixels;
 	GLuint *src = (GLuint *) span->array->color.sz1.rgba;
