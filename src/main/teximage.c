@@ -2224,6 +2224,14 @@ _mesa_GetTexImage(GLenum target, GLint level, GLenum format,
 	    goto out;
 	}
 
+        if (!_mesa_valid_image_address(target == GL_TEXTURE_3D ? 3 : 2,
+                &ctx->Pack, texImage->Width, texImage->Height, texImage->Depth,
+                format, type, pixels)) {
+            _mesa_error(ctx, GL_INVALID_OPERATION,
+                        "glGetTexImage(pixel-store address overflow)");
+            goto out;
+        }
+
 	if (ctx->Pack.BufferObj->Name) {
 	    /* packing texture image into a PBO */
 	    const GLuint dimensions = (target == GL_TEXTURE_3D) ? 3 : 2;

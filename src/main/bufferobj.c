@@ -443,33 +443,21 @@ _mesa_validate_pbo_access(GLuint dimensions,
 			  GLsizei width, GLsizei height, GLsizei depth,
 			  GLenum format, GLenum type, const GLvoid *ptr)
 {
+    GLintptr lo, hi;
+    uintptr_t base = (uintptr_t) ptr;
+    GLsizeiptr size = pack->BufferObj->Size;
+
     ASSERT(pack->BufferObj->Name != 0);
-
-    if (pack->BufferObj->Size == 0)
-	/* no buffer! */
-	return GL_FALSE;
-
-    /* get address of first pixel we'll read */
-    const GLvoid *start = _mesa_image_address(dimensions, pack, ptr, width, height,
-				format, type, 0, 0, 0);
-
-    /* get address just past the last pixel we'll read */
-    const GLvoid *end =  _mesa_image_address(dimensions, pack, ptr, width, height,
-			       format, type, depth-1, height-1, width);
-
-    /* buffer size, cast to a pointer */
-    const GLubyte *sizeAddr = ((const GLubyte *) 0) + pack->BufferObj->Size;
-
-    if ((void *)start > (void *)sizeAddr) {
-	/* This will catch negative values / wrap-around */
-	return GL_FALSE;
-    }
-    if ((void *)end > (void *)sizeAddr) {
-	/* Image read goes beyond end of buffer */
-	return GL_FALSE;
-    }
-
-    /* OK! */
+    if (size < 0 || base > (uintptr_t) size ||
+        !_mesa_image_access_bounds(dimensions, pack, width, height, depth,
+                                   format, type, &lo, &hi))
+        return GL_FALSE;
+    /* Do not construct pointers before proving that the complete range,
+     * including inverted rows and a partial final bitmap byte, fits. */
+    if (lo < 0 && (uintptr_t) (-(lo + 1)) + 1 > base)
+        return GL_FALSE;
+    if (hi >= 0 && (uintptr_t) hi > (uintptr_t) size - base)
+        return GL_FALSE;
     return GL_TRUE;
 }
 

@@ -57,6 +57,13 @@ _swrast_Bitmap(GLcontext *ctx, GLint px, GLint py,
 
     ASSERT(ctx->RenderMode == GL_RENDER);
 
+    if (!_mesa_valid_image_address(2, unpack, width, height, 1,
+                                   GL_COLOR_INDEX, GL_BITMAP, bitmap)) {
+        _mesa_error(ctx, GL_INVALID_OPERATION,
+                    "glBitmap(pixel-store address overflow)");
+        return;
+    }
+
     if (unpack->BufferObj->Name) {
 	/* unpack from PBO */
 	GLubyte *buf;

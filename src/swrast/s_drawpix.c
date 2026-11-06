@@ -114,7 +114,7 @@ fast_draw_rgba_pixels(GLcontext *ctx, GLint x, GLint y,
 	const GLubyte *src
 	    = (const GLubyte *) _mesa_image_address2d(&unpack, pixels, width,
 		    height, format, type, 0, 0);
-	const GLint srcStride = _mesa_image_row_stride(&unpack, width,
+	const GLintptr srcStride = _mesa_image_row_stride(&unpack, width,
 				format, type);
 	if (simpleZoom) {
 	    GLint row;
@@ -143,7 +143,7 @@ fast_draw_rgba_pixels(GLcontext *ctx, GLint x, GLint y,
 	const GLubyte *src
 	    = (const GLubyte *) _mesa_image_address2d(&unpack, pixels, width,
 		    height, format, type, 0, 0);
-	const GLint srcStride = _mesa_image_row_stride(&unpack, width,
+	const GLintptr srcStride = _mesa_image_row_stride(&unpack, width,
 				format, type);
 	if (simpleZoom) {
 	    GLint row;
@@ -624,7 +624,7 @@ draw_rgba_pixels(GLcontext *ctx, GLint x, GLint y,
 			       || (ctx->Pixel.HistogramEnabled && ctx->Histogram.Sink);
 	const GLbitfield interpMask = span.interpMask;
 	const GLbitfield arrayMask = span.arrayMask;
-	const GLint srcStride
+	const GLintptr srcStride
 	    = _mesa_image_row_stride(unpack, width, format, type);
 	GLint skipPixels = 0;
 	/* use span array for temp color storage */
@@ -829,6 +829,14 @@ _swrast_DrawPixels(GLcontext *ctx,
 
     if (swrast->NewState)
 	_swrast_validate_derived(ctx);
+
+    if (!_mesa_valid_image_address(2, unpack, width, height, 1,
+                                  format, type, pixels)) {
+        _mesa_error(ctx, GL_INVALID_OPERATION,
+                    "glDrawPixels(pixel-store address overflow)");
+        RENDER_FINISH(swrast, ctx);
+        return;
+    }
 
     if (unpack->BufferObj->Name) {
 	/* unpack from PBO */

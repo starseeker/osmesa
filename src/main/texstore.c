@@ -427,7 +427,7 @@ make_temp_float_image(GLcontext *ctx, GLuint dims,
     } else {
 	/* no convolution */
 	const GLint components = _mesa_components_in_format(logicalBaseFormat);
-	const GLint srcStride = _mesa_image_row_stride(srcPacking,
+	const GLintptr srcStride = _mesa_image_row_stride(srcPacking,
 				srcWidth, srcFormat, srcType);
 	GLfloat *dst;
 	GLint img, row;
@@ -590,7 +590,7 @@ _mesa_make_temp_chan_image(GLcontext *ctx, GLuint dims,
 
     dst = tempImage;
     for (img = 0; img < srcDepth; img++) {
-	const GLint srcStride = _mesa_image_row_stride(srcPacking,
+	const GLintptr srcStride = _mesa_image_row_stride(srcPacking,
 				srcWidth, srcFormat,
 				srcType);
 	const GLubyte *src
@@ -854,10 +854,10 @@ _mesa_swizzle_ubyte_image(GLcontext *ctx,
     const GLubyte *srctype2ubyte, *swap;
     GLubyte map[4], src2base[6], base2rgba[6];
     GLint i;
-    const GLint srcRowStride =
+    const GLintptr srcRowStride =
 	_mesa_image_row_stride(srcPacking, srcWidth,
 			       srcFormat, GL_UNSIGNED_BYTE);
-    const GLint srcImageStride
+    const GLintptr srcImageStride
 	= _mesa_image_image_stride(srcPacking, srcWidth, srcHeight, srcFormat,
 				   GL_UNSIGNED_BYTE);
     const GLubyte *srcImage
@@ -929,9 +929,9 @@ memcpy_texture(GLcontext *ctx,
 	       const GLvoid *srcAddr,
 	       const struct gl_pixelstore_attrib *srcPacking)
 {
-    const GLint srcRowStride = _mesa_image_row_stride(srcPacking, srcWidth,
+    const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking, srcWidth,
 			       srcFormat, srcType);
-    const GLint srcImageStride = _mesa_image_image_stride(srcPacking,
+    const GLintptr srcImageStride = _mesa_image_image_stride(srcPacking,
 				 srcWidth, srcHeight, srcFormat, srcType);
     const GLubyte *srcImage = (const GLubyte *) _mesa_image_address(dimensions,
 			      srcPacking, srcAddr, srcWidth, srcHeight, srcFormat, srcType, 0, 0, 0);
@@ -1041,7 +1041,7 @@ _mesa_texstore_rgba(TEXSTORE_PARAMS)
 				+ dstYoffset * dstRowStride
 				+ dstXoffset * dstFormat->TexelBytes);
 
-	    const GLint srcRowStride = _mesa_image_row_stride(srcPacking,
+	    const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking,
 				       srcWidth, srcFormat, srcType);
 	    GLchan *srcRow = (GLchan *) _mesa_image_address(dims, srcPacking,
 			     srcAddr, srcWidth, srcHeight, srcFormat, srcType, img, 0, 0);
@@ -1256,7 +1256,7 @@ _mesa_texstore_rgb565(TEXSTORE_PARAMS)
 	       srcType == GL_UNSIGNED_BYTE &&
 	       dims == 2) {
 	/* do optimized tex store */
-	const GLint srcRowStride = _mesa_image_row_stride(srcPacking, srcWidth,
+	const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking, srcWidth,
 				   srcFormat, srcType);
 	const GLubyte *src = (const GLubyte *)
 			     _mesa_image_address(dims, srcPacking, srcAddr, srcWidth, srcHeight,
@@ -1496,7 +1496,7 @@ _mesa_texstore_argb8888(TEXSTORE_PARAMS)
 
 	int img, row, col;
 	for (img = 0; img < srcDepth; img++) {
-	    const GLint srcRowStride = _mesa_image_row_stride(srcPacking,
+	    const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking,
 				       srcWidth, srcFormat, srcType);
 	    GLubyte *srcRow = (GLubyte *) _mesa_image_address(dims, srcPacking,
 			      srcAddr, srcWidth, srcHeight, srcFormat, srcType, img, 0, 0);
@@ -1529,7 +1529,7 @@ _mesa_texstore_argb8888(TEXSTORE_PARAMS)
 	 * Strangely the same isn't required for the RGB path, above.
 	 */
 	for (img = 0; img < srcDepth; img++) {
-	    const GLint srcRowStride = _mesa_image_row_stride(srcPacking,
+	    const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking,
 				       srcWidth, srcFormat, srcType);
 	    GLubyte *srcRow = (GLubyte *) _mesa_image_address(dims, srcPacking,
 			      srcAddr, srcWidth, srcHeight, srcFormat, srcType, img, 0, 0);
@@ -1558,7 +1558,7 @@ _mesa_texstore_argb8888(TEXSTORE_PARAMS)
 
 	GLint img, row, col;
 	for (img = 0; img < srcDepth; img++) {
-	    const GLint srcRowStride = _mesa_image_row_stride(srcPacking,
+	    const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking,
 				       srcWidth, srcFormat, srcType);
 	    GLubyte *srcRow = (GLubyte *) _mesa_image_address(dims, srcPacking,
 			      srcAddr, srcWidth, srcHeight, srcFormat, srcType, img, 0, 0);
@@ -1688,7 +1688,7 @@ _mesa_texstore_rgb888(TEXSTORE_PARAMS)
 	/* extract RGB from RGBA */
 	GLint img, row, col;
 	for (img = 0; img < srcDepth; img++) {
-	    const GLint srcRowStride = _mesa_image_row_stride(srcPacking,
+	    const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking,
 				       srcWidth, srcFormat, srcType);
 	    GLubyte *srcRow = (GLubyte *) _mesa_image_address(dims, srcPacking,
 			      srcAddr, srcWidth, srcHeight, srcFormat, srcType, img, 0, 0);
@@ -1809,7 +1809,7 @@ _mesa_texstore_bgr888(TEXSTORE_PARAMS)
 	/* extract BGR from RGBA */
 	int img, row, col;
 	for (img = 0; img < srcDepth; img++) {
-	    const GLint srcRowStride = _mesa_image_row_stride(srcPacking,
+	    const GLintptr srcRowStride = _mesa_image_row_stride(srcPacking,
 				       srcWidth, srcFormat, srcType);
 	    GLubyte *srcRow = (GLubyte *) _mesa_image_address(dims, srcPacking,
 			      srcAddr, srcWidth, srcHeight, srcFormat, srcType, img, 0, 0);
@@ -2363,9 +2363,9 @@ _mesa_texstore_z24_s8(TEXSTORE_PARAMS)
 		       srcAddr, srcPacking);
     } else {
 	/* general path */
-	const GLint srcRowStride
+	const GLintptr srcRowStride
 	    = _mesa_image_row_stride(srcPacking, srcWidth, srcFormat, srcType)
-	      / sizeof(GLuint);
+	      / (GLintptr) sizeof(GLuint);
 	GLint img, row;
 
 	for (img = 0; img < srcDepth; img++) {
@@ -2398,7 +2398,7 @@ _mesa_texstore_z24_s8(TEXSTORE_PARAMS)
 		    dstRow[i] |= stencil[i];
 
 		src += srcRowStride;
-		dstRow += dstRowStride / sizeof(GLuint);
+		dstRow += dstRowStride / (GLintptr) sizeof(GLuint);
 	    }
 	}
     }
@@ -2670,7 +2670,12 @@ _mesa_validate_pbo_teximage(GLcontext *ctx, GLuint dimensions,
     GLubyte *buf;
 
     if (unpack->BufferObj->Name == 0) {
-	/* no PBO */
+        if (pixels && !_mesa_valid_image_address(dimensions, unpack,
+                width, height, depth, format, type, pixels)) {
+            _mesa_error(ctx, GL_INVALID_OPERATION,
+                        "%s(pixel-store address overflow)", funcName);
+            return NULL;
+        }
 	return pixels;
     }
     if (!_mesa_validate_pbo_access(dimensions, unpack, width, height, depth,

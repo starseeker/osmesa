@@ -52,6 +52,28 @@ extern GLboolean
 _mesa_is_legal_format_and_type(GLcontext *ctx, GLenum format, GLenum type);
 
 
+/* Offsets and access bounds are checked independently of the base pointer.
+ * The upper access bound is exclusive; negative offsets support pack invert.
+ */
+extern GLboolean
+_mesa_image_offset(GLuint dimensions,
+                   const struct gl_pixelstore_attrib *packing,
+                   GLsizei width, GLsizei height, GLenum format, GLenum type,
+                   GLint img, GLint row, GLint column, GLintptr *offset);
+
+extern GLboolean
+_mesa_image_access_bounds(GLuint dimensions,
+                          const struct gl_pixelstore_attrib *packing,
+                          GLsizei width, GLsizei height, GLsizei depth,
+                          GLenum format, GLenum type,
+                          GLintptr *minimum, GLintptr *maximum);
+
+extern GLboolean
+_mesa_valid_image_address(GLuint dimensions,
+                          const struct gl_pixelstore_attrib *packing,
+                          GLsizei width, GLsizei height, GLsizei depth,
+                          GLenum format, GLenum type, const GLvoid *image);
+
 extern GLvoid *
 _mesa_image_address(GLuint dimensions,
 		    const struct gl_pixelstore_attrib *packing,
@@ -82,12 +104,12 @@ _mesa_image_address3d(const struct gl_pixelstore_attrib *packing,
 		      GLint img, GLint row, GLint column);
 
 
-extern GLint
+extern GLintptr
 _mesa_image_row_stride(const struct gl_pixelstore_attrib *packing,
 		       GLint width, GLenum format, GLenum type);
 
 
-extern GLint
+extern GLintptr
 _mesa_image_image_stride(const struct gl_pixelstore_attrib *packing,
 			 GLint width, GLint height,
 			 GLenum format, GLenum type);

@@ -1148,7 +1148,7 @@ do {									\
 void
 _mesa_upscale_teximage2d(GLsizei inWidth, GLsizei inHeight,
 			 GLsizei outWidth, GLsizei outHeight,
-			 GLint comps, const GLchan *src, GLint srcRowStride,
+			 GLint comps, const GLchan *src, GLintptr srcRowStride,
 			 GLchan *dest)
 {
     GLint i, j, k;

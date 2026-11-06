@@ -53,6 +53,7 @@ set(osmesa_srcs
   main/hint.c
   main/histogram.c
   main/image.c
+  main/image_layout.c
   main/imports.c
   main/light.c
   main/lines.c

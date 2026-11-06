@@ -43,7 +43,7 @@
 
 static void
 fxt1_encode(GLuint width, GLuint height, GLint comps,
-	    const void *source, GLint srcRowStride,
+	    const void *source, GLintptr srcRowStride,
 	    void *dest, GLint destRowStride);
 
 void
@@ -68,7 +68,7 @@ static GLboolean
 texstore_rgb_fxt1(TEXSTORE_PARAMS)
 {
     const GLchan *pixels;
-    GLint srcRowStride;
+    GLintptr srcRowStride;
     GLubyte *dst;
     const GLint texWidth = dstRowStride * 8 / 16; /* a bit of a hack */
     const GLchan *tempImage = NULL;
@@ -123,7 +123,7 @@ static GLboolean
 texstore_rgba_fxt1(TEXSTORE_PARAMS)
 {
     const GLchan *pixels;
-    GLint srcRowStride;
+    GLintptr srcRowStride;
     GLubyte *dst;
     GLint texWidth = dstRowStride * 8 / 16; /* a bit of a hack */
     const GLchan *tempImage = NULL;
@@ -1335,7 +1335,7 @@ fxt1_quantize(GLuint *cc, const GLubyte *lines[], GLint comps)
 
 static void
 fxt1_encode(GLuint width, GLuint height, GLint comps,
-	    const void *source, GLint srcRowStride,
+	    const void *source, GLintptr srcRowStride,
 	    void *dest, GLint destRowStride)
 {
     GLuint x, y;
@@ -1388,7 +1388,7 @@ fxt1_encode(GLuint width, GLuint height, GLint comps,
     data = (const GLubyte *) source;
     destRowStride = (destRowStride - width * 2) / 4;
     for (y = 0; y < height; y += 4) {
-	GLuint offs = 0 + (y + 0) * srcRowStride;
+	GLintptr offs = (GLintptr) y * srcRowStride;
 	for (x = 0; x < width; x += 8) {
 	    const GLubyte *lines[4];
 	    lines[0] = &data[offs];

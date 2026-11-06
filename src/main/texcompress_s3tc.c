@@ -59,7 +59,7 @@ s3tc_src_is_contiguous(const struct gl_pixelstore_attrib *srcPacking,
 		       GLint srcWidth, GLint srcComps,
 		       GLenum srcFormat, GLenum srcType)
 {
-    const GLint srcRowStride =
+    const GLintptr srcRowStride =
 	_mesa_image_row_stride(srcPacking, srcWidth, srcFormat, srcType);
     const GLint tightRowStride = srcWidth * srcComps * (GLint) sizeof(GLchan);
 

@@ -63,6 +63,18 @@ target_link_libraries(lighting_reuse_test osmesa ${M_LIBRARY})
 set_property(TARGET lighting_reuse_test APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")
 add_test(NAME osmesa_lighting_reuse COMMAND lighting_reuse_test)
 
+add_executable(image_layout_test image_layout_test.c ../src/main/image_layout.c)
+target_include_directories(image_layout_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/main
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/glapi)
+add_test(NAME osmesa_image_layout COMMAND image_layout_test)
+
+add_executable(pixel_store_test pixel_store_test.c)
+target_link_libraries(pixel_store_test osmesa ${M_LIBRARY})
+target_compile_definitions(pixel_store_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_pixel_store COMMAND pixel_store_test)
+set_tests_properties(osmesa_pixel_store PROPERTIES TIMEOUT 15)
+
 add_executable(hash_walk_test hash_walk_test.c
   ../src/main/hash.c ../src/glapi/glthread.c)
 target_include_directories(hash_walk_test PRIVATE

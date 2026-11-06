@@ -226,7 +226,7 @@ fast_read_rgba_pixels(GLcontext *ctx,
     }
 
     if (format == GL_RGBA && rb->DataType == type) {
-	const GLint dstStride = _mesa_image_row_stride(packing, width,
+	const GLintptr dstStride = _mesa_image_row_stride(packing, width,
 				format, type);
 	GLubyte *dest
 	    = (GLubyte *) _mesa_image_address2d(packing, pixels, width, height,
@@ -243,7 +243,7 @@ fast_read_rgba_pixels(GLcontext *ctx,
     if (format == GL_RGB &&
 	rb->DataType == GL_UNSIGNED_BYTE &&
 	type == GL_UNSIGNED_BYTE) {
-	const GLint dstStride = _mesa_image_row_stride(packing, width,
+	const GLintptr dstStride = _mesa_image_row_stride(packing, width,
 				format, type);
 	GLubyte *dest
 	    = (GLubyte *) _mesa_image_address2d(packing, pixels, width, height,
@@ -397,7 +397,7 @@ read_rgba_pixels(GLcontext *ctx,
 	free(convImage);
     } else {
 	/* no convolution */
-	const GLint dstStride
+	const GLintptr dstStride
 	    = _mesa_image_row_stride(packing, width, format, type);
 	GLfloat(*rgba)[4] = swrast->SpanArrays->attribs[FRAG_ATTRIB_COL0];
 	GLint row;
@@ -479,7 +479,7 @@ read_depth_stencil_pixels(GLcontext *ctx,
 	 * Plus, no pixel transfer ops to worry about!
 	 */
 	GLint i;
-	GLint dstStride = _mesa_image_row_stride(packing, width,
+	GLintptr dstStride = _mesa_image_row_stride(packing, width,
 			  GL_DEPTH_STENCIL_EXT, type);
 	GLubyte *dst = (GLubyte *) _mesa_image_address2d(packing, pixels,
 		       width, height,
@@ -563,6 +563,14 @@ _swrast_ReadPixels(GLcontext *ctx,
 	/* The ReadPixels region is totally outside the window bounds */
 	RENDER_FINISH(swrast, ctx);
 	return;
+    }
+
+    if (!_mesa_valid_image_address(2, &clippedPacking, width, height, 1,
+                                  format, type, pixels)) {
+        _mesa_error(ctx, GL_INVALID_OPERATION,
+                    "glReadPixels(pixel-store address overflow)");
+        RENDER_FINISH(swrast, ctx);
+        return;
     }
 
     if (clippedPacking.BufferObj->Name) {
