@@ -442,6 +442,10 @@ static void GLAPIENTRY TAG(Materialfv)(GLenum face, GLenum pname,
 				       const GLfloat *params)
 {
     GET_CURRENT_CONTEXT(ctx);
+    if (face != GL_FRONT && face != GL_BACK && face != GL_FRONT_AND_BACK) {
+	_mesa_error(ctx, GL_INVALID_ENUM, "glMaterialfv(face)");
+	return;
+    }
     switch (pname) {
 	case GL_EMISSION:
 	    MAT(VBO_ATTRIB_MAT_FRONT_EMISSION, 4, face, params);
@@ -456,6 +460,10 @@ static void GLAPIENTRY TAG(Materialfv)(GLenum face, GLenum pname,
 	    MAT(VBO_ATTRIB_MAT_FRONT_SPECULAR, 4, face, params);
 	    break;
 	case GL_SHININESS:
+	    if (*params < 0.0F || *params > ctx->Const.MaxShininess) {
+		_mesa_error(ctx, GL_INVALID_VALUE, "glMaterialfv(shininess)");
+		return;
+	    }
 	    MAT(VBO_ATTRIB_MAT_FRONT_SHININESS, 1, face, params);
 	    break;
 	case GL_COLOR_INDEXES:

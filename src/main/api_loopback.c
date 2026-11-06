@@ -843,7 +843,12 @@ loopback_EvalCoord1d(GLdouble u)
 static void GLAPIENTRY
 loopback_Materialf(GLenum face, GLenum pname, GLfloat param)
 {
-    GLfloat fparam[4];
+    GET_CURRENT_CONTEXT(ctx);
+    GLfloat fparam[4] = {0};
+    if (pname != GL_SHININESS) {
+	_mesa_error(ctx, GL_INVALID_ENUM, "glMaterialf(pname)");
+	return;
+    }
     fparam[0] = param;
     MATERIALFV(face, pname, fparam);
 }
@@ -851,8 +856,14 @@ loopback_Materialf(GLenum face, GLenum pname, GLfloat param)
 static void GLAPIENTRY
 loopback_Materiali(GLenum face, GLenum pname, GLint param)
 {
-    GLfloat p = (GLfloat) param;
-    MATERIALFV(face, pname, &p);
+    GET_CURRENT_CONTEXT(ctx);
+    GLfloat p[4] = {0};
+    if (pname != GL_SHININESS) {
+	_mesa_error(ctx, GL_INVALID_ENUM, "glMateriali(pname)");
+	return;
+    }
+    p[0] = (GLfloat) param;
+    MATERIALFV(face, pname, p);
 }
 
 static void GLAPIENTRY
