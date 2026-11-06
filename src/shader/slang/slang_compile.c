@@ -1708,17 +1708,18 @@ parse_function(slang_parse_ctx * C, slang_output_ctx * O, int definition,
     found_func = slang_function_scope_find(O->funs, &parsed_func, 0);
     if (found_func == NULL) {
 	/* New function, add it to the function list */
-	O->funs->functions =
+	slang_function *functions =
 	    (slang_function *) _slang_realloc(O->funs->functions,
 					      O->funs->num_functions
 					      * sizeof(slang_function),
 					      (O->funs->num_functions + 1)
 					      * sizeof(slang_function));
-	if (O->funs->functions == NULL) {
+	if (functions == NULL) {
 	    slang_info_log_memory(C->L);
 	    slang_function_destruct(&parsed_func);
 	    return GL_FALSE;
 	}
+	O->funs->functions = functions;
 	O->funs->functions[O->funs->num_functions] = parsed_func;
 	O->funs->num_functions++;
 
