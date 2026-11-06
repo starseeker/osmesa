@@ -73,9 +73,10 @@ The new tests also exposed several retained compiler defects:
 Tests cover rendering in both VM modes, reordered stage declarations,
 reflection, interior/bulk updates, matrix transpose, whole structure copies,
 index side effects, nested arrays, sampler arrays, redeclarations and five
-cross-stage type mismatches. Additional local probes run the seven numeric
-aggregate expressions in the fragment stage, in normal/scalar modes and
-under ASan/UBSan; all pass. The compiler fault source now includes dynamic
+cross-stage type mismatches. The seven numeric aggregate expressions also
+run as retained fragment-stage CTests in normal and scalar VM modes.
+These include dynamic reads, whole structure copies and index side effects.
+The compiler fault source now includes dynamic
 uniform structure and matrix arrays; failed relinks retain values in
 structure-array leaves and still render before retrying successfully.
 
@@ -184,7 +185,7 @@ Implementation commits:
   93fc5be  Detach deleted renderbuffers and refresh framebuffer state
   ff3dfc2  Recover from partial structure type construction failures
 
-Final suite results:
+Initial suite results, before retaining the two fragment-stage tests:
 
   Normal CTests:      75/75 passed (3.84 seconds).
   ASan/UBSan CTests:  78/78 passed (326.93 seconds).
@@ -208,4 +209,31 @@ Local validation logs:
 
 Normal command: ctest --test-dir .build --output-on-failure
 Sanitizer build: /tmp/osmesa-emission-tests (options/environment above).
-The fragment-stage manual probe is /tmp/osmesa-fragment-structure-probe.c.
+The former fragment-stage manual probe is now retained in
+examples/uniform_structure_test.c, selected with --fragment. An optional
+case number after --fragment selects an individual expression. The default
+mode and its optional case number retain the vertex-stage regressions.
+
+Fragment-stage closeout
+-----------------------
+
+Two CTests now run all seven fragment aggregate expressions:
+
+  osmesa_uniform_structure_fragment
+  osmesa_uniform_structure_fragment_scalar
+
+They share the retained vertex test's shader expressions, uniform setup,
+reflection and API checks, and expected-pixel validation. The scalar case
+sets OSMESA_DISABLE_FAST_PROGRAM_VM=1. Existing CI CTest invocations discover
+both cases automatically.
+
+  Normal CTests:                  77/77 passed (4.01 seconds).
+  ASan/UBSan uniform CTests:        4/4 passed (5.85 seconds).
+
+The sanitizer selection covers both stages and both VM modes. The full
+allocation-failure suite results above remain from the implementation
+validation; this closeout changes the regression test and registration.
+Local logs:
+
+  /tmp/osmesa-retained-fragment-tests.txt
+  /tmp/osmesa-retained-fragment-asan-tests.txt

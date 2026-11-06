@@ -204,18 +204,40 @@ int main(int argc, char **argv)
         "struct Inner{float weights[3];vec2 pair[2];mat2 basis[2];};struct OtherLight{vec4 color;Inner inner;};uniform OtherLight lights[2];"
     };
     GLubyte pixels[64]; unsigned i; GLuint p;
+    const int fragment_stage = argc > 1 && !strcmp(argv[1], "--fragment");
+    const int case_arg = fragment_stage ? 2 : 1;
     OSMesaContext ctx=OSMesaCreateContextExt(OSMESA_RGBA,0,0,0,NULL);
     CHECK(ctx && OSMesaMakeCurrent(ctx,pixels,GL_UNSIGNED_BYTE,4,4));
     for(i=0;i<sizeof(expressions)/sizeof(expressions[0]);i++) {
-        char vertex[2048];
-        if(argc>1 && (int)i!=atoi(argv[1])) continue;
-        snprintf(vertex,sizeof(vertex),"varying vec4 value;void main(){gl_Position=gl_Vertex;%s}",expressions[i]);
-        p=program(declarations,vertex,
-                  "uniform int which;struct Inner{float weights[3];vec2 pair[2];mat2 basis[2];};struct Light{vec4 color;Inner inner;};uniform Light lights[2];",
-                  "varying vec4 value;void main(){gl_FragColor=value*lights[0].color;}",1);
+        char body[2048];
+        if(argc>case_arg && (int)i!=atoi(argv[case_arg])) continue;
+        if (fragment_stage) {
+            snprintf(body,sizeof(body),
+                     "varying vec4 forward;void main(){vec4 value;%s"
+                     "gl_FragColor=value*forward;}",expressions[i]);
+            p=program(declarations,
+                      "varying vec4 forward;void main(){gl_Position=gl_Vertex;"
+                      "forward=lights[0].color;}",declarations,body,1);
+        } else {
+            snprintf(body,sizeof(body),
+                     "varying vec4 value;void main(){gl_Position=gl_Vertex;%s}",
+                     expressions[i]);
+            p=program(declarations,body,
+                      "uniform int which;struct Inner{float weights[3];vec2 pair[2];mat2 basis[2];};struct Light{vec4 color;Inner inner;};uniform Light lights[2];",
+                      "varying vec4 value;void main(){gl_FragColor=value*lights[0].color;}",1);
+        }
         CHECK(p && !reflection(p)); CHECK(!setup(p,i==2?0:1));
-        if(draw()) {fprintf(stderr,"case %u\n",i); return 1;}
+        if(draw()) {
+            fprintf(stderr,"%s stage case %u\n",
+                    fragment_stage ? "fragment" : "vertex",i);
+            return 1;
+        }
         glUseProgram(0); glDeleteProgram(p);
+    }
+    if (fragment_stage) {
+        OSMesaDestroyContext(ctx);
+        puts("fragment-stage uniform aggregate rendering and API checks passed");
+        return 0;
     }
     for(i=0;i<sizeof(mismatches)/sizeof(mismatches[0]);i++) {
         p=program(declarations,"void main(){gl_Position=gl_Vertex;}",

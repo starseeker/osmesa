@@ -135,6 +135,12 @@ add_test(NAME osmesa_uniform_structure COMMAND uniform_structure_test)
 add_test(NAME osmesa_uniform_structure_scalar COMMAND uniform_structure_test)
 set_tests_properties(osmesa_uniform_structure_scalar PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+add_test(NAME osmesa_uniform_structure_fragment
+  COMMAND uniform_structure_test --fragment)
+add_test(NAME osmesa_uniform_structure_fragment_scalar
+  COMMAND uniform_structure_test --fragment)
+set_tests_properties(osmesa_uniform_structure_fragment_scalar PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 
 add_executable(varying_layout_test varying_layout_test.c)
 target_link_libraries(varying_layout_test osmesa ${M_LIBRARY})
