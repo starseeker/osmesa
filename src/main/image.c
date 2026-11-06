@@ -569,10 +569,10 @@ _mesa_image_address(GLuint dimensions,
 
     if (type == GL_BITMAP) {
 	/* BITMAP data */
-	GLint comp_per_pixel;   /* components per pixel */
-	GLint bytes_per_comp;   /* bytes per component */
-	GLint bytes_per_row;
-	GLint bytes_per_image;
+	GLintptr comp_per_pixel;   /* components per pixel */
+	GLintptr bytes_per_comp;   /* bytes per component */
+	GLintptr bytes_per_row;
+	GLintptr bytes_per_image;
 
 	/* Compute bytes per component */
 	bytes_per_comp = _mesa_sizeof_packed_type(type);
@@ -592,13 +592,13 @@ _mesa_image_address(GLuint dimensions,
 	bytes_per_image = bytes_per_row * rows_per_image;
 
 	pixel_addr = (GLubyte *) image
-		     + (skipimages + img) * bytes_per_image
-		     + (skiprows + row) * bytes_per_row
-		     + (skippixels + column) / 8;
+		     + ((GLintptr) skipimages + img) * bytes_per_image
+		     + ((GLintptr) skiprows + row) * bytes_per_row
+		     + ((GLintptr) skippixels + column) / 8;
     } else {
 	/* Non-BITMAP data */
-	GLint bytes_per_pixel, bytes_per_row, remainder, bytes_per_image;
-	GLint topOfImage;
+	GLintptr bytes_per_pixel, bytes_per_row, remainder, bytes_per_image;
+	GLintptr topOfImage;
 
 	bytes_per_pixel = _mesa_bytes_per_pixel(format, type);
 
@@ -624,10 +624,10 @@ _mesa_image_address(GLuint dimensions,
 
 	/* compute final pixel address */
 	pixel_addr = (GLubyte *) image
-		     + (skipimages + img) * bytes_per_image
+		     + ((GLintptr) skipimages + img) * bytes_per_image
 		     + topOfImage
-		     + (skiprows + row) * bytes_per_row
-		     + (skippixels + column) * bytes_per_pixel;
+		     + ((GLintptr) skiprows + row) * bytes_per_row
+		     + ((GLintptr) skippixels + column) * bytes_per_pixel;
     }
 
     return (GLvoid *) pixel_addr;
@@ -1185,8 +1185,7 @@ _mesa_pack_rgba_span_float(GLcontext *ctx, GLuint n, GLfloat rgba[][4],
 
     if (dstFormat == GL_LUMINANCE || dstFormat == GL_LUMINANCE_ALPHA) {
 	/* compute luminance values */
-	if ((dstType != GL_FLOAT && dstType != GL_HALF_FLOAT_ARB) ||
-	ctx->Color.ClampReadColor == GL_TRUE) {
+	if (dstType != GL_FLOAT || ctx->Color.ClampReadColor == GL_TRUE) {
 	    for (i = 0; i < n; i++) {
 		GLfloat sum = rgba[i][RCOMP] + rgba[i][GCOMP] + rgba[i][BCOMP];
 		luminance[i] = CLAMP(sum, 0.0F, 1.0F);
