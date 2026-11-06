@@ -1586,6 +1586,7 @@ struct gl_attrib_node {
  * GL_ARB_vertex/pixel_buffer_object buffer object
  */
 struct gl_buffer_object {
+    _glthread_Mutex Mutex;    /**< Protect shared reference counts. */
     GLint RefCount;
     GLuint Name;
     GLenum Usage;

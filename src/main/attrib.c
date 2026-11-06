@@ -1331,23 +1331,22 @@ _mesa_PopAttrib(void)
  * counts when pushing/popping the GL_CLIENT_VERTEX_ARRAY_BIT attribute group.
  */
 static void
-adjust_buffer_object_ref_counts(struct gl_array_attrib *array, GLint step)
+adjust_buffer_object_ref_counts(GLcontext *ctx, struct gl_array_attrib *array,
+                                GLint step)
 {
     GLuint i;
-    array->ArrayObj->Vertex.BufferObj->RefCount += step;
-    array->ArrayObj->Normal.BufferObj->RefCount += step;
-    array->ArrayObj->Color.BufferObj->RefCount += step;
-    array->ArrayObj->SecondaryColor.BufferObj->RefCount += step;
-    array->ArrayObj->FogCoord.BufferObj->RefCount += step;
-    array->ArrayObj->Index.BufferObj->RefCount += step;
-    array->ArrayObj->EdgeFlag.BufferObj->RefCount += step;
+    _mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->Vertex.BufferObj, step);
+    _mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->Normal.BufferObj, step);
+    _mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->Color.BufferObj, step);
+    _mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->SecondaryColor.BufferObj, step);
+    _mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->FogCoord.BufferObj, step);
+    _mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->Index.BufferObj, step);
+    _mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->EdgeFlag.BufferObj, step);
     for (i = 0; i < MAX_TEXTURE_COORD_UNITS; i++)
-	array->ArrayObj->TexCoord[i].BufferObj->RefCount += step;
+	_mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->TexCoord[i].BufferObj, step);
     for (i = 0; i < VERT_ATTRIB_MAX; i++)
-	array->ArrayObj->VertexAttrib[i].BufferObj->RefCount += step;
+	_mesa_adjust_buffer_object_refcount(ctx, array->ArrayObj->VertexAttrib[i].BufferObj, step);
 
-    array->ArrayBufferObj->RefCount += step;
-    array->ElementArrayBufferObj->RefCount += step;
 }
 
 
@@ -1440,19 +1439,19 @@ _mesa_PushClientAttrib(GLbitfield mask)
 
 #if FEATURE_EXT_pixel_buffer_object
     if (mask & GL_CLIENT_PIXEL_STORE_BIT) {
-	ctx->Pack.BufferObj->RefCount++;
-	ctx->Unpack.BufferObj->RefCount++;
+	_mesa_adjust_buffer_object_refcount(ctx, ctx->Pack.BufferObj, 1);
+	_mesa_adjust_buffer_object_refcount(ctx, ctx->Unpack.BufferObj, 1);
     }
 #endif
 #if FEATURE_ARB_vertex_buffer_object
     if (mask & GL_CLIENT_VERTEX_ARRAY_BIT) {
 	/* Keep copied buffer pointers alive while the snapshot is published. */
-	ctx->Array.ArrayBufferObj->RefCount++;
-	ctx->Array.ElementArrayBufferObj->RefCount++;
+        _mesa_adjust_buffer_object_refcount(ctx, ctx->Array.ArrayBufferObj, 1);
+        _mesa_adjust_buffer_object_refcount(ctx, ctx->Array.ElementArrayBufferObj, 1);
     }
 #endif
     if (mask & GL_CLIENT_VERTEX_ARRAY_BIT)
-	adjust_buffer_object_ref_counts(&ctx->Array, 1);
+	adjust_buffer_object_ref_counts(ctx, &ctx->Array, 1);
 
     ctx->ClientAttribStack[ctx->ClientAttribStackDepth] = head;
     ctx->ClientAttribStackDepth++;
@@ -1486,11 +1485,7 @@ _mesa_PopClientAttrib(void)
 	switch (attr->kind) {
 	    case GL_CLIENT_PACK_BIT:
 #if FEATURE_EXT_pixel_buffer_object
-		ctx->Pack.BufferObj->RefCount--;
-		if (ctx->Pack.BufferObj->RefCount <= 0) {
-		    _mesa_remove_buffer_object(ctx, ctx->Pack.BufferObj);
-		    (*ctx->Driver.DeleteBuffer)(ctx, ctx->Pack.BufferObj);
-		}
+		_mesa_unbind_buffer_object(ctx, ctx->Pack.BufferObj);
 #endif
 		memcpy(&ctx->Pack, attr->data,
 		       sizeof(struct gl_pixelstore_attrib));
@@ -1498,11 +1493,7 @@ _mesa_PopClientAttrib(void)
 		break;
 	    case GL_CLIENT_UNPACK_BIT:
 #if FEATURE_EXT_pixel_buffer_object
-		ctx->Unpack.BufferObj->RefCount--;
-		if (ctx->Unpack.BufferObj->RefCount <= 0) {
-		    _mesa_remove_buffer_object(ctx, ctx->Unpack.BufferObj);
-		    (*ctx->Driver.DeleteBuffer)(ctx, ctx->Unpack.BufferObj);
-		}
+		_mesa_unbind_buffer_object(ctx, ctx->Unpack.BufferObj);
 #endif
 		memcpy(&ctx->Unpack, attr->data,
 		       sizeof(struct gl_pixelstore_attrib));
@@ -1512,19 +1503,25 @@ _mesa_PopClientAttrib(void)
 		struct gl_array_attrib * data =
 		    (struct gl_array_attrib *) attr->data;
 
-		adjust_buffer_object_ref_counts(&ctx->Array, -1);
-
 		ctx->Array.ActiveTexture = data->ActiveTexture;
 		ctx->Array.LockFirst = data->LockFirst;
 		ctx->Array.LockCount = data->LockCount;
 
 		_mesa_BindVertexArrayAPPLE(data->ArrayObj->Name);
+                /* Release the array state we are about to overwrite. */
+                adjust_buffer_object_ref_counts(ctx, &ctx->Array, -1);
 
 #if FEATURE_ARB_vertex_buffer_object
-		_mesa_BindBufferARB(GL_ARRAY_BUFFER_ARB,
-				    data->ArrayBufferObj->Name);
-		_mesa_BindBufferARB(GL_ELEMENT_ARRAY_BUFFER_ARB,
-				    data->ElementArrayBufferObj->Name);
+                _mesa_unbind_buffer_object(ctx, ctx->Array.ArrayBufferObj);
+                _mesa_unbind_buffer_object(ctx, ctx->Array.ElementArrayBufferObj);
+                ctx->Array.ArrayBufferObj = data->ArrayBufferObj;
+                ctx->Array.ElementArrayBufferObj = data->ElementArrayBufferObj;
+                if (ctx->Driver.BindBuffer) {
+                    ctx->Driver.BindBuffer(ctx, GL_ARRAY_BUFFER_ARB,
+                                           ctx->Array.ArrayBufferObj);
+                    ctx->Driver.BindBuffer(ctx, GL_ELEMENT_ARRAY_BUFFER_ARB,
+                                           ctx->Array.ElementArrayBufferObj);
+                }
 #endif
 
 		memcpy(ctx->Array.ArrayObj, data->ArrayObj,

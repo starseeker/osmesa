@@ -89,6 +89,14 @@ _mesa_validate_pbo_access(GLuint dimensions,
 extern void
 _mesa_unbind_buffer_object(GLcontext *ctx, struct gl_buffer_object *bufObj);
 
+extern void
+_mesa_adjust_buffer_object_refcount(GLcontext *ctx,
+                                   struct gl_buffer_object *obj, GLint step);
+
+extern void
+_mesa_reference_buffer_object(GLcontext *ctx, struct gl_buffer_object **ptr,
+                              struct gl_buffer_object *obj);
+
 /*
  * API functions
  */
