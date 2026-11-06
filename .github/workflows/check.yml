@@ -1,6 +1,6 @@
 name: OSMESA
 
-on: [push]
+on: [push, pull_request]
 
 jobs:
 
@@ -34,7 +34,10 @@ jobs:
         shell: cmd
         run: |
           call "C:/Program Files/Microsoft Visual Studio/2022/Enterprise/VC/Auxiliary/Build/vcvars64.bat"
-          cmake --build build --config Release
+          cmake --build build --config Release --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
   windows_ninja:
     name: Windows Ninja
@@ -71,7 +74,10 @@ jobs:
       - name: Build
         shell: powershell
         run: |
-          cd build_ninja; ninja -j1 -v
+          cmake --build build_ninja --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build_ninja --output-on-failure --no-tests=error
 
   linux:
     name: Ubuntu Latest GCC
@@ -103,13 +109,14 @@ jobs:
 
       - name: Configure
         run: |
-          export PATH=$ENV{GITHUB_WORKSPACE}:$PATH
           cmake -S . -G Ninja -B build
 
       - name: Build
         run: |
-          export PATH=$ENV{GITHUB_WORKSPACE}:$PATH
-          cmake --build build
+          cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
   osx:
     name: macOS Latest Clang
@@ -129,13 +136,14 @@ jobs:
 
       - name: Configure
         run: |
-          export PATH=$ENV{GITHUB_WORKSPACE}:$PATH
           export CC=clang
           export CXX=clang++
           cmake -S . -G Ninja -B build
 
       - name: Build
         run: |
-          export PATH=$ENV{GITHUB_WORKSPACE}:$PATH
-          cmake --build build
+          cmake --build build --parallel 2
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 

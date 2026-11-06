@@ -202,6 +202,23 @@ if (X11_FOUND)
   endif ()
 endif (X11_FOUND)
 
+# Windows does not search the library's build directory for test DLLs.
+# Keep each executable's matching OSMesa beside it, including multi-config
+# builds, so CTest works without modifying the runner's global PATH.
+if (WIN32)
+  get_property(_example_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+  foreach(_example_target IN LISTS _example_targets)
+    get_target_property(_example_type ${_example_target} TYPE)
+    get_target_property(_example_libraries ${_example_target} LINK_LIBRARIES)
+    if (_example_type STREQUAL "EXECUTABLE" AND
+        "osmesa" IN_LIST _example_libraries)
+      add_custom_command(TARGET ${_example_target} POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+          $<TARGET_FILE:osmesa> $<TARGET_FILE_DIR:${_example_target}>)
+    endif ()
+  endforeach()
+endif ()
+
 # Local Variables:
 # tab-width: 8
 # mode: cmake

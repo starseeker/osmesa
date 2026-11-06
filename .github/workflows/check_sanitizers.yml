@@ -1,0 +1,37 @@
+name: OSMESA Sanitizers
+
+on: [push, pull_request]
+
+jobs:
+  sanitizer_tests:
+    name: Linux ${{ matrix.compiler }} allocation and leak tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [clang, gcc]
+        mangling: ["ON", "OFF"]
+    env:
+      ASAN_OPTIONS: detect_leaks=1:quarantine_size_mb=16:thread_local_quarantine_size_kb=64
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        shell: bash
+        run: |
+          if [ "${{ matrix.compiler }}" = clang ]; then
+            export CC=clang CXX=clang++
+          else
+            export CC=gcc CXX=g++
+          fi
+          cmake -S . -B build -G Ninja \
+            -DOSMESA_NAME_MANGLING=${{ matrix.mangling }} \
+            -DOSMESA_BUILD_EXAMPLES=ON -DOSMESA_TEST_ALLOCATIONS=ON \
+            -DOSMESA_FAST=OFF -DCMAKE_BUILD_TYPE=Debug \
+            '-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer' \
+            '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined' \
+            '-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined'
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --no-tests=error -j1
