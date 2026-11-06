@@ -50,6 +50,14 @@
 #include "driverfuncs.h"
 #include "tnl/tnl.h"
 #include "swrast/swrast.h"
+#include "swrast/s_fragprog.h"
+
+static void
+program_string_notify(GLcontext *ctx, GLenum target, struct gl_program *program)
+{
+    _tnl_program_string(ctx, target, program);
+    _swrast_program_string(ctx, target, program);
+}
 
 
 
@@ -238,7 +246,7 @@ _mesa_init_driver_functions(struct dd_function_table *driver)
     driver->NeedFlush = 0;
     driver->SaveNeedFlush = 0;
 
-    driver->ProgramStringNotify = _tnl_program_string;
+    driver->ProgramStringNotify = program_string_notify;
     driver->FlushVertices = NULL;
     driver->SaveFlushVertices = NULL;
     driver->NotifySaveBegin = NULL;

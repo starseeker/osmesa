@@ -33,6 +33,10 @@
 extern void
 _swrast_exec_fragment_program(GLcontext *ctx, SWspan *span);
 
+extern void
+_swrast_program_string(GLcontext *ctx, GLenum target,
+                       struct gl_program *program);
+
 
 #endif /* S_FRAGPROG_H */
 

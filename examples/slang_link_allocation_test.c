@@ -73,7 +73,7 @@ int main(void)
         glGetShaderiv(f,GL_COMPILE_STATUS,&linked);CHECK(linked);
         glLinkProgram(p);glGetProgramiv(p,GL_LINK_STATUS,&linked);CHECK(!linked);
         glGetProgramInfoLog(p,sizeof(log),NULL,log);
-        CHECK(strstr(log,"Varying register") && !draw());
+        CHECK(strstr(log,"Varying declarations") && !draw());
         glUseProgram(0);glUseProgram(p);
         CHECK(glGetError()==GL_INVALID_OPERATION);
     }

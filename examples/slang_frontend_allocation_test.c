@@ -25,7 +25,10 @@ static const char *sources[] = {
     "void main(){vec4 a=vec4(0.0);for(int j=0;j<2;j++){"
     "if(j==1)continue;a.x+=0.25;}int k=0;do{k++;}while(k<1);"
     "bool b=(x>0.0 && k>0)||(x<0.0);a.y=b?0.5:0.25;"
-    "gl_FragColor=vec4(adjust(a.x),a.y,0.75,1.0);}"
+    "gl_FragColor=vec4(adjust(a.x),a.y,0.75,1.0);if(x>1.0)return;}",
+    "varying mat2 a[2];uniform int idx;void main(){gl_Position=gl_Vertex;"
+    "a[0]=mat2(0.0);a[1]=mat2(0.0);a[idx][idx].y=0.75;"
+    "a[0][0].x=0.25;a[0][1].y=0.5;}"
 };
 
 static int compile(GLuint shader)
@@ -52,7 +55,7 @@ int main(int argc, char **argv)
             if (argc > 2 && s != (unsigned) atoi(argv[2])) continue;
             if (phase == 3) continue; /* Separate relink test. */
             _mesa_test_slang_pool_size(phase == 4 ? 131072 : 0);
-            shader = glCreateShader(GL_FRAGMENT_SHADER);
+            shader = glCreateShader(s == 3 ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
             glShaderSource(shader, 1, &sources[s], NULL);
             _mesa_test_slang_phase_fail_after(phase, -1);
             CHECK(compile(shader));
@@ -72,7 +75,7 @@ int main(int argc, char **argv)
                     fprintf(stderr,"source %u phase %d checkpoint %d/%d\n",s,phase,i,count);
                     fflush(stderr);
                 }
-                shader = glCreateShader(GL_FRAGMENT_SHADER);
+                shader = glCreateShader(s == 3 ? GL_VERTEX_SHADER : GL_FRAGMENT_SHADER);
                 glShaderSource(shader, 1, &sources[s], NULL);
                 _mesa_test_slang_phase_fail_after(phase, i);
                 if (compile(shader)) {

@@ -46,7 +46,8 @@ struct gl_program_parameter {
     const char *Name;        /**< Null-terminated string */
     enum register_file Type; /**< PROGRAM_NAMED_PARAM, CONSTANT or STATE_VAR */
     GLenum DataType;         /**< GL_FLOAT, GL_FLOAT_VEC2, etc */
-    GLuint Size;             /**< Number of components (1..4) */
+    GLuint Size;             /**< Remaining components in this register span. */
+    GLuint ArraySize;        /**< Varying array length, or zero for non-arrays. */
     /**
      * A sequence of STATE_* tokens and integers to identify GL state.
      */
@@ -106,7 +107,7 @@ _mesa_add_sampler(struct gl_program_parameter_list *paramList,
 
 extern GLint
 _mesa_add_varying(struct gl_program_parameter_list *paramList,
-		  const char *name, GLuint size);
+		  const char *name, GLuint size, GLenum datatype, GLuint arraySize);
 
 extern GLint
 _mesa_add_attribute(struct gl_program_parameter_list *paramList,

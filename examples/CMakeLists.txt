@@ -105,6 +105,14 @@ add_test(NAME osmesa_builtin_uniform_scalar COMMAND builtin_uniform_test)
 set_tests_properties(osmesa_builtin_uniform_scalar PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 
+add_executable(varying_layout_test varying_layout_test.c)
+target_link_libraries(varying_layout_test osmesa ${M_LIBRARY})
+target_compile_definitions(varying_layout_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_varying_layout COMMAND varying_layout_test)
+add_test(NAME osmesa_varying_layout_scalar COMMAND varying_layout_test)
+set_tests_properties(osmesa_varying_layout_scalar PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+
 if (OSMESA_TEST_ALLOCATIONS)
   target_compile_definitions(context_cleanup_test PRIVATE OSMESA_TEST_ALLOCATIONS)
   target_compile_definitions(shared_object_test PRIVATE OSMESA_TEST_ALLOCATIONS)

@@ -75,25 +75,33 @@ get_register_pointer(const struct prog_src_register *source,
 		     const struct gl_program_machine *machine)
 {
     if (source->RelAddr) {
-	const GLint reg = source->Index + machine->AddressReg[0][0];
-	if (source->File == PROGRAM_ENV_PARAM)
-	    if (reg < 0 || reg >= MAX_PROGRAM_ENV_PARAMS)
-		return ZeroVec;
-	    else
-		return machine->EnvParams[reg];
-	else {
-	    const struct gl_program_parameter_list *params;
-	    ASSERT(source->File == PROGRAM_LOCAL_PARAM ||
-		   source->File == PROGRAM_STATE_VAR ||
-		   source->File == PROGRAM_CONSTANT ||
-		   source->File == PROGRAM_UNIFORM ||
-		   source->File == PROGRAM_NAMED_PARAM);
-	    params = machine->CurProgram->Parameters;
-	    if (reg < 0 || (GLuint)reg >= params->NumParameters)
-		return ZeroVec;
-	    else
-		return params->ParameterValues[reg];
-	}
+        const int64_t reg = (int64_t) source->Index + machine->AddressReg[0][0];
+        if (reg < 0) return ZeroVec;
+        switch (source->File) {
+        case PROGRAM_TEMPORARY:
+            return reg < MAX_PROGRAM_TEMPS ? machine->Temporaries[reg] : ZeroVec;
+        case PROGRAM_INPUT:
+            if (machine->CurProgram->Target == GL_VERTEX_PROGRAM_ARB)
+                return reg < VERT_ATTRIB_MAX ? machine->VertAttribs[reg] : ZeroVec;
+            return reg < FRAG_ATTRIB_MAX && machine->Attribs[reg]
+                ? machine->Attribs[reg][machine->CurElement] : ZeroVec;
+        case PROGRAM_OUTPUT:
+            return reg < MAX_PROGRAM_OUTPUTS ? machine->Outputs[reg] : ZeroVec;
+        case PROGRAM_LOCAL_PARAM:
+            return reg < MAX_PROGRAM_LOCAL_PARAMS
+                ? machine->CurProgram->LocalParams[reg] : ZeroVec;
+        case PROGRAM_ENV_PARAM:
+            return reg < MAX_PROGRAM_ENV_PARAMS ? machine->EnvParams[reg] : ZeroVec;
+        case PROGRAM_STATE_VAR:
+        case PROGRAM_CONSTANT:
+        case PROGRAM_UNIFORM:
+        case PROGRAM_NAMED_PARAM: {
+            const struct gl_program_parameter_list *params = machine->CurProgram->Parameters;
+            return params && reg < params->NumParameters ? params->ParameterValues[reg] : ZeroVec;
+        }
+        default:
+            return ZeroVec;
+        }
     }
 
     switch (source->File) {

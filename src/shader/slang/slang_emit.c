@@ -1760,6 +1760,12 @@ emit_array_element(slang_emit_info *emitInfo, slang_ir_node *n)
 	return NULL;
     }
 
+    /* Resolve nested array/matrix bases before adding this element's offset. */
+    emit(emitInfo, n->Children[0]);
+    if (emitInfo->log->error_flag)
+        return NULL;
+
+    n->Store->File = n->Children[0]->Store->File;
     if (n->Children[1]->Opcode == IR_FLOAT) {
 	/* Constant index */
 	const GLint arrayAddr = n->Children[0]->Store->Index;

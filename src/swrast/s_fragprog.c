@@ -216,8 +216,23 @@ run_scalar_fragment(GLcontext *ctx,
 
 
 /**
- * Run fragment program on the pixels in span from 'start' to 'end' - 1.
+ * Drop decoded fragment instructions when program storage changes.
  */
+void
+_swrast_program_string(GLcontext *ctx, GLenum target, struct gl_program *program)
+{
+    SWcontext *swrast = SWRAST_CONTEXT(ctx);
+    (void) target;
+    if (!swrast || swrast->FragProgFastSource != program)
+        return;
+    _mesa_destroy_fast_program(swrast->FragProgFast);
+    swrast->FragProgFast = NULL;
+    swrast->FragProgFastSource = NULL;
+    swrast->FragProgFastInstructions = NULL;
+    swrast->FragProgFastInstructionCount = 0;
+}
+
+/** Run the fragment program on pixels in the half-open span range. */
 static void
 run_program(GLcontext *ctx, SWspan *span, GLuint start, GLuint end)
 {

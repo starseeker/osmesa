@@ -329,18 +329,17 @@ _mesa_add_sampler(struct gl_program_parameter_list *paramList,
  */
 GLint
 _mesa_add_varying(struct gl_program_parameter_list *paramList,
-		  const char *name, GLuint size)
+                  const char *name, GLuint size, GLenum datatype,
+                  GLuint arraySize)
 {
     GLint i = _mesa_lookup_parameter_index(paramList, -1, name);
-    if (i >= 0 && paramList->Parameters[i].Type == PROGRAM_VARYING) {
-	/* already in list */
-	return i;
-    } else {
-	assert(size == 4);
-	i = _mesa_add_parameter(paramList, PROGRAM_VARYING, name,
-				size, GL_NONE, NULL, NULL);
-	return i;
-    }
+    if (i >= 0 && paramList->Parameters[i].Type == PROGRAM_VARYING)
+        return i;
+    i = _mesa_add_parameter(paramList, PROGRAM_VARYING, name,
+                            size, datatype, NULL, NULL);
+    if (i >= 0)
+        paramList->Parameters[i].ArraySize = arraySize;
+    return i;
 }
 
 
@@ -604,6 +603,7 @@ _mesa_clone_parameter_list(const struct gl_program_parameter_list *list)
         memcpy(clone->Parameters[j].StateIndexes, p->StateIndexes,
                sizeof(p->StateIndexes));
         clone->Parameters[j].Size = p->Size;
+        clone->Parameters[j].ArraySize = p->ArraySize;
     }
     clone->StateFlags = list->StateFlags;
 

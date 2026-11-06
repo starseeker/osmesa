@@ -47,99 +47,143 @@ static void link_error(struct gl_shader_program *, const char *);
 
 
 
+static void _slang_count_temporaries(struct gl_program *prog);
+
 static GLboolean
-link_varying_vars(struct gl_shader_program *shProg, struct gl_program *prog)
+same_varying_declaration(const struct gl_program_parameter *a,
+                         const struct gl_program_parameter *b)
 {
-    GLuint *map, i, firstVarying, newFile;
-    GLbitfield varsWritten, varsRead;
+    return a->Size == b->Size && a->DataType == b->DataType &&
+           a->ArraySize == b->ArraySize;
+}
 
-    map = prog->Varying->NumParameters &&
-          _slang_allocation_allowed(SLANG_ALLOC_LINK)
-        ? (GLuint *) malloc((size_t) prog->Varying->NumParameters * sizeof(GLuint)) : NULL;
-    if (prog->Varying->NumParameters && !map)
-	return GL_FALSE;
+static GLboolean
+link_varying_vars(GLcontext *ctx, struct gl_shader_program *shProg,
+                  struct gl_program *prog)
+{
+    struct varying_map {
+        enum register_file File;
+        GLuint Index, First, Length;
+    } *map;
+    const GLboolean vertex = prog->Target == GL_VERTEX_PROGRAM_ARB;
+    const GLuint firstVarying = vertex ? VERT_RESULT_VAR0 : FRAG_ATTRIB_VAR0;
+    GLuint i, k, count = prog->Varying->NumParameters;
+    GLbitfield varsWritten = 0, varsRead = 0;
 
-    for (i = 0; i < prog->Varying->NumParameters; i++) {
-	/* see if this varying is in the linked varying list */
-	const struct gl_program_parameter *var
-		= prog->Varying->Parameters + i;
+    map = count && _slang_allocation_allowed(SLANG_ALLOC_LINK)
+        ? (struct varying_map *) calloc(count, sizeof(*map)) : NULL;
+    if (count && !map) return GL_FALSE;
+    if (vertex) _slang_count_temporaries(prog);
 
-	GLint j = _mesa_lookup_parameter_index(shProg->Varying, -1, var->Name);
-	if (j >= 0) {
-	    /* already in list, check size */
-	    if (var->Size != shProg->Varying->Parameters[j].Size) {
-		link_error(shProg, "Varying declarations have different sizes\n");
-		if (map)
-		    free(map);
-		return GL_FALSE;
-	    }
-	} else {
-	    /* not already in linked list */
-	    j = _mesa_add_varying(shProg->Varying, var->Name, var->Size);
-	}
-        if (j < 0) {
-            free(map);
-            return GL_FALSE;
+    for (i = 0; i < count;) {
+        const struct gl_program_parameter *var = prog->Varying->Parameters + i;
+        GLuint length = (var->Size + 3) / 4;
+        GLint j;
+        GLboolean used = GL_FALSE;
+        enum register_file file;
+        GLuint index;
+        if (!length || length > count - i) goto invalid_varying;
+
+        if (vertex && shProg->FragmentProgram) {
+            /* Declaration types must match even if neither stage uses them. */
+            const struct gl_program_parameter_list *fragment =
+                shProg->FragmentProgram->Base.Varying;
+            j = _mesa_lookup_parameter_index(fragment, -1, var->Name);
+            if (j >= 0 && !same_varying_declaration(var, fragment->Parameters + j)) {
+                link_error(shProg, "Varying declarations have different types or array lengths\n");
+                free(map); return GL_FALSE;
+            }
         }
+        {
+            GLuint instruction, operand;
+            for (instruction = 0; instruction < prog->NumInstructions; instruction++) {
+                const struct prog_instruction *inst = prog->Instructions + instruction;
+                if (vertex && inst->DstReg.File == PROGRAM_VARYING &&
+                    inst->DstReg.Index >= i && inst->DstReg.Index - i < length)
+                    used = GL_TRUE;
+                for (operand = 0; operand < _mesa_num_inst_src_regs(inst->Opcode); operand++) {
+                    const struct prog_src_register *src = &inst->SrcReg[operand];
+                    if (src->File == PROGRAM_VARYING && src->Index >= 0 &&
+                        (GLuint) src->Index >= i && (GLuint) src->Index - i < length)
+                        used = GL_TRUE;
+                }
+            }
+        }
+        /* Dead declarations need neither interpolators nor vertex temporaries. */
+        if (!used) { i += length; continue; }
 
-	map[i] = j;
+        j = _mesa_lookup_parameter_index(shProg->Varying, -1, var->Name);
+        if (j >= 0) {
+            if (!same_varying_declaration(var, shProg->Varying->Parameters + j)) {
+                link_error(shProg, "Varying declarations have different types or array lengths\n");
+                free(map); return GL_FALSE;
+            }
+        } else if (!vertex) {
+            if (length > ctx->Const.MaxVarying ||
+                shProg->Varying->NumParameters > ctx->Const.MaxVarying - length) {
+                link_error(shProg, "Too many active varying registers\n");
+                free(map); return GL_FALSE;
+            }
+            j = _mesa_add_varying(shProg->Varying, var->Name, var->Size,
+                                  var->DataType, var->ArraySize);
+            if (j < 0) { free(map); return GL_FALSE; }
+        }
+        if (j >= 0) {
+            file = vertex ? PROGRAM_OUTPUT : PROGRAM_INPUT;
+            index = firstVarying + j;
+        } else {
+            /* Keep VS reads/writes of unused outputs local to the vertex.
+             * Their data must survive until the vertex shader finishes. */
+            if (length > ctx->Const.VertexProgram.MaxTemps ||
+                prog->NumTemporaries > ctx->Const.VertexProgram.MaxTemps - length) {
+                link_error(shProg, "Too many temporaries for unused vertex varyings\n");
+                free(map); return GL_FALSE;
+            }
+            file = PROGRAM_TEMPORARY;
+            index = prog->NumTemporaries;
+            prog->NumTemporaries += length;
+        }
+        for (k = 0; k < length; k++) {
+            map[i+k].File = file;
+            map[i+k].Index = index + k;
+            map[i+k].First = i;
+            map[i+k].Length = length;
+        }
+        i += length;
     }
 
-
-    /* Varying variables are treated like other vertex program outputs
-     * (and like other fragment program inputs).  The position of the
-     * first varying differs for vertex/fragment programs...
-     * Also, replace File=PROGRAM_VARYING with File=PROGRAM_INPUT/OUTPUT.
-     */
-    if (prog->Target == GL_VERTEX_PROGRAM_ARB) {
-	firstVarying = VERT_RESULT_VAR0;
-	newFile = PROGRAM_OUTPUT;
-    } else {
-	assert(prog->Target == GL_FRAGMENT_PROGRAM_ARB);
-	firstVarying = FRAG_ATTRIB_VAR0;
-	newFile = PROGRAM_INPUT;
-    }
-
-    /* keep track of which varying vars we read and write */
-    varsWritten = varsRead = 0x0;
-
-    /* OK, now scan the program/shader instructions looking for varying vars,
-     * replacing the old index with the new index.
-     */
     for (i = 0; i < prog->NumInstructions; i++) {
-	struct prog_instruction *inst = prog->Instructions + i;
-	GLuint j;
-
-	if (inst->DstReg.File == PROGRAM_VARYING) {
-            if ((GLuint) inst->DstReg.Index >= prog->Varying->NumParameters)
-                goto invalid_varying;
-	    inst->DstReg.File = newFile;
-	    inst->DstReg.Index = map[ inst->DstReg.Index ] + firstVarying;
-	    varsWritten |= (1 << inst->DstReg.Index);
-	}
-
-	for (j = 0; j < 3; j++) {
-	    if (inst->SrcReg[j].File == PROGRAM_VARYING) {
-                if ((GLuint) inst->SrcReg[j].Index >= prog->Varying->NumParameters)
-                    goto invalid_varying;
-		inst->SrcReg[j].File = newFile;
-		inst->SrcReg[j].Index = map[ inst->SrcReg[j].Index ] + firstVarying;
-		varsRead |= (1 << inst->SrcReg[j].Index);
-	    }
-	}
+        struct prog_instruction *inst = prog->Instructions + i;
+        if (inst->DstReg.File == PROGRAM_VARYING) {
+            GLuint old = inst->DstReg.Index;
+            if (old >= count || !map[old].Length) goto invalid_varying;
+            inst->DstReg.File = map[old].File;
+            inst->DstReg.Index = map[old].Index;
+            if (map[old].File == PROGRAM_OUTPUT)
+                varsWritten |= 1u << map[old].Index;
+        }
+        for (k = 0; k < 3; k++) {
+            struct prog_src_register *src = &inst->SrcReg[k];
+            if (src->File == PROGRAM_VARYING) {
+                GLuint old = src->Index;
+                if (old >= count || !map[old].Length) goto invalid_varying;
+                src->File = map[old].File;
+                src->Index = map[old].Index;
+                if (map[old].File == PROGRAM_INPUT) {
+                    if (src->RelAddr) {
+                        GLuint start = map[old].First, offset;
+                        for (offset = 0; offset < map[old].Length; offset++)
+                            varsRead |= 1u << map[start+offset].Index;
+                    } else {
+                        varsRead |= 1u << map[old].Index;
+                    }
+                }
+            }
+        }
     }
-
-    if (prog->Target == GL_VERTEX_PROGRAM_ARB) {
-	prog->OutputsWritten |= varsWritten;
-	/*printf("VERT OUTPUTS: 0x%x \n", varsWritten);*/
-    } else {
-	assert(prog->Target == GL_FRAGMENT_PROGRAM_ARB);
-	prog->InputsRead |= varsRead;
-	/*printf("FRAG INPUTS: 0x%x\n", varsRead);*/
-    }
-
+    if (vertex) prog->OutputsWritten |= varsWritten;
+    else prog->InputsRead |= varsRead;
     free(map);
-
     return GL_TRUE;
  invalid_varying:
     free(map);
@@ -425,7 +469,10 @@ _slang_update_inputs_outputs(struct gl_program *prog)
 {
     GLuint i, j;
 
-    prog->InputsRead = 0x0;
+    /* A relative input read needs every register of its varying span.
+     * The linker computed that range before remapping the source registers. */
+    prog->InputsRead = prog->Target == GL_FRAGMENT_PROGRAM_ARB
+        ? prog->InputsRead & (((1u << MAX_VARYING) - 1) << FRAG_ATTRIB_VAR0) : 0;
     prog->OutputsWritten = 0x0;
 
     for (i = 0; i < prog->NumInstructions; i++) {
@@ -433,11 +480,11 @@ _slang_update_inputs_outputs(struct gl_program *prog)
 	const GLuint numSrc = _mesa_num_inst_src_regs(inst->Opcode);
 	for (j = 0; j < numSrc; j++) {
 	    if (inst->SrcReg[j].File == PROGRAM_INPUT) {
-		prog->InputsRead |= 1 << inst->SrcReg[j].Index;
+		prog->InputsRead |= 1u << inst->SrcReg[j].Index;
 	    }
 	}
 	if (inst->DstReg.File == PROGRAM_OUTPUT) {
-	    prog->OutputsWritten |= 1 << inst->DstReg.Index;
+	    prog->OutputsWritten |= 1u << inst->DstReg.Index;
 	}
     }
 }
@@ -608,10 +655,10 @@ link_candidate(GLcontext *ctx,
     if ((vertProg && !shProg->VertexProgram) ||
         (fragProg && !shProg->FragmentProgram))
         goto allocation_failed;
-    if ((shProg->VertexProgram &&
-         !link_varying_vars(shProg, &shProg->VertexProgram->Base)) ||
-        (shProg->FragmentProgram &&
-         !link_varying_vars(shProg, &shProg->FragmentProgram->Base)) ||
+    if ((shProg->FragmentProgram &&
+         !link_varying_vars(ctx, shProg, &shProg->FragmentProgram->Base)) ||
+        (shProg->VertexProgram &&
+         !link_varying_vars(ctx, shProg, &shProg->VertexProgram->Base)) ||
         (shProg->VertexProgram &&
          !link_uniform_vars(shProg, &shProg->VertexProgram->Base)) ||
         (shProg->FragmentProgram &&
