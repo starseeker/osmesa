@@ -117,6 +117,8 @@ _slang_code_object_dtr(slang_code_object * self)
 }
 
 
+#include "slang_alloc.h"
+
 /* slang_parse_ctx */
 
 typedef struct slang_parse_ctx_ {
@@ -127,6 +129,14 @@ typedef struct slang_parse_ctx_ {
     slang_atom_pool *atoms;
     slang_unit_type type;     /**< Vertex vs. Fragment */
 } slang_parse_ctx;
+
+static void *
+parse_realloc(slang_parse_ctx *C, void *old, GLuint oldSize, GLuint newSize)
+{
+    if (!C->parsing_builtin && !_slang_allocation_allowed(SLANG_ALLOC_PARSE))
+        return NULL;
+    return _slang_realloc(old, oldSize, newSize);
+}
 
 /* slang_output_ctx */
 
@@ -400,16 +410,17 @@ parse_struct(slang_parse_ctx * C, slang_output_ctx * O, slang_struct ** st)
     if (name[0] != '\0') {
 	slang_struct *s;
 
-	O->structs->structs =
-	    (slang_struct *) _slang_realloc(O->structs->structs,
+        slang_struct *structs =
+	    (slang_struct *) parse_realloc(C, O->structs->structs,
 					    O->structs->num_structs
 					    * sizeof(slang_struct),
 					    (O->structs->num_structs + 1)
 					    * sizeof(slang_struct));
-	if (O->structs->structs == NULL) {
+	if (structs == NULL) {
 	    slang_info_log_memory(C->L);
 	    return 0;
 	}
+        O->structs->structs = structs;
 	s = &O->structs->structs[O->structs->num_structs];
 	if (!slang_struct_construct(s))
 	    return 0;
@@ -899,14 +910,6 @@ handle_nary_expression(slang_parse_ctx * C, slang_operation * op,
     (*ops)[*total_ops - (n + 1)] = (*ops)[*total_ops - 1];
     *total_ops -= n;
 
-    *ops = (slang_operation *)
-	   _slang_realloc(*ops,
-			  (*total_ops + n) * sizeof(slang_operation),
-			  *total_ops * sizeof(slang_operation));
-    if (*ops == NULL) {
-	slang_info_log_memory(C->L);
-	return 0;
-    }
     return 1;
 }
 
@@ -932,14 +935,15 @@ parse_expression(slang_parse_ctx * C, slang_output_ctx * O,
 	const unsigned int op_code = *C->I++;
 
 	/* allocate default operation, becomes a no-op if not used  */
-	ops = (slang_operation *)
-	      _slang_realloc(ops,
+        slang_operation *grown = (slang_operation *)
+	      parse_realloc(C, ops,
 			     num_ops * sizeof(slang_operation),
 			     (num_ops + 1) * sizeof(slang_operation));
-	if (ops == NULL) {
+	if (grown == NULL) {
 	    slang_info_log_memory(C->L);
 	    return 0;
 	}
+        ops = grown;
 	op = &ops[num_ops];
 	if (!slang_operation_construct(op)) {
 	    slang_info_log_memory(C->L);
@@ -1711,7 +1715,7 @@ parse_function(slang_parse_ctx * C, slang_output_ctx * O, int definition,
     if (found_func == NULL) {
 	/* New function, add it to the function list */
 	slang_function *functions =
-	    (slang_function *) _slang_realloc(O->funs->functions,
+	    (slang_function *) parse_realloc(C, O->funs->functions,
 					      O->funs->num_functions
 					      * sizeof(slang_function),
 					      (O->funs->num_functions + 1)
@@ -2119,30 +2123,46 @@ _slang_compile(GLcontext *ctx, struct gl_shader *shader)
     if (!shader->Source)
 	return GL_FALSE;
 
-    ctx->Shader.MemPool = _slang_new_mempool(1024*1024);
-
-    /* XXX temporary hack */
-    if (!shader->Programs) {
-	GLenum progTarget;
-	if (shader->Type == GL_VERTEX_SHADER)
-	    progTarget = GL_VERTEX_PROGRAM_ARB;
-	else
-	    progTarget = GL_FRAGMENT_PROGRAM_ARB;
-	shader->Programs
-	    = (struct gl_program **) malloc(sizeof(struct gl_program*));
-	shader->Programs[0] = ctx->Driver.NewProgram(ctx, progTarget, 1);
-	shader->NumPrograms = 1;
-
-	shader->Programs[0]->Parameters = _mesa_new_parameter_list();
-	shader->Programs[0]->Varying = _mesa_new_parameter_list();
-	shader->Programs[0]->Attributes = _mesa_new_parameter_list();
-    }
-
     slang_info_log_construct(&info_log);
+    ctx->Shader.MemPool = _slang_new_mempool(1024*1024);
+    success = GL_FALSE;
+    if (!ctx->Shader.MemPool) {
+        slang_info_log_memory(&info_log);
+        goto log_result;
+    }
+    {
+        GLuint i;
+        struct gl_program **programs = _slang_allocation_allowed(SLANG_ALLOC_PARSE)
+            ? (struct gl_program **) malloc(sizeof(*programs)) : NULL;
+        struct gl_program *program = NULL;
+        GLenum target = shader->Type == GL_VERTEX_SHADER
+            ? GL_VERTEX_PROGRAM_ARB : GL_FRAGMENT_PROGRAM_ARB;
+        if (programs && _slang_allocation_allowed(SLANG_ALLOC_PARSE))
+            program = ctx->Driver.NewProgram(ctx, target, 1);
+        if (program) {
+            program->Parameters = _mesa_new_parameter_list();
+            program->Varying = _mesa_new_parameter_list();
+            program->Attributes = _mesa_new_parameter_list();
+        }
+        if (!program || !program->Parameters || !program->Varying ||
+            !program->Attributes) {
+            if (program) ctx->Driver.DeleteProgram(ctx, program);
+            free(programs);
+            slang_info_log_memory(&info_log);
+            goto log_result;
+        }
+        programs[0] = program;
+        /* A recompile must not reuse the old varying/attribute layout. */
+        for (i = 0; i < shader->NumPrograms; i++)
+            ctx->Driver.DeleteProgram(ctx, shader->Programs[i]);
+        free(shader->Programs);
+        shader->Programs = programs;
+        shader->NumPrograms = 1;
+    }
     _slang_code_object_ctr(&obj);
-
     success = compile_shader(ctx, &obj, type, &info_log, shader);
-
+    _slang_code_object_dtr(&obj);
+ log_result:
     /* free shader's prev info log */
     if (shader->InfoLog) {
 	free(shader->InfoLog);
@@ -2159,8 +2179,6 @@ _slang_compile(GLcontext *ctx, struct gl_shader *shader)
     }
 
     slang_info_log_destruct(&info_log);
-    _slang_code_object_dtr(&obj);
-
     _slang_delete_mempool((slang_mempool *) ctx->Shader.MemPool);
     ctx->Shader.MemPool = NULL;
 

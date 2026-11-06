@@ -93,6 +93,14 @@ if (OSMESA_TEST_ALLOCATIONS)
   target_compile_definitions(slang_allocation_test PRIVATE GL_DLL_IMPORTS)
   add_test(NAME osmesa_slang_allocation COMMAND slang_allocation_test)
   set_tests_properties(osmesa_slang_allocation PROPERTIES TIMEOUT 180)
+  foreach(stage link frontend)
+    add_executable(slang_${stage}_allocation_test slang_${stage}_allocation_test.c)
+    target_link_libraries(slang_${stage}_allocation_test osmesa ${M_LIBRARY})
+    target_compile_definitions(slang_${stage}_allocation_test PRIVATE GL_DLL_IMPORTS)
+    add_test(NAME osmesa_slang_${stage}_allocation
+      COMMAND slang_${stage}_allocation_test)
+    set_tests_properties(osmesa_slang_${stage}_allocation PROPERTIES TIMEOUT 180)
+  endforeach()
 endif ()
 
 add_executable(hash_walk_test hash_walk_test.c

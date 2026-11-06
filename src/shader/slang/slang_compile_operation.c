@@ -59,7 +59,7 @@ slang_operation_destruct(slang_operation * oper)
 {
     GLuint i;
 
-    for (i = 0; i < oper->num_children; i++)
+    for (i = 0; oper->children && i < oper->num_children; i++)
 	slang_operation_destruct(oper->children + i);
     _slang_free(oper->children);
     slang_variable_scope_destruct(oper->locals);
@@ -137,16 +137,11 @@ slang_operation_new(GLuint count)
     if (ops) {
 	GLuint i;
 	for (i = 0; i < count; i++) {
-	    if (!slang_operation_construct(ops + i)) {
-		// Previously the return value wasn't checked.  Finish the
-		// non-allocation initialization if slang_operation_construct
-		// fails, since that will have the least overall impact on
-		// existing logic flows.  TODO - find out what the behavior
-		// *should* be if slang_operation_construct fails here...
-		slang_operation * oper = (ops+i);
-		oper->fun = NULL;
-		oper->var = NULL;
-	    }
+            if (!slang_operation_construct(ops + i)) {
+                while (i) slang_operation_destruct(ops + --i);
+                _slang_free(ops);
+                return NULL;
+            }
 	}
     }
     return ops;
@@ -168,22 +163,23 @@ slang_operation *
 slang_operation_grow(GLuint *numChildren, slang_operation **children)
 {
     slang_operation *ops;
+    slang_operation newOp;
+
+    if (*numChildren >= UINT_MAX / sizeof(slang_operation) ||
+        !slang_operation_construct(&newOp))
+        return NULL;
 
     ops = (slang_operation *)
 	  _slang_realloc(*children,
 			 *numChildren * sizeof(slang_operation),
 			 (*numChildren + 1) * sizeof(slang_operation));
     if (ops) {
-	slang_operation *newOp = ops + *numChildren;
-	if (!slang_operation_construct(newOp)) {
-	    _slang_free(ops);
-	    *children = NULL;
-	    return NULL;
-	}
+	ops[*numChildren] = newOp;
 	*children = ops;
 	(*numChildren)++;
-	return newOp;
+	return ops + *numChildren - 1;
     }
+    slang_operation_destruct(&newOp);
     return NULL;
 }
 
@@ -215,8 +211,6 @@ slang_operation_insert(GLuint *numElements, slang_operation **array,
 
 	if (!slang_operation_construct(newOp)) {
 	    _slang_free(ops);
-	    *numElements = 0;
-	    *array = NULL;
 	    return NULL;
 	}
 	if (*array)

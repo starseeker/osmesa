@@ -489,7 +489,9 @@ vbo_validate_shaders(GLcontext *ctx)
 	(ctx->FragmentProgram.Enabled && !ctx->FragmentProgram._Enabled)) {
 	return GL_FALSE;
     }
-    if (ctx->Shader.CurrentProgram && !ctx->Shader.CurrentProgram->LinkStatus) {
+    if (ctx->Shader.CurrentProgram &&
+        !ctx->Shader.CurrentProgram->VertexProgram &&
+        !ctx->Shader.CurrentProgram->FragmentProgram) {
 	return GL_FALSE;
     }
     return GL_TRUE;

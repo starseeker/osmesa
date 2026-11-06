@@ -37,6 +37,29 @@
 #include "slang_mem.h"
 
 
+#include "slang_alloc.h"
+
+#ifdef OSMESA_TEST_ALLOCATIONS
+static GLint FailurePhase, FailureIndex = -1, PhaseAllocations;
+PUBLIC void
+_mesa_test_slang_phase_fail_after(GLint phase, GLint allocation)
+{
+    FailurePhase = phase;
+    FailureIndex = allocation;
+    PhaseAllocations = 0;
+}
+PUBLIC GLint
+_mesa_test_slang_phase_allocation_count(void)
+{
+    return PhaseAllocations;
+}
+GLboolean
+_slang_allocation_allowed(enum slang_allocation_phase phase)
+{
+    return FailurePhase != (GLint) phase || PhaseAllocations++ != FailureIndex;
+}
+#endif
+
 #define GRANULARITY 8
 #define ROUND_UP(B)  ( ((B) + (GRANULARITY - 1)) & ~(GRANULARITY - 1) )
 
@@ -55,9 +78,15 @@ struct slang_mempool_ {
 slang_mempool *
 _slang_new_mempool(GLuint initialSize)
 {
-    slang_mempool *pool = (slang_mempool *) calloc(1,sizeof(slang_mempool));
+    slang_mempool *pool;
+    if (initialSize > UINT_MAX - (GRANULARITY - 1))
+        return NULL;
+    initialSize = ROUND_UP(MAX2(initialSize, 1));
+    pool = _slang_allocation_allowed(SLANG_ALLOC_POOL)
+        ? (slang_mempool *) calloc(1, sizeof(slang_mempool)) : NULL;
     if (pool) {
-	pool->Data = (char *) calloc(1,initialSize);
+	pool->Data = _slang_allocation_allowed(SLANG_ALLOC_POOL)
+            ? (char *) calloc(1, initialSize) : NULL;
 	/*printf("ALLOC MEMPOOL %d at %p\n", initialSize, pool->Data);*/
 	if (!pool->Data) {
 	    free(pool);
@@ -127,11 +156,12 @@ _slang_alloc(GLuint bytes)
     GET_CURRENT_CONTEXT(ctx);
     pool = (slang_mempool *) ctx->Shader.MemPool;
 
-    if (bytes == 0)
-	bytes = 1;
+    if (bytes > UINT_MAX - (GRANULARITY - 1))
+        return NULL;
+    bytes = ROUND_UP(MAX2(bytes, 1));
 
     while (pool) {
-	if (pool->Used + bytes <= pool->Size) {
+	if (pool->Used <= pool->Size && bytes <= pool->Size - pool->Used) {
 	    /* found room */
 	    void *addr = (void *)(pool->Data + pool->Used);
 #ifdef DEBUG

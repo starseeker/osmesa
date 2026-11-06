@@ -1181,6 +1181,8 @@ _mesa_link_program(GLcontext *ctx, GLuint program)
 	return;
     }
 
+    if (ctx->Shader.CurrentProgram == shProg)
+        FLUSH_VERTICES(ctx, _NEW_PROGRAM);
     _slang_link(ctx, program, shProg);
 }
 
@@ -1193,14 +1195,6 @@ _mesa_use_program(GLcontext *ctx, GLuint program)
 {
     struct gl_shader_program *shProg;
 
-    if (ctx->Shader.CurrentProgram &&
-	ctx->Shader.CurrentProgram->Name == program) {
-	/* no-op */
-	return;
-    }
-
-    FLUSH_VERTICES(ctx, _NEW_PROGRAM);
-
     if (program) {
 	shProg = _mesa_lookup_shader_program(ctx, program);
 	if (!shProg) {
@@ -1208,10 +1202,18 @@ _mesa_use_program(GLcontext *ctx, GLuint program)
 			"glUseProgramObjectARB(programObj)");
 	    return;
 	}
+        if (!shProg->LinkStatus) {
+            _mesa_error(ctx, GL_INVALID_OPERATION,
+                        "glUseProgramObjectARB(program not linked)");
+            return;
+        }
     } else {
 	shProg = NULL;
     }
 
+    if (ctx->Shader.CurrentProgram == shProg)
+        return;
+    FLUSH_VERTICES(ctx, _NEW_PROGRAM);
     _mesa_reference_shader_program(ctx, &ctx->Shader.CurrentProgram, shProg);
 }
 

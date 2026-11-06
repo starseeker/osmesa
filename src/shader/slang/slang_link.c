@@ -40,6 +40,10 @@
 #include "shader_api.h"
 #include "slang_link.h"
 
+#include "slang_alloc.h"
+
+static void link_error(struct gl_shader_program *, const char *);
+
 
 
 
@@ -49,8 +53,10 @@ link_varying_vars(struct gl_shader_program *shProg, struct gl_program *prog)
     GLuint *map, i, firstVarying, newFile;
     GLbitfield varsWritten, varsRead;
 
-    map = (GLuint *) malloc(prog->Varying->NumParameters * sizeof(GLuint));
-    if (!map)
+    map = prog->Varying->NumParameters &&
+          _slang_allocation_allowed(SLANG_ALLOC_LINK)
+        ? (GLuint *) malloc((size_t) prog->Varying->NumParameters * sizeof(GLuint)) : NULL;
+    if (prog->Varying->NumParameters && !map)
 	return GL_FALSE;
 
     for (i = 0; i < prog->Varying->NumParameters; i++) {
@@ -62,7 +68,7 @@ link_varying_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 	if (j >= 0) {
 	    /* already in list, check size */
 	    if (var->Size != shProg->Varying->Parameters[j].Size) {
-		/* error */
+		link_error(shProg, "Varying declarations have different sizes\n");
 		if (map)
 		    free(map);
 		return GL_FALSE;
@@ -71,7 +77,10 @@ link_varying_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 	    /* not already in linked list */
 	    j = _mesa_add_varying(shProg->Varying, var->Name, var->Size);
 	}
-	ASSERT(j >= 0);
+        if (j < 0) {
+            free(map);
+            return GL_FALSE;
+        }
 
 	map[i] = j;
     }
@@ -102,6 +111,8 @@ link_varying_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 	GLuint j;
 
 	if (inst->DstReg.File == PROGRAM_VARYING) {
+            if ((GLuint) inst->DstReg.Index >= prog->Varying->NumParameters)
+                goto invalid_varying;
 	    inst->DstReg.File = newFile;
 	    inst->DstReg.Index = map[ inst->DstReg.Index ] + firstVarying;
 	    varsWritten |= (1 << inst->DstReg.Index);
@@ -109,6 +120,8 @@ link_varying_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 
 	for (j = 0; j < 3; j++) {
 	    if (inst->SrcReg[j].File == PROGRAM_VARYING) {
+                if ((GLuint) inst->SrcReg[j].Index >= prog->Varying->NumParameters)
+                    goto invalid_varying;
 		inst->SrcReg[j].File = newFile;
 		inst->SrcReg[j].Index = map[ inst->SrcReg[j].Index ] + firstVarying;
 		varsRead |= (1 << inst->SrcReg[j].Index);
@@ -128,6 +141,10 @@ link_varying_vars(struct gl_shader_program *shProg, struct gl_program *prog)
     free(map);
 
     return GL_TRUE;
+ invalid_varying:
+    free(map);
+    link_error(shProg, "Varying register has no matching declaration\n");
+    return GL_FALSE;
 }
 
 
@@ -153,8 +170,10 @@ link_uniform_vars(struct gl_shader_program *shProg, struct gl_program *prog)
     _mesa_print_parameter_list(shProg->Uniforms);
 #endif
 
-    map = (GLuint *) malloc(prog->Parameters->NumParameters * sizeof(GLuint));
-    if (!map)
+    map = prog->Parameters->NumParameters &&
+          _slang_allocation_allowed(SLANG_ALLOC_LINK)
+        ? (GLuint *) malloc((size_t) prog->Parameters->NumParameters * sizeof(GLuint)) : NULL;
+    if (prog->Parameters->NumParameters && !map)
 	return GL_FALSE;
 
     for (i = 0; i < prog->Parameters->NumParameters; /* incr below*/) {
@@ -223,7 +242,10 @@ link_uniform_vars(struct gl_shader_program *shProg, struct gl_program *prog)
 	    }
 	}
 
-	ASSERT(j >= 0);
+        if (j < 0) {
+            free(map);
+            return GL_FALSE;
+        }
 
 	size = p->Size;
 	while (size > 0) {
@@ -302,6 +324,8 @@ _slang_resolve_attributes(struct gl_shader_program *shProg,
 
     if (!shProg->Attributes)
 	shProg->Attributes = _mesa_new_parameter_list();
+    if (!shProg->Attributes)
+        return GL_FALSE;
 
     /* Build a bitmask indicating which attribute indexes have been
      * explicitly bound by the user with glBindAttributeLocation().
@@ -309,7 +333,7 @@ _slang_resolve_attributes(struct gl_shader_program *shProg,
     usedAttributes = 0x0;
     for (i = 0; i < shProg->Attributes->NumParameters; i++) {
 	GLint attr = shProg->Attributes->Parameters[i].StateIndexes[0];
-	usedAttributes |= attr;
+	usedAttributes |= 1u << attr;
     }
 
     /*
@@ -347,7 +371,8 @@ _slang_resolve_attributes(struct gl_shader_program *shProg,
 			/* too many!  XXX record error log */
 			return GL_FALSE;
 		    }
-		    _mesa_add_attribute(shProg->Attributes, name, size, attr);
+                    if (_mesa_add_attribute(shProg->Attributes, name, size, attr) < 0)
+                        return GL_FALSE;
 
 		    /* set the attribute as used */
 		    usedAttributes |= 1<<attr;
@@ -482,7 +507,7 @@ _slang_resolve_samplers(struct gl_shader_program *shProg,
 static struct gl_vertex_program *
 vertex_program(struct gl_program *prog)
 {
-    assert(prog->Target == GL_VERTEX_PROGRAM_ARB);
+    assert(!prog || prog->Target == GL_VERTEX_PROGRAM_ARB);
     return (struct gl_vertex_program *) prog;
 }
 
@@ -491,7 +516,7 @@ vertex_program(struct gl_program *prog)
 static struct gl_fragment_program *
 fragment_program(struct gl_program *prog)
 {
-    assert(prog->Target == GL_FRAGMENT_PROGRAM_ARB);
+    assert(!prog || prog->Target == GL_FRAGMENT_PROGRAM_ARB);
     return (struct gl_fragment_program *) prog;
 }
 
@@ -525,8 +550,8 @@ link_error(struct gl_shader_program *shProg, const char *msg)
  *    src/dst register references so they use the new, linked uniform/
  *    varying storage locations.
  */
-void
-_slang_link(GLcontext *ctx,
+static GLboolean
+link_candidate(GLcontext *ctx,
 	    GLhandleARB programObj,
 	    struct gl_shader_program *shProg)
 {
@@ -534,18 +559,19 @@ _slang_link(GLcontext *ctx,
     const struct gl_fragment_program *fragProg;
     GLuint i;
 
-    _mesa_clear_shader_program_data(ctx, shProg);
 
     /* check that all programs compiled successfully */
     for (i = 0; i < shProg->NumShaders; i++) {
 	if (!shProg->Shaders[i]->CompileStatus) {
 	    link_error(shProg, "linking with uncompiled shader\n");
-	    return;
+	    return GL_FALSE;
 	}
     }
 
     shProg->Uniforms = _mesa_new_parameter_list();
     shProg->Varying = _mesa_new_parameter_list();
+    if (!shProg->Uniforms || !shProg->Varying)
+        goto allocation_failed;
 
     /**
      * Find attached vertex shader, fragment shader
@@ -579,15 +605,18 @@ _slang_link(GLcontext *ctx,
 	shProg->FragmentProgram = NULL;
     }
 
-    if (shProg->VertexProgram)
-	link_varying_vars(shProg, &shProg->VertexProgram->Base);
-    if (shProg->FragmentProgram)
-	link_varying_vars(shProg, &shProg->FragmentProgram->Base);
-
-    if (shProg->VertexProgram)
-	link_uniform_vars(shProg, &shProg->VertexProgram->Base);
-    if (shProg->FragmentProgram)
-	link_uniform_vars(shProg, &shProg->FragmentProgram->Base);
+    if ((vertProg && !shProg->VertexProgram) ||
+        (fragProg && !shProg->FragmentProgram))
+        goto allocation_failed;
+    if ((shProg->VertexProgram &&
+         !link_varying_vars(shProg, &shProg->VertexProgram->Base)) ||
+        (shProg->FragmentProgram &&
+         !link_varying_vars(shProg, &shProg->FragmentProgram->Base)) ||
+        (shProg->VertexProgram &&
+         !link_uniform_vars(shProg, &shProg->VertexProgram->Base)) ||
+        (shProg->FragmentProgram &&
+         !link_uniform_vars(shProg, &shProg->FragmentProgram->Base)))
+        goto allocation_failed;
 
     /* The vertex and fragment programs share a common set of uniforms now */
     if (shProg->VertexProgram) {
@@ -608,9 +637,7 @@ _slang_link(GLcontext *ctx,
 
     if (shProg->VertexProgram) {
 	if (!_slang_resolve_attributes(shProg, &shProg->VertexProgram->Base)) {
-	    /*goto cleanup;*/
-	    _mesa_problem(ctx, "_slang_resolve_attributes() failed");
-	    return;
+            goto allocation_failed;
 	}
     }
 
@@ -621,7 +648,7 @@ _slang_link(GLcontext *ctx,
 	    /* the vertex program did not compute a vertex position */
 	    link_error(shProg,
 		       "gl_Position was not written by vertex shader\n");
-	    return;
+	    return GL_FALSE;
 	}
     }
     if (shProg->FragmentProgram) {
@@ -640,7 +667,7 @@ _slang_link(GLcontext *ctx,
 	if ((varyingRead & varyingWritten) != varyingRead) {
 	    link_error(shProg,
 		       "Fragment program using varying vars not written by vertex shader\n");
-	    return;
+	    return GL_FALSE;
 	}
     }
 
@@ -678,6 +705,53 @@ _slang_link(GLcontext *ctx,
     }
 
     shProg->LinkStatus = (shProg->VertexProgram || shProg->FragmentProgram);
+    return shProg->LinkStatus;
+ allocation_failed:
+    if (!shProg->InfoLog)
+        link_error(shProg, "Out of memory while linking shader program\n");
+    return GL_FALSE;
+}
+
+/* Keep the installed executable and bindings valid until a complete
+ * candidate has linked. Failed relinks only replace status and diagnostics. */
+void
+_slang_link(GLcontext *ctx, GLhandleARB programObj,
+            struct gl_shader_program *shProg)
+{
+    struct gl_shader_program candidate = *shProg;
+    GLboolean success;
+    candidate.VertexProgram = NULL;
+    candidate.FragmentProgram = NULL;
+    candidate.Uniforms = NULL;
+    candidate.Varying = NULL;
+    candidate.InfoLog = NULL;
+    candidate.Attributes = shProg->Attributes
+        ? _mesa_clone_parameter_list(shProg->Attributes)
+        : _mesa_new_parameter_list();
+    if (!candidate.Attributes) {
+        link_error(&candidate, "Out of memory copying attribute bindings\n");
+        success = GL_FALSE;
+    } else {
+        success = link_candidate(ctx, programObj, &candidate);
+    }
+    if (shProg->InfoLog)
+        free(shProg->InfoLog);
+    shProg->InfoLog = candidate.InfoLog;
+    shProg->LinkStatus = success;
+    if (success) {
+        _mesa_clear_shader_program_data(ctx, shProg);
+        if (shProg->Attributes)
+            _mesa_free_parameter_list(shProg->Attributes);
+        shProg->VertexProgram = candidate.VertexProgram;
+        shProg->FragmentProgram = candidate.FragmentProgram;
+        shProg->Uniforms = candidate.Uniforms;
+        shProg->Varying = candidate.Varying;
+        shProg->Attributes = candidate.Attributes;
+    } else {
+        _mesa_clear_shader_program_data(ctx, &candidate);
+        if (candidate.Attributes)
+            _mesa_free_parameter_list(candidate.Attributes);
+    }
 }
 
 

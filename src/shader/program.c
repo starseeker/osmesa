@@ -34,6 +34,7 @@
 #include "hash.h"
 #include "program.h"
 #include "prog_parameter.h"
+#include "slang/slang_alloc.h"
 #include "prog_instruction.h"
 
 
@@ -332,21 +333,27 @@ _mesa_clone_program(GLcontext *ctx, const struct gl_program *prog)
 {
     struct gl_program *clone;
 
-    clone = ctx->Driver.NewProgram(ctx, prog->Target, prog->Id);
+    clone = _slang_allocation_allowed(SLANG_ALLOC_LINK)
+        ? ctx->Driver.NewProgram(ctx, prog->Target, prog->Id) : NULL;
     if (!clone)
 	return NULL;
 
     assert(clone->Target == prog->Target);
-    clone->String = (GLubyte *) _mesa_strdup((char *) prog->String);
+    clone->String = prog->String && _slang_allocation_allowed(SLANG_ALLOC_LINK)
+        ? (GLubyte *) _mesa_strdup((char *) prog->String) : NULL;
+    if (prog->String && !clone->String)
+        goto clone_failed;
     clone->RefCount = 1;
     clone->Format = prog->Format;
-    clone->Instructions = _mesa_alloc_instructions(prog->NumInstructions);
+    clone->Instructions = _slang_allocation_allowed(SLANG_ALLOC_LINK)
+        ? _mesa_alloc_instructions(prog->NumInstructions) : NULL;
     if (!clone->Instructions) {
 	ctx->Driver.DeleteProgram(ctx, clone);
 	return NULL;
     }
     _mesa_copy_instructions(clone->Instructions, prog->Instructions,
 			    prog->NumInstructions);
+    clone->NumInstructions = prog->NumInstructions;
     clone->InputsRead = prog->InputsRead;
     clone->OutputsWritten = prog->OutputsWritten;
     memcpy(clone->TexturesUsed, prog->TexturesUsed, sizeof(prog->TexturesUsed));
@@ -358,6 +365,10 @@ _mesa_clone_program(GLcontext *ctx, const struct gl_program *prog)
 	clone->Varying = _mesa_clone_parameter_list(prog->Varying);
     if (prog->Attributes)
 	clone->Attributes = _mesa_clone_parameter_list(prog->Attributes);
+    if ((prog->Parameters && !clone->Parameters) ||
+        (prog->Varying && !clone->Varying) ||
+        (prog->Attributes && !clone->Attributes))
+        goto clone_failed;
     memcpy(clone->LocalParams, prog->LocalParams, sizeof(clone->LocalParams));
     clone->NumInstructions = prog->NumInstructions;
     clone->NumTemporaries = prog->NumTemporaries;
@@ -397,6 +408,9 @@ _mesa_clone_program(GLcontext *ctx, const struct gl_program *prog)
     }
 
     return clone;
+ clone_failed:
+    ctx->Driver.DeleteProgram(ctx, clone);
+    return NULL;
 }
 
 

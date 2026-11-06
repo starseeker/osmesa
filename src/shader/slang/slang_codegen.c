@@ -49,6 +49,7 @@
 #include "slang_compile.h"
 #include "slang_label.h"
 #include "slang_mem.h"
+#include "slang_alloc.h"
 #include "slang_simplify.h"
 #include "slang_emit.h"
 #include "slang_vartable.h"
@@ -789,11 +790,58 @@ slang_resolve_variable(slang_operation *oper)
 /**
  * Replace particular variables (SLANG_OPER_IDENTIFIER) with new expressions.
  */
+static void *
+inline_array(slang_assemble_ctx *A, GLuint count, size_t size)
+{
+    void *array = count <= UINT_MAX / size &&
+                  _slang_allocation_allowed(SLANG_ALLOC_INLINE)
+        ? _slang_alloc((GLuint) (count * size)) : NULL;
+    if (!array) slang_info_log_memory(A->log);
+    return array;
+}
+static slang_operation *
+inline_operation_new(slang_assemble_ctx *A, GLuint count)
+{
+    slang_operation *op = _slang_allocation_allowed(SLANG_ALLOC_INLINE)
+        ? slang_operation_new(count) : NULL;
+    if (!op) slang_info_log_memory(A->log);
+    return op;
+}
+static GLboolean
+inline_operation_copy(slang_assemble_ctx *A, slang_operation *dst,
+                      const slang_operation *src)
+{
+    if (A->log->error_flag || !_slang_allocation_allowed(SLANG_ALLOC_INLINE) ||
+        !slang_operation_copy(dst, src)) {
+        slang_info_log_memory(A->log);
+        return GL_FALSE;
+    }
+    return GL_TRUE;
+}
+static slang_operation *
+inline_operation_insert(slang_assemble_ctx *A, GLuint *count,
+                        slang_operation **ops, GLuint pos)
+{
+    slang_operation *op = _slang_allocation_allowed(SLANG_ALLOC_INLINE)
+        ? slang_operation_insert(count, ops, pos) : NULL;
+    if (!op) slang_info_log_memory(A->log);
+    return op;
+}
+static slang_variable *
+inline_variable_grow(slang_assemble_ctx *A, slang_variable_scope *scope)
+{
+    slang_variable *v = _slang_allocation_allowed(SLANG_ALLOC_INLINE)
+        ? slang_variable_scope_grow(scope) : NULL;
+    if (!v) slang_info_log_memory(A->log);
+    return v;
+}
+
 static void
 slang_substitute(slang_assemble_ctx *A, slang_operation *oper,
 		 GLuint substCount, slang_variable **substOld,
 		 slang_operation **substNew, GLboolean isLHS)
 {
+    if (A->log->error_flag) return;
     switch (oper->type) {
 	case SLANG_OPER_VARIABLE_DECL: {
 	    slang_variable *v = _slang_locate_variable(oper->locals,
@@ -802,8 +850,9 @@ slang_substitute(slang_assemble_ctx *A, slang_operation *oper,
 	    if (v->initializer && oper->num_children == 0) {
 		/* set child of oper to copy of initializer */
 		oper->num_children = 1;
-		oper->children = slang_operation_new(1);
-		slang_operation_copy(&oper->children[0], v->initializer);
+		oper->children = inline_operation_new(A, 1);
+		if (!oper->children) return;
+		if (!inline_operation_copy(A, &oper->children[0], v->initializer)) return;
 	    }
 	    if (oper->num_children == 1) {
 		/* the initializer */
@@ -841,7 +890,7 @@ slang_substitute(slang_assemble_ctx *A, slang_operation *oper,
 				   (void*) oper);
 			}
 #endif
-			slang_operation_copy(oper, substNew[i]);
+			if (!inline_operation_copy(A, oper, substNew[i])) return;
 			break;
 		    }
 		}
@@ -868,24 +917,27 @@ slang_substitute(slang_assemble_ctx *A, slang_operation *oper,
 		    return;
 		}
 
-		blockOper = slang_operation_new(1);
+		blockOper = inline_operation_new(A, 1);
+		if (!blockOper) return;
 		blockOper->type = SLANG_OPER_BLOCK_NO_NEW_SCOPE;
 		blockOper->num_children = 2;
 		blockOper->locals->outer_scope = oper->locals->outer_scope;
-		blockOper->children = slang_operation_new(2);
+		blockOper->children = inline_operation_new(A, 2);
+		if (!blockOper->children) return;
 		assignOper = blockOper->children + 0;
 		returnOper = blockOper->children + 1;
 
 		assignOper->type = SLANG_OPER_ASSIGN;
 		assignOper->num_children = 2;
 		assignOper->locals->outer_scope = blockOper->locals;
-		assignOper->children = slang_operation_new(2);
+		assignOper->children = inline_operation_new(A, 2);
+		if (!assignOper->children) return;
 		assignOper->children[0].type = SLANG_OPER_IDENTIFIER;
 		assignOper->children[0].a_id = slang_atom_pool_atom(A->atoms, "__retVal");
 		assignOper->children[0].locals->outer_scope = assignOper->locals;
 
-		slang_operation_copy(&assignOper->children[1],
-				     &oper->children[0]);
+		if (!inline_operation_copy(A, &assignOper->children[1],
+				     &oper->children[0])) return;
 
 		returnOper->type = SLANG_OPER_RETURN; /* return w/ no value */
 		assert(returnOper->num_children == 0);
@@ -895,7 +947,7 @@ slang_substitute(slang_assemble_ctx *A, slang_operation *oper,
 				 substCount, substOld, substNew, GL_FALSE);
 
 		/* install new code */
-		slang_operation_copy(oper, blockOper);
+		if (!inline_operation_copy(A, oper, blockOper)) return;
 		slang_operation_destruct(blockOper);
 	    } else {
 		/* check if return value was expected */
@@ -950,7 +1002,7 @@ slang_inline_asm_function(slang_assemble_ctx *A,
 {
     const GLuint numArgs = oper->num_children;
     GLuint i;
-    slang_operation *inlined;
+    slang_operation *inlined = NULL;
     const GLboolean haveRetValue = _slang_function_has_return_value(fun);
     slang_variable **substOld;
     slang_operation **substNew;
@@ -968,17 +1020,19 @@ slang_inline_asm_function(slang_assemble_ctx *A,
      * We'll substitute formal params with actual args in the asm call.
      */
     substOld = (slang_variable **)
-	       _slang_alloc(numArgs * sizeof(slang_variable *));
+	       inline_array(A, numArgs, sizeof(slang_variable *));
     substNew = (slang_operation **)
-	       _slang_alloc(numArgs * sizeof(slang_operation *));
+	       inline_array(A, numArgs, sizeof(slang_operation *));
+    if (!substOld || !substNew) goto inline_failed;
     for (i = 0; i < numArgs; i++) {
 	substOld[i] = fun->parameters->variables[i];
 	substNew[i] = oper->children + i;
     }
 
     /* make a copy of the code to inline */
-    inlined = slang_operation_new(1);
-    slang_operation_copy(inlined, &fun->body->children[0]);
+    inlined = inline_operation_new(A, 1);
+    if (!inlined) goto inline_failed;
+    if (!inline_operation_copy(A, inlined, &fun->body->children[0])) goto inline_failed;
     if (haveRetValue) {
 	/* get rid of the __retVal child */
 	for (i = 0; i < numArgs; i++) {
@@ -990,10 +1044,15 @@ slang_inline_asm_function(slang_assemble_ctx *A,
     /* now do formal->actual substitutions */
     slang_substitute(A, inlined, numArgs, substOld, substNew, GL_FALSE);
 
+    if (A->log->error_flag) goto inline_failed;
     _slang_free(substOld);
     _slang_free(substNew);
 
     return inlined;
+ inline_failed:
+    _slang_free(substOld); _slang_free(substNew);
+    if (inlined) slang_operation_delete(inlined);
+    return NULL;
 }
 
 
@@ -1015,7 +1074,7 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
     const GLuint numArgs = oper->num_children;
     const GLuint totalArgs = numArgs + haveRetValue;
     slang_operation *args = oper->children;
-    slang_operation *inlined, *top;
+    slang_operation *inlined, *top = NULL;
     slang_variable **substOld;
     slang_operation **substNew;
     GLuint substCount, numCopyIn, i;
@@ -1030,11 +1089,13 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
 
     /* allocate temporary arrays */
     paramMode = (ParamMode *)
-		_slang_alloc(totalArgs * sizeof(ParamMode));
+		inline_array(A, totalArgs, sizeof(ParamMode));
     substOld = (slang_variable **)
-	       _slang_alloc(totalArgs * sizeof(slang_variable *));
+	       inline_array(A, totalArgs, sizeof(slang_variable *));
     substNew = (slang_operation **)
-	       _slang_alloc(totalArgs * sizeof(slang_operation *));
+	       inline_array(A, totalArgs, sizeof(slang_operation *));
+
+    if (!paramMode || !substOld || !substNew) goto inline_failed;
 
 #if 0
     printf("Inline call to %s  (total vars=%d  nparams=%d)\n",
@@ -1052,14 +1113,17 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
 	slang_operation *declOper = NULL;
 	slang_variable *resultVar;
 
-	commaSeq = slang_operation_new(1);
+	commaSeq = inline_operation_new(A, 1);
+	if (!commaSeq) goto inline_failed;
 	commaSeq->type = SLANG_OPER_SEQUENCE;
 	assert(commaSeq->locals);
 	commaSeq->locals->outer_scope = oper->locals->outer_scope;
 	commaSeq->num_children = 3;
-	commaSeq->children = slang_operation_new(3);
+	commaSeq->children = inline_operation_new(A, 3);
+	if (!commaSeq->children) goto inline_failed;
 	/* allocate the return var */
-	resultVar = slang_variable_scope_grow(commaSeq->locals);
+	resultVar = inline_variable_grow(A, commaSeq->locals);
+	if (!resultVar) goto inline_failed;
 	/*
 	printf("Alloc __resultTmp in scope %p for retval of calling %s\n",
 	       (void*)commaSeq->locals, (char *) fun->header.a_name);
@@ -1087,7 +1151,8 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
 
 	top = commaSeq;
     } else {
-	top = inlined = slang_operation_new(1);
+	top = inlined = inline_operation_new(A, 1);
+	if (!inlined) goto inline_failed;
 	/* XXXX this may be inappropriate!!!! */
 	inlined->locals->outer_scope = oper->locals->outer_scope;
     }
@@ -1149,7 +1214,7 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
     }
 
     /* actual code inlining: */
-    slang_operation_copy(inlined, fun->body);
+    if (!inline_operation_copy(A, inlined, fun->body)) goto inline_failed;
 
     /*** XXX review this */
     assert(inlined->type == SLANG_OPER_BLOCK_NO_NEW_SCOPE);
@@ -1172,6 +1237,8 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
     printf("=============================================================\n");
 #endif
 
+    if (A->log->error_flag) goto inline_failed;
+
     /* New prolog statements: (inserted before the inlined code)
      * Copy the 'in' arguments.
      */
@@ -1180,9 +1247,10 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
 	if (paramMode[i] == COPY_IN) {
 	    slang_variable *p = fun->parameters->variables[i];
 	    /* declare parameter 'p' */
-	    slang_operation *decl = slang_operation_insert(&inlined->num_children,
+	    slang_operation *decl = inline_operation_insert(A, &inlined->num_children,
 				    &inlined->children,
 				    numCopyIn);
+	    if (!decl) goto inline_failed;
 	    /*
 	    printf("COPY_IN %s from expr\n", (char*)p->a_name);
 	    */
@@ -1191,10 +1259,11 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
 	    decl->locals->outer_scope = inlined->locals;
 	    decl->a_id = p->a_name;
 	    decl->num_children = 1;
-	    decl->children = slang_operation_new(1);
+	    decl->children = inline_operation_new(A, 1);
+	    if (!decl->children) goto inline_failed;
 
 	    /* child[0] is the var's initializer */
-	    slang_operation_copy(&decl->children[0], args + i);
+	    if (!inline_operation_copy(A, &decl->children[0], args + i)) goto inline_failed;
 
 	    numCopyIn++;
 	}
@@ -1205,9 +1274,10 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
      * 2. Copy the 'out' parameter vars
      */
     {
-	slang_operation *lab = slang_operation_insert(&inlined->num_children,
+	slang_operation *lab = inline_operation_insert(A, &inlined->num_children,
 			       &inlined->children,
 			       inlined->num_children);
+	if (!lab) goto inline_failed;
 	lab->type = SLANG_OPER_LABEL;
 	lab->label = A->curFuncEndLabel;
     }
@@ -1217,13 +1287,15 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
 	    const slang_variable *p = fun->parameters->variables[i];
 	    /* actualCallVar = outParam */
 	    /*if (i > 0 || !haveRetValue)*/
-	    slang_operation *ass = slang_operation_insert(&inlined->num_children,
+	    slang_operation *ass = inline_operation_insert(A, &inlined->num_children,
 				   &inlined->children,
 				   inlined->num_children);
+	    if (!ass) goto inline_failed;
 	    ass->type = SLANG_OPER_ASSIGN;
 	    ass->num_children = 2;
 	    ass->locals->outer_scope = inlined->locals;
-	    ass->children = slang_operation_new(2);
+	    ass->children = inline_operation_new(A, 2);
+	    if (!ass->children) goto inline_failed;
 	    ass->children[0] = args[i]; /*XXX copy */
 	    ass->children[1].type = SLANG_OPER_IDENTIFIER;
 	    ass->children[1].a_id = p->a_name;
@@ -1245,7 +1317,16 @@ slang_inline_function_call(slang_assemble_ctx * A, slang_function *fun,
     /* pop */
     A->CurFunction = prevFunction;
 
+    if (A->log->error_flag) {
+        if (top) slang_operation_delete(top);
+        return NULL;
+    }
     return top;
+ inline_failed:
+    A->CurFunction = prevFunction;
+    _slang_free(paramMode); _slang_free(substOld); _slang_free(substNew);
+    if (top) slang_operation_delete(top);
+    return NULL;
 }
 
 
@@ -1261,7 +1342,11 @@ _slang_gen_function_call(slang_assemble_ctx *A, slang_function *fun,
     prevFuncEndLabel = A->curFuncEndLabel;
     sprintf(name, "__endOfFunc_%s_", (char *) fun->header.a_name);
     A->curFuncEndLabel = _slang_label_new(name);
-    assert(A->curFuncEndLabel);
+    if (!A->curFuncEndLabel) {
+        A->curFuncEndLabel = prevFuncEndLabel;
+        slang_info_log_memory(A->log);
+        return NULL;
+    }
 
     if (slang_is_asm_function(fun) && !dest) {
 	/* assemble assembly function - tree style */
@@ -1292,11 +1377,19 @@ _slang_gen_function_call(slang_assemble_ctx *A, slang_function *fun,
 	    callOper->type = SLANG_OPER_INLINED_CALL;
 	    callOper->fun = fun;
 	    callOper->label = _slang_label_new_unique((char*) fun->header.a_name);
+            if (!callOper->label) {
+                slang_info_log_memory(A->log);
+                slang_operation_delete(inlined);
+                A->curFuncEndLabel = prevFuncEndLabel;
+                return NULL;
+            }
 	}
     }
 
-    if (!inlined)
+    if (!inlined) {
+        A->curFuncEndLabel = prevFuncEndLabel;
 	return NULL;
+    }
 
     /* Replace the function call with the inlined block */
     slang_operation_destruct(oper);
@@ -2655,6 +2748,7 @@ done:
 static slang_ir_node *
 _slang_gen_operation(slang_assemble_ctx * A, slang_operation *oper)
 {
+    if (A->log->error_flag) return NULL;
     switch (oper->type) {
 	case SLANG_OPER_BLOCK_NEW_SCOPE: {
 	    slang_ir_node *n;

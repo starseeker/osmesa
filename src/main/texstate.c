@@ -2643,7 +2643,8 @@ update_texture_state(GLcontext *ctx)
     struct gl_vertex_program *vprog = NULL;
 
     if (ctx->Shader.CurrentProgram &&
-	ctx->Shader.CurrentProgram->LinkStatus) {
+        (ctx->Shader.CurrentProgram->VertexProgram ||
+         ctx->Shader.CurrentProgram->FragmentProgram)) {
 	fprog = ctx->Shader.CurrentProgram->FragmentProgram;
 	vprog = ctx->Shader.CurrentProgram->VertexProgram;
     } else {

@@ -76,8 +76,7 @@ _mesa_align_malloc(size_t bytes, unsigned long alignment)
 #if defined(HAVE_POSIX_MEMALIGN)
     void *mem;
 
-    (void) posix_memalign(& mem, alignment, bytes);
-    return mem;
+    return posix_memalign(&mem, alignment, bytes) == 0 ? mem : NULL;
 #elif defined(_WIN32) && defined(_MSC_VER)
     return _aligned_malloc(bytes, alignment);
 #else
@@ -85,6 +84,9 @@ _mesa_align_malloc(size_t bytes, unsigned long alignment)
 
     ASSERT(alignment > 0);
 
+    if (alignment > SIZE_MAX - sizeof(void *) ||
+        bytes > SIZE_MAX - alignment - sizeof(void *))
+        return NULL;
     ptr = (uintptr_t) malloc(bytes + alignment + sizeof(void *));
     if (!ptr)
 	return NULL;

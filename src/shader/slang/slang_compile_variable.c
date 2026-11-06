@@ -234,20 +234,25 @@ slang_variable *
 slang_variable_scope_grow(slang_variable_scope *scope)
 {
     const int n = scope->num_variables;
-    scope->variables = (slang_variable **)
+    slang_variable **variables;
+    slang_variable *variable;
+    if (n < 0 || (GLuint) n >= UINT_MAX / sizeof(*variables))
+        return NULL;
+    variable = slang_variable_new();
+    if (!variable)
+        return NULL;
+    variables = (slang_variable **)
 		       _slang_realloc(scope->variables,
 				      n * sizeof(slang_variable *),
 				      (n + 1) * sizeof(slang_variable *));
-    if (!scope->variables)
+    if (!variables) {
+        slang_variable_delete(variable);
 	return NULL;
-
-    scope->num_variables++;
-
-    scope->variables[n] = slang_variable_new();
-    if (!scope->variables[n])
-	return NULL;
-
-    return scope->variables[n];
+    }
+    variables[n] = variable;
+    scope->variables = variables;
+    scope->num_variables = n + 1;
+    return variable;
 }
 
 

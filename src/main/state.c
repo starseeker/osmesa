@@ -981,7 +981,7 @@ update_program(GLcontext *ctx)
 
     ctx->FragmentProgram._Current = NULL;
 
-    if (shProg && shProg->LinkStatus) {
+    if (shProg && (shProg->VertexProgram || shProg->FragmentProgram)) {
 	/* Use shader programs */
 	/* XXX this isn't quite right, since we may have either a vertex
 	 * _or_ fragment shader (not always both).
