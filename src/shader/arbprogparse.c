@@ -1451,10 +1451,15 @@ generic_attrib_check(struct var_cache *vc_head)
     curr = vc_head;
     while (curr) {
 	if (curr->type == vt_attrib) {
+	    GLuint attr = curr->attrib_binding;
+	    if (curr->attrib_is_generic && attr != 0)
+		attr -= VERT_ATTRIB_GENERIC0;
+	    if (attr >= MAX_VERTEX_PROGRAM_ATTRIBS)
+		return 1;
 	    if (curr->attrib_is_generic)
-		genericAttrib[ curr->attrib_binding ] = GL_TRUE;
+		genericAttrib[attr] = GL_TRUE;
 	    else
-		explicitAttrib[ curr->attrib_binding ] = GL_TRUE;
+		explicitAttrib[attr] = GL_TRUE;
 	}
 
 	curr = curr->next;
