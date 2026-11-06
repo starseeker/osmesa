@@ -109,12 +109,12 @@ if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../audit/mesa-history-probe.c)
       srgb-enable-restore depth-bounds-restore degrees asin macro-simple srgb
       continue-nested continue-do break-else half-float-store
       blit-nearest-flip blit-linear-flip transform-flags
-      shader-destroy texture-q-derivative)
+      shader-destroy texture-q-derivative matrix-padding)
     add_test(NAME osmesa_history_${case} COMMAND mesa_history_test ${case})
     set_tests_properties(osmesa_history_${case} PROPERTIES TIMEOUT 15)
   endforeach()
   foreach(case normal-matrix texture-matrix macro continue continue-nested
-      continue-do break-else atan rgb-alpha struct-single)
+      continue-do break-else atan rgb-alpha struct-single matrix-padding)
     add_test(NAME osmesa_history_scalar_${case} COMMAND mesa_history_test ${case})
     set_tests_properties(osmesa_history_scalar_${case} PROPERTIES
       ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1" TIMEOUT 15)

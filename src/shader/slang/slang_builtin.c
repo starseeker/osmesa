@@ -315,14 +315,15 @@ lookup_statevar(const char *var, GLint index1, GLint index2, const char *field,
 	for (j = 0; j < 4; j++) {
 	    tokens[2] = tokens[3] = (gl_state_index)j; /* jth row of matrix */
 	    pos[j] = _mesa_add_state_reference(paramList, tokens);
-	    assert(pos[j] >= 0);
-	    ASSERT(pos[j] >= 0);
+	    if (pos[j] < 0)
+	        return -1;
 	}
-	return pos[0] + index1;
+	/* An unindexed matrix denotes the first column, not the register
+	 * preceding it. Indexed references still select their column. */
+	return pos[0] + (index1 >= 0 ? index1 : 0);
     } else {
 	/* allocate a single register */
 	GLint pos = _mesa_add_state_reference(paramList, tokens);
-	ASSERT(pos >= 0);
 	return pos;
     }
 }
