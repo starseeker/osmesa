@@ -1,0 +1,413 @@
+Post-7.0.4 Mesa history audit
+===========================
+
+Reviewed 2026-11-06 against osmesa bfa90de454a7bf59b6ad4e9aad967771d5aa8cbe.
+
+There are additional applicable fixes. Nineteen fix groups below have concrete
+reproductions, including three sanitizer-confirmed memory errors. Two findings
+also concern past backports: the small-struct fix was subsequently overwritten,
+and the RGB-alpha backport uses float alpha in a byte-valued channel.
+
+This audit changes production code only to link libosmesa to Threads::Threads.
+The rendering fixes described below remain recommendations, not applied fixes.
+
+Scope and method
+----------------
+
+Upstream repository: https://gitlab.freedesktop.org/mesa/mesa.git
+Local history-only clone: /tmp/osmesa-mesa-upstream (no checkout required).
+Refs examined:
+
+  main:  e6dd90e0e2beb4745376eba2b65fdb21db72983f (2026-11-06)
+  amber: 027ccc89b2ab83fdb9dbc42c9f5a31c175c7f554 (2024-04-23)
+  mesa-21.3.0: 9a33ae946792f6ce5765b662d253b5e1915f349d
+
+Classic OSMesa was retired for Mesa 21.0; swrast/TNL survived until the
+libmesa_classic deletion for Mesa 22.0. Slang moved from shader/slang to
+src/mesa/slang in June 2010 and was removed in August 2010. All these paths
+were considered, together with the surviving main, math, program, VBO, and
+GL dispatch histories. Later Gallium/LLVM/NIR implementations are not equivalent
+to this fork's span rasterizer, slang compiler, or program interpreter.
+
+Primary removal references:
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/ee802372180a2b4460cc7abb53438e45c6b6f1e4
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/e030d5ba8ac321b4d75587d72a0a381bb906d70e
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/284ce20901b0c2cfab1d952cc129b8f3cd068f12
+
+Screening used 1,904 specialized-path history entries and 14,879 core-path
+entries, with an additional pass through the relocated slang history. The
+search starts in June 2007 to include fixes developed before the 7.0.4 release
+but absent from its maintenance branch. A release date alone does not establish
+whether a fix is missing. 1,836 selected patch bodies were retrieved and
+compared mechanically, then promising changes were inspected against current
+functions, types, history, and public-API probes. The selected patches emphasize
+old-code correctness fixes and later crash and memory-handling fixes, not new GL features.
+
+The accompanying TSV is the curated disposition list. It deliberately excludes
+the hundreds of unreviewed text matches from the mechanical screening: matching
+an old hunk does not establish a current bug. The audit is a prioritized
+backport review, not an exhaustive conformance or a proof of complete API correctness.
+Unreproduced candidates are explicitly separated below.
+
+Highest-priority reproduced findings
+-----------------------------------
+
+F01. Generic ARB vertex attributes overwrite the parser's stack.
+  src/shader/arbprogparse.c:1439, generic_attrib_check().
+  The internal register for vertex.attrib[15] is 31, but genericAttrib has 16
+  elements. The public ARB program probe crashes; UBSan reports index 31 in
+  GLboolean[16], and ASan reports a one-byte stack-buffer write at line 1455.
+  Apply the generic-to-array index conversion from upstream fa92756400cc.
+  Probe: arb-attrib.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/fa92756400ccfbb3f0201df634feb45ab4f98352
+
+F02. Scalar integer material calls can overread the stack.
+  src/main/api_loopback.c:852, loopback_Materiali().
+  The scalar's address is passed to a vector consumer. glMateriali(GL_FRONT,
+  GL_AMBIENT, 1) produces an ASan four-byte stack-buffer read past p through
+  vbo_Materialfv(). This particular scalar/vector pname combination should
+  ideally be rejected; upstream's minimum fix supplies sufficiently large
+  storage. Do not copy its uninitialized extra components as a design goal.
+  Probe: material-scalar; requires ASan to reliably diagnose the overread.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/c2dfff280ba7d0857e350581496daa17cccacb84
+
+F03. Smoothed shader lines crash when texture coordinates exist without a texture.
+  src/swrast/s_aalinetemp.h:223.
+  A shader can pass/read gl_TexCoord[0] with texturing disabled. The AA line
+  setup dereferences the null Texture.Unit[u]._Current. Both the ordinary
+  binary and ASan crash; the latter identifies aa_tex_rgba_line at line 223.
+  Upstream's 2018 null-object guard directly concerns the retained code.
+  Probe: aa-no-texture.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/90b189e5d2c6ee0408db6a34af0b97ee373a7590
+
+F04. The single-float-struct register allocation fix was lost.
+  src/shader/slang/slang_codegen.c:288, _slang_sizeof_type_specifier().
+  ca03e881a8d8 was imported as a7aaeeb, but 386164c replaced the size==1
+  padding branch in 2021. A local struct containing one float aliases another
+  scalar temporary: expected RGBA 64,128,191,255 becomes 128,128,255,255.
+  Restoring minimum struct size 2 in an isolated /tmp source copy makes the
+  exact probe pass. This is still relevant after our recent uniform-struct
+  changes: the reproduction uses a local struct, not a uniform struct.
+  Probe: struct-single.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/ca03e881a8d8fa3e36a601238559c20311373633
+
+F05. An existing upstream alpha backport needs adaptation to GLchan.
+  src/swrast/s_texfilter.c:1321, opt_sample_rgb_2d().
+  Local 3c0574b copied upstream's alpha=1.0F, but this function still returns
+  byte-valued GLchan colors. Sampling an RGB texture yields 200,100,50,1
+  instead of 200,100,50,255. Use the channel's opaque maximum here; the
+  upstream float literal is not an opaque byte alpha.
+  Probe: rgb-alpha; fails with both fast and scalar program execution.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/6a0255122a7d7c0aa09bceacda90a5cea67d5ee2
+
+F06. Half-float conversion currently performs numeric casts instead of bit copies.
+  src/main/imports.c:563 and :662, _mesa_float_to_half/_mesa_half_to_float.
+  The 2021 refresh changed bit reinterpretations into ordinary numeric casts.
+  Uploading half floats 1,0.5,0.25,1 into RGBA32F and reading floats produces
+  approximately 1.06535e9,1.05696e9,1.04858e9,1.06535e9.
+  Upstream c36d1aacf4c7 supplies the appropriate alias-safe bit reinterpretation
+  approach. Adapt it to both functions; preserving our numeric casts would
+  leave the bug even if other upstream hunks were applied.
+  Probe: half-float.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/c36d1aacf4c70d76165c91cd7048c0f9f43b8571
+
+Other reproduced fixes
+----------------------
+
+F07. gl_NormalMatrix selects the wrong state matrix.
+  src/shader/slang/slang_builtin.c:83.
+  STATE_MATRIX_TRANSPOSE should be STATE_MATRIX_INVERSE in this lookup, which
+  already compensates for the program register layout's transpose convention.
+  Scaling modelview by 2,4,8 yields white instead of diagonal values encoded
+  as RGBA 128,64,32,255. This affects lighting under nonuniform transforms.
+  Probe: normal-matrix.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/b928d18398330d862ab162f687e224b93932824c
+
+F08. Two-dimensional gl_TextureMatrix indexing mixes matrix and column indices.
+  src/shader/slang/slang_builtin.c:115 and _slang_alloc_statevar().
+  gl_TextureMatrix[1][2] with texture unit 1 scaled by 5,6,7 produces
+  26,0,0,255 instead of 0,0,179,255. This is separate from our 2026 lookup
+  and gl_TextureMatrix[n] compilation fixes.
+  Probe: texture-matrix.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/abdb0fdcc05eb9ec87b3d5a3226c3c190e1fbbcd
+
+F09. Nested parentheses break function-like GLSL macro arguments.
+  src/shader/slang/slang_preprocess.c, expand_symbol().
+  SECOND(vec2(0.0,1.0),1.0) fails compilation, whereas SECOND(0.0,1.0)
+  compiles and renders correctly. The scanner needs to track nesting before
+  treating a comma or closing parenthesis as an argument separator.
+  Probes: macro and the passing macro-simple control.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/a795e79f87909f687dba9ddd09c5bc46cc6e9228
+
+F10. continue in a GLSL for loop skips the increment expression.
+  src/shader/slang/slang_codegen.c, _slang_gen_for/_slang_gen_continue/_slang_gen_if.
+  The four-iteration probe hits the interpreter's infinite-loop limit rather
+  than producing 0.5. Adapt the upstream loop-context handling together with
+  its follow-ups; the first commit is not a self-contained modern replacement.
+  Also inspect 16dc993d4f01 for conditional break/continue with an else branch.
+  Probe: continue; also fails with the fast program VM disabled.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/2102e301a7f218c26878deaed2d94c15cd53f292
+
+F11. atan(0,-1) returns zero instead of pi.
+  src/shader/slang/library/slang_common_builtin_gc.h (generated builtin data).
+  The 2010 fix is in src/mesa/slang, after the directory move. The old formula
+  multiplies pi by sign(y), which is zero at y=0.
+  Probe: atan, encoding atan(0,-1)/pi; gets black instead of white.
+  Restore/update the builtin source and regenerate the matching data, or use
+  an equivalent reviewed compiler lowering. This fork does not retain the
+  original .gc source and generation workflow, so this is not a header hunk
+  that can safely be cherry-picked by itself.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/3d038a3ed2d8325c4b826f13b62398b3ed33f3ba
+
+F12. General floating-point blending uses unpopulated scratch arrays.
+  src/swrast/s_blend.c:855, blend_general().
+  The GL_FLOAT branch must pass its actual src/dst arguments to the float
+  blender. It currently passes zeroed rgbaF/destF, populated only by the
+  byte/ushort conversion branches. Constant-color 50/50 blending returns
+  source RGB 0.8,0.6,0.4 instead of 0.5,0.5,0.5 in the observed run; the scratch arrays contain conversion data only for byte/ushort inputs.
+  Probe: float-blend, using an OSMesa GL_FLOAT color buffer.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/145f5f60f19574e06c536c102bec0cfd6320606d
+
+F13. Cube-map direction ties can select a non-major axis.
+  src/swrast/s_texfilter.c:2008, choose_cube_face().
+  Direction (1,1,0) falls through to a Z face because both major-axis tests
+  use strict greater-than comparisons. The probe returns blue/Z instead of
+  a tied X or Y face. Upstream changes the comparisons to include equality.
+  Probe: cube-tie.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/d504a7669d7b71229c2d15503a095d71ee1584e6
+
+F14. Stretched framebuffer blits sample at pixel edges instead of centers.
+  src/swrast/s_blit.c, nearest row/column calculations and linear resampling.
+  Stretching red values [0,100,200] from three pixels to two gives nearest
+  [0,100] instead of [0,200], and linear [0,150] instead of [25,175].
+  Adapt the coordinate arithmetic to our older GetRow/PutRow implementation;
+  later upstream renderbuffer mapping machinery is unnecessary here.
+  Probes: blit-nearest and blit-linear.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/547a418888c455a3f5158c147a155292f398ea34
+
+F15. glPopAttrib(GL_TRANSFORM_BIT) restores every clip plane from bit 1.
+  src/main/attrib.c:1250.
+  The loop uses 1<<1 instead of 1<<i. A saved enabled plane 0 becomes disabled.
+  Probe: clip-restore.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/d82876e850960eb5e3799c4ab02b618c4b548fd8
+
+F16. Immediate material setters omit face and shininess validation.
+  src/vbo/vbo_attrib_tmp.h:441, TAG(Materialfv).
+  An invalid face returns no error instead of GL_INVALID_ENUM. Shininess 129
+  returns no error instead of GL_INVALID_VALUE. Both are exercised separately.
+  Probes: material-face and material-shininess.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/a11b4c1e7aa0958e6128bbfae2173e289b2cce8f
+
+F17. BufferData rejects replacement of a currently mapped buffer.
+  src/main/bufferobj.c, _mesa_BufferDataARB().
+  This operation should unmap/replace the old storage; it currently reports
+  GL_INVALID_OPERATION. This is distinct from our recent realloc/VBO fixes.
+  Probe: buffer-replace.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/75e3ccf6a5b639834bcda0ff6f9035b148fca8f1
+
+F18. Texture attribute restoration omits depth/shadow parameters.
+  src/main/attrib.c, pop_texture_group().
+  GL_TEXTURE_COMPARE_MODE, GL_TEXTURE_COMPARE_FUNC, and GL_DEPTH_TEXTURE_MODE
+  remain at their changed values after glPopAttrib(GL_TEXTURE_BIT).
+  Probe: depth-texture-restore.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/608c3d2083be9de1eadac6dad67cd571888ca5d7
+
+F19. Attribute restoration omits two retained extension states.
+  src/main/attrib.c, pop_enable_group() and GL_DEPTH_BUFFER_BIT restoration.
+  GL_ENABLE_BIT does not restore FRAMEBUFFER_SRGB, although the recently added
+  GL_COLOR_BUFFER_BIT restoration does. Depth-buffer attribute restoration
+  also omits depth-bounds enable and min/max. Each failure is reproduced.
+  Probes: srgb-enable-restore and depth-bounds-restore.
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/4bbd12036819ed6a2d0993c437e0c02bf0c92b0b
+  https://gitlab.freedesktop.org/mesa/mesa/-/commit/4dd72fe70d6800525302c734d161be411ed9f7e0
+
+Source-confirmed omissions needing focused tests or adaptation
+-------------------------------------------------------------
+
+These are additional review candidates, not included in the reproduced count.
+Their pre-fix logic remains, but this audit has not established every triggering
+public-API path on every supported configuration.
+
+S01. Generic span clipping still has the mask-only left clipping and conditional
+  polygon clipping preceding 6a3004b9ae58, f25e1007c2da, and a61dce363929.
+  Our 73e7bfd protects optimized OSMesa spans; it does not replace this generic
+  path. Review color/depth/stencil reads, precomputed attribute arrays, and
+  scissoring together. A correct port must advance interpolation and move
+  populated arrays consistently; use overlap-safe array movement. Do not copy
+  an intermediate upstream clipping fix without its corrections.
+
+S02. fetch_texel_deriv() passes texdy[2] as dq/dy where texdy[3] is required.
+  src/swrast/s_fragprog.c:88; upstream ad935c3f4708. Our perspective-derivative
+  and fast-interpreter work does not change this texture LOD callback typo.
+
+S03. Backface specular conversion still uses UNCLAMPED_FLOAT_TO_RGB_CHAN for
+  SS_SPEC although the SWvertex secondary attribute is float-valued.
+  src/swrast_setup/ss_triangle.c:169; upstream 64e32ffb6e7d. Audit two-sided
+  lighting, separate specular color, and the downstream secondary-color type.
+
+S04. Slang instruction growth and parser cleanup retain incomplete OOM paths.
+  src/shader/slang/slang_emit.c, new_instruction() and its consumers:
+  83760d961fba; src/shader/slang/slang_compile.c, parse_function():
+  359a58230e06. Our recent attrib/mipmap allocation fixes do not cover these.
+  A port should preserve old allocation ownership on realloc failure as well
+  as checking the result and propagating the compile error.
+
+S05. save_Lightfv() tests the OPCODE_LIGHT enum instead of the allocated node.
+  src/main/dlist.c:1999; upstream 525145a9f696. The condition is always true,
+  so the allocation-failure path can dereference null. Needs OOM injection.
+
+S06. Image addressing uses GLint for row/image sizes and accumulated offsets.
+  src/main/image.c:600; upstream 6510e0734563. Large pixel-store row lengths
+  and image heights can overflow before pointer arithmetic on a 64-bit host.
+  Adapt pointer-sized checked arithmetic, including the bitmap branch and
+  caller validation; merely changing one declaration is not a full audit.
+
+S07. HashFindFreeKeyBlock() calls locking HashLookup() while holding the same
+  mutex; HashWalk() runs callbacks under its table mutex and advances through
+  entry after a callback that may delete it. Upstream 038d2607ab75 and
+  deff09921563 separate these concerns. The public high-texture-name probe
+  returned normally on this FreeBSD host, so a hang was NOT reproduced here.
+  Retained recursive locking still merits a platform-specific review.
+
+S08. Thread promotion still resets global dispatch/context pointers while
+  another thread can test/read them, and first-use transition state lacks the
+  synchronization in upstream 17090cf3efb0. Our recent thread test and Windows
+  support fix different issues. Assess explicit TLS or a synchronized
+  transition; the old upstream patch's non-atomic flag is not a complete
+  modern C memory-model solution by itself. No race reproduction in this audit.
+
+S09. The byte color mask is read by casting its address to GLuint*.
+  src/swrast/s_masking.c:61; upstream a1e9b72102f2 uses memcpy. This is still
+  relevant to portable alias-safe C even though upstream later indexed masks
+  per draw buffer and our current mask is a single vector.
+
+S10. _mesa_lookup_parameter_constant() returns -1 from a GLboolean function
+  without setting posOut when list is null. Upstream 128237927d6f returns
+  GL_FALSE and sets the output. The current caller normally supplies a list,
+  so treat this as defensive correctness, not a reproduced rendering bug.
+
+S11. Noncontiguous/indexed VBO splitting: db0eb3a437fb changes preserved
+  pre-fix logic in vbo_split_inplace.c. The recent high-start VBO test passes,
+  but does not cover large split index buffers or separated primitive ranges.
+  The upstream port is structural and needs dedicated split-boundary tests.
+
+Disposition of the eight explicitly recorded Mesa backports
+---------------------------------------------------------
+
+  d0a1206 / 8da09e6924ca: original loop-limit hunk was overwritten in 386164c.
+    Current generic_array and VertexAttrib are both VERT_ATTRIB_MAX sized;
+    this is not the original 16-element destination overflow. No blind reapply.
+  894d9c8 / 1c3f7ab74ce4: the exact sizing hunk was overwritten, but current
+    vtx arrays and inputs use VBO_ATTRIB_MAX=44, exceeding VERT_ATTRIB_MAX=32.
+    The old undersized-array premise no longer holds.
+  cdef483 / 54b0ed836001: exact evaluator hunks were overwritten. Current
+    evaluator arrays have 32 entries and the generic-first setters preserve
+    an already selected map, so the old bounds/priority fix cannot be judged
+    by textual hunk presence alone. No demonstrated regression here.
+  a7aaeeb / ca03e881a8d8: overwritten in 386164c; current local-struct failure
+    confirmed and an isolated restoration fixes the probe (F04).
+  26651b3 / 8c7135ee14fb: protection against duplicate affine texturing remains
+    as savedTexEnable and temporary _EnabledUnits suppression/restoration.
+  4bce39f / 37a64baea87c: the no-depth-buffer stencil guard remains.
+  b81b936 / ef3f7e61b314: machine now lives inside a calloc-initialized pipeline
+    stage, preserving initial zeroing through a different lifetime design.
+  3c0574b / 6a0255122a7d: present, but wrong alpha domain (F05).
+
+Examples ruled out or not recommended as direct backports
+-------------------------------------------------------
+
+  - 082cde143b88 and a9997657b9d6: vector degrees and vec4 asin probes pass.
+    Their old commit dates/titles alone would have produced false positives.
+  - dcf571aff9de: rectangle sampler missing-break fix concerns a later switch;
+    our function uses an if/else chain, with no such fall-through.
+  - d1214cca084f: no-color-buffer blit early return is already absent here.
+  - b70b48624911: srcWidth-sized direct memcpy belongs to later mapped-buffer
+    blitting; our PutRow already uses dstWidth. F14 still applies separately.
+  - 431b458f24f0: later MapRenderbuffer failure cleanup does not exist in our
+    older GetRow/PutRow blitter.
+  - b841c2756e6d: per-draw-buffer mask conversion does not directly apply to
+    our single ColorMask vector.
+  - 973988ab8dd4: Z32-normalized depth-bounds scaling fix follows upstream's
+    depth storage changes. Our depth values use the retained native range;
+    copying that conversion would be inappropriate.
+  - 51f52edaf186: _slang_lookup_constant already uses an enlarged result array.
+  - d03053688f73: our sRGB red-texture sampling control passes; storage layout
+    differs from upstream's RGB888/BGR premise. No component swap suggested.
+  - cb3dad8ca4d1, 0191b067568b, e6b723ccce0e: fixes for later lazy-MVP and
+    matrix-stack/identity optimizations absent from this tree.
+  - 884cf1d39e57 (2026): different shader/ARB union representation, including
+    modern driver storage and bindless fields absent from our program type.
+  - c04631b06dae (2026): line-loop lowering for drivers without native line
+    loops and later VBO marker machinery; no direct corresponding code here.
+  - Removed x86 assembly/JIT paths, GLX/DRI/window drivers, Gallium, NIR,
+    transform feedback, array textures, compute, shader caches, and glthread
+    command queues require no backports merely because their logs mention
+    swrast, shaders, buffers, or OSMesa. Retained GLSL and TNL paths still do.
+
+Reproduction and validation
+---------------------------
+
+Files beside this report:
+  mesa-history-probe.c        Public-API diagnostics; not added to CTest.
+  run-mesa-history-probes.py  Runs each probe separately, limits runtime and
+                             output, and disables crash core files.
+  mesa-history-results.txt    Output from the final ordinary build run.
+  mesa-history-triage.tsv     Full commit IDs, dispositions, and evidence.
+
+From the repository root, for the default mangled build on this POSIX host:
+
+  cmake --build .build -j 6
+  cc -DUSE_MGL_NAMESPACE -Iinclude audit/mesa-history-probe.c \
+    -L.build/src "-Wl,-rpath,$PWD/.build/src" -losmesa -lm \
+    -o /tmp/osmesa-history-probe
+  python3 audit/run-mesa-history-probes.py /tmp/osmesa-history-probe
+  python3 audit/run-mesa-history-probes.py /tmp/osmesa-history-probe \
+    --scalar normal-matrix texture-matrix macro continue atan rgb-alpha
+
+The diagnostics intentionally return nonzero for known defects and may crash.
+Use the runner, which executes each in its own process. They are an audit aid,
+not an enabled regression suite asserting the current bugs as desired behavior.
+The material-scalar diagnostic can return zero without instrumentation even
+though it reads beyond its scalar; its evidence comes from ASan.
+
+Sanitizer configuration used:
+
+  cmake -S . -B /tmp/osmesa-audit-asan -G Ninja \
+    -DOSMESA_BUILD_EXAMPLES=OFF -DOSMESA_FAST=OFF -DCMAKE_BUILD_TYPE=Debug \
+    '-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer -g' \
+    '-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined -pthread'
+  cmake --build /tmp/osmesa-audit-asan -j 6
+  cc -fsanitize=address,undefined -g -DUSE_MGL_NAMESPACE -Iinclude \
+    audit/mesa-history-probe.c -L/tmp/osmesa-audit-asan/src \
+    -Wl,-rpath,/tmp/osmesa-audit-asan/src -losmesa -lm \
+    -o /tmp/osmesa-history-probe-asan
+  ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1 \
+    python3 audit/run-mesa-history-probes.py /tmp/osmesa-history-probe-asan \
+    arb-attrib material-scalar aa-no-texture
+
+Leak checking was disabled to focus the sanitizer run on invalid accesses.
+Additional UBSan diagnostics in retained TNL bit shifts and null-base offsetof
+style expressions were observed; they are not folded into the three findings
+above or claimed as newly mapped upstream fixes.
+
+Results: 26 ordinary-build diagnostic cases, with 21 failures, four passing
+controls, and the instrumentation-dependent material-scalar case returning
+normally. ASan confirms the three access/crash findings. Grouping the paired
+diagnostics yields 19 reproduced fix groups. Selected shader failures
+also persist with OSMESA_DISABLE_FAST_PROGRAM_VM=1. Restoring just the small-
+struct padding in /tmp/osmesa-audit-verify-source makes struct-single pass.
+
+The production thread-link change makes libosmesa carry its own libthr
+dependency on FreeBSD. Both existing CTests now pass, including lighting_reuse
+which failed thread-local initialization before the link change. gl2_ext_test
+and vbo_range_test also pass. Windows and other hosts were not executed.
+
+Suggested implementation order
+------------------------------
+
+Start with F01-F06: memory errors, lost struct padding, the misadapted alpha
+backport, and half-float bit conversion. Then fix the short matrix, cube-map,
+blend, and state-restoration changes with the supplied probes as regressions.
+Treat loop lowering, builtin regeneration, generic clipping, and VBO splitting
+as separate changes with their own focused tests. Preserve this fork's current
+types and public ABI rather than importing later Mesa's architecture wholesale.

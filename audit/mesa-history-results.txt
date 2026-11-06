@@ -1,0 +1,64 @@
+arb-attrib: exit=-10
+material-scalar: exit=0
+material-scalar: error=0x0
+aa-no-texture: exit=-11
+struct-single: exit=1
+struct-single: rgba=128,128,255,255 expected=64,128,191,255
+rgb-alpha: exit=1
+rgb-alpha: rgba=200,100,50,1 expected=200,100,50,255
+normal-matrix: exit=1
+normal-matrix: rgba=255,255,255,255 expected=128,64,32,255
+texture-matrix: exit=1
+texture-matrix: rgba=26,0,0,255 expected=0,0,179,255
+macro: exit=1
+compile failed: Error: 2001: Invalid external declaration.
+continue: exit=1
+continue: rgba=0,0,0,0 expected=128,128,128,255
+Mesa 7.0.4 implementation error: Infinite loop detected in fragment program
+Please report at bugzilla.freedesktop.org
+Mesa 7.0.4 implementation error: Infinite loop detected in fragment program
+Please report at bugzilla.freedesktop.org
+Mesa 7.0.4 implementation error: Infinite loop detected in fragment program
+Please report at bugzilla.freedesktop.org
+Mesa 7.0.4 implementation error: Infinite loop detected in fragment program
+Please report at bugzilla.freedesktop.org
+Mesa 7.0.4 implementation error: Infinite loop detected in fragment program
+Please report at bugzilla.freedesktop.org
+Mesa 7.0.4 implementation error: Infinite loop detected in fragment program
+Please report at bugzilla.freedesktop.org
+[stderr: 116 further lines omitted]
+atan: exit=1
+atan: rgba=0,0,0,0 expected=255,255,255,255
+half-float: exit=1
+half-float: rgba=1.06535e+09,1.05696e+09,1.04858e+09,1.06535e+09 expected=1,0.5,0.25,1
+float-blend: exit=1
+float-blend: rgba=0.8,0.6,0.4,1 expected=0.5,0.5,0.5,1
+cube-tie: exit=1
+cube-tie: rgba=0,0,255,255 expected=red or green (never blue)
+blit-nearest: exit=1
+blit-nearest: red=0,100 expected=0,200
+blit-linear: exit=1
+blit-linear: red=0,150 expected=25,175
+clip-restore: exit=1
+clip-restore: plane0=0 plane1=0 expected=1,0
+material-face: exit=1
+material-face: error=0x0 expected=0x500
+material-shininess: exit=1
+material-shininess: error=0x0 expected=0x501
+buffer-replace: exit=1
+buffer-replace: error=0x502 expected=0
+depth-texture-restore: exit=1
+depth-texture-restore: mode=0x884e func=0x204 depth=0x1906 expected=0,0x203,0x1909
+srgb-enable-restore: exit=1
+srgb-enable-restore: enabled=0 expected=1
+depth-bounds-restore: exit=1
+depth-bounds-restore: enabled=0 bounds=0.3,0.7 expected=1 0.2,0.8
+degrees: exit=0
+degrees: rgba=255,255,255,255 expected=255,255,255,255
+asin: exit=0
+asin: rgba=85,85,85,85 expected=85,85,85,85
+macro-simple: exit=0
+macro-simple: rgba=255,255,255,255 expected=255,255,255,255
+srgb: exit=0
+srgb: rgba=255,0,0,255 expected=255,0,0,255
+21 diagnostic(s) failed
