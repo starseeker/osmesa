@@ -209,3 +209,10 @@ passing the suite does not establish full shadow-map shader support.
 
 The separate concurrent-render/stress executable was not part of this run.
 The OSMesa context/thread and hash concurrency regressions did run.
+
+Subsequent follow-up
+--------------------
+
+See mesa-continuing-fixes.txt for the approved CI, compiler frontend/linker,
+shared-buffer lifetime, and built-in uniform structure follow-ups. That
+report records the later test results, including Obol concurrency.

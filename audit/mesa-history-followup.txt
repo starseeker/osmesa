@@ -262,3 +262,10 @@ The priorities identified at this stage were generic span clipping,
 slang emitter allocation-error propagation, and stride-helper/caller review.
 They are now implemented; see mesa-larger-fixes.txt. Neither report claims
 exhaustive OpenGL conformance or reproduction of every later Mesa change.
+
+Subsequent follow-up
+--------------------
+
+See mesa-continuing-fixes.txt for the approved CI, compiler frontend/linker,
+shared-buffer lifetime, and built-in uniform structure follow-ups. That
+report records the later test results, including Obol concurrency.

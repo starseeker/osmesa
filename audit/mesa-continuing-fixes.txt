@@ -1,0 +1,168 @@
+Further OSMesa bug-fix follow-up, 2026-11-06
+==========================================
+
+This records the four approved follow-ups to mesa-larger-fixes.txt:
+CI execution, compiler allocation failures, shared-object lifetime, and
+built-in GLSL structure fields. These are ordinary renderer/compiler bug
+fixes. The earlier reports retain the upstream history and triage record.
+
+Commits
+-------
+
+  73f27d0  Run regression and allocation-failure tests in CI
+  a5ddbf3  Preserve compiler state across allocation failures and failed relinks
+  36d379b  Keep built-in uniform structures in state-variable storage
+  8ecb430  Keep shared buffer references and reused names independent
+
+CI
+--
+
+The existing Windows, Linux and macOS jobs now run CTest in both symbol
+naming configurations. Windows examples copy their matching DLL beside
+the executable. A new Linux Clang/GCC matrix runs ASan, UBSan, allocation
+failure tests and LeakSanitizer, also with both symbol naming settings.
+
+All three workflow files parse, and every job contains a CTest step.
+Hosted CI jobs were not executed from this workspace. In particular,
+Windows behavior and Linux leak checking remain to be verified there.
+
+Compiler allocation and relink behavior
+--------------------------------------
+
+Parameter growth builds new arrays and owned names before publishing
+changes. Any failed step leaves old counts, arrays and names usable.
+Cloning propagates allocation failures and preserves state flags and
+attribute binding indexes. The aligned allocator now checks the return
+from posix_memalign and rejects overflowing fallback allocation sizes.
+
+Parser expression/structure growth retains old pointers on failure.
+Operation and variable-scope construction does not publish partial
+entries. Inlining checks its arrays, operation copies/inserts and local
+variables, propagates diagnostics, and restores the calling context.
+Pool creation is checked before parsing, and pool sizing/alignment avoids
+unsigned wrap. A failed pool extension leaves previous pool data intact.
+
+The linker checks clone and merge failures and builds a candidate before
+publishing it. Failed relinks leave the currently installed executable
+and uniform values intact. Rendering selects that retained executable
+independently of the latest link status. Linking the current program
+flushes pending work and invalidates cached program state; an unlinked
+program cannot subsequently be installed with glUseProgram.
+
+This also exposed an attribute mask error: an attribute number was ORed
+into a mask instead of its bit. Explicit bindings now reserve their real
+positions, including after cloning. Recompilation starts with fresh
+parameter/varying layouts. A varying register without a corresponding
+declaration is rejected before indexing its map; this does not implement
+support for varying arrays, which the retained compiler does not lay out
+correctly in the regression case.
+
+Only OSMESA_TEST_ALLOCATIONS builds contain the new serial-process test
+controls. The frontend tests compile small shaders with structures,
+user calls, inout parameters and built-in functions. They fail selected
+parser/inliner allocation boundaries, check status/diagnostics, and retry
+the same shader. Pool tests fail creation and extension, check old data,
+and retry with a few hundred bytes. Parameter tests cover both spare
+capacity and growth, including failed owned-name allocations.
+
+The relink regression fails all 41 selected link allocations. It clears
+the framebuffer before every draw and verifies newly rendered pixels,
+old uniform values, preserved attribute bindings, and successful retries.
+It also checks rejection of an inconsistent varying layout and rebinding
+an unsuccessfully linked program.
+
+Coverage is deliberately stated as selected boundaries, rather than
+every allocator call throughout the compiler or library. In particular,
+the synthetic pool test does not demonstrate that every compiler caller
+handles an arena extension failure. No system memory exhaustion, process
+memory cap, or machine-wide memory-pressure test was used.
+
+Built-in uniform structures
+---------------------------
+
+A fragment shader reading gl_FrontMaterial.diffuse previously failed with
+"uniform structure member ... has no storage". The user-uniform structure
+flattening path had also captured built-in state structures. Flattened
+names are now attached only to PROGRAM_UNIFORM storage, preserving the
+existing lazy PROGRAM_STATE_VAR field lookup for built-ins.
+
+The regression covers front/back diffuse colors, shininess, light-model
+ambient and scene colors, indexed light sources and material/light
+products. A nested user uniform is mixed with built-in state as a control.
+It compiles both vertex and fragment uses and updates state between draws:
+40 checked draws in each of the normal and scalar VM modes.
+
+Shared objects and client state
+-------------------------------
+
+The bounded shared-context regression reproduced a name-reuse error:
+one context deleted a buffer while another retained it in a vertex
+pointer, then created a replacement with the same numeric name. Releasing
+the old vertex pointer removed the replacement's hash-table entry.
+
+Only explicit deletion now removes a buffer name. Reference release frees
+an object when its count reaches zero without touching the namespace.
+Buffer counts use a per-object mutex in binding, vertex pointers, deletion
+and client-state snapshots. Buffer lookup obtains its binding reference
+before releasing the shared-state mutex. Binding a reused name resolves
+the current object instead of returning early on a numeric name match.
+
+Client-state push no longer duplicates binding references. Pop transfers
+saved object references directly, including deleted objects whose names
+have been reused, instead of looking them up again by name. Array state
+is released on the object being restored before its snapshot is copied.
+
+The test uses two 4x4 contexts, a 16-byte buffer and a one-pixel texture.
+It verifies retained data after synchronized deletion/name reuse, then
+runs 200 binding/client-state cycles per thread on immutable shared data.
+It separately saves all four buffer targets, deletes and reuses their
+name, and checks that pop restores the old data while a subsequent bind
+selects the replacement. Test builds also check that only the namespace
+reference remains after both threads finish, catching excess references
+even on this host without LeakSanitizer. The texture lifetime/name-reuse check passes
+through the existing texture reference path.
+
+This does not claim all GL object families or unsynchronized application
+mutations are covered. Buffer and texture table lookup still has different
+ownership contracts; a table lock alone never makes a returned object
+live indefinitely. The existing internal hash walk and context/thread
+regressions remain active. ThreadSanitizer was not run on this host.
+
+Validation
+----------
+
+FreeBSD 15.1, Clang. Builds used one job per build; at most two local
+compilations overlapped. CTests ran serially. Sanitizer quarantine was
+limited to 16 MB. No memory limits or global machine settings changed;
+core dumps were disabled only in test subprocesses.
+
+  Normal OSMesa:       58/58 CTests passed.
+  ASan/UBSan:          61/61 CTests passed (81.52 seconds).
+  Emitter failures:    483 failure/recovery pairs passed.
+  Frontend failures:   132 parser/inliner/pool failure/retry pairs passed.
+  Linker failures:     41 failure/retry pairs with rendered pixels passed.
+  Obol rendering:     475 passed, six skipped, no failures.
+  Obol concurrent:    Three cases passed, no failures.
+  Extra executables:  gl2_ext_test and vbo_range_test passed.
+
+LeakSanitizer is unavailable on this FreeBSD runtime. Local sanitizer
+results do not establish leak freedom. New Linux CI enables leak checks.
+Normal dynamic exports were checked and contain none of the optional
+test hooks. The test-only final reference-count assertion was then enabled
+and checked in a separate ASan/UBSan shared-object run; it also passed.
+
+Obol is pinned to 3f3df2e70d9bec0bbebdf4e443af5770e1d186a1 and uses
+this workspace's shared library. The configuration is recorded in
+mesa-larger-fixes.txt. Build the additional bounded concurrent executable:
+
+  cmake --build /tmp/osmesa-obol-build \
+    --target obol_concurrent_render_tests -j1
+  LD_LIBRARY_PATH="$PWD/.build/src:/tmp/osmesa-obol-build/lib" \
+    ctest --test-dir /tmp/osmesa-obol-build \
+    -R '^obol_(render_tests|concurrent_render_tests)$' -j1 -V
+
+The rendering executable ran 481 cases from 73 suites in 15.60 seconds;
+475 passed and six skipped. The skipped contracts/reference images remain
+3D texture updates, bump mapping and shadows. They are explicit backend
+skips, and passing the suite does not establish full shadow support.
+The separate concurrent executable passed its three cases in 0.30 seconds.
