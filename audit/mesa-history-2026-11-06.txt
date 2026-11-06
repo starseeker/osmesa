@@ -8,8 +8,9 @@ reproductions, including three sanitizer-confirmed memory errors. Two findings
 also concern past backports: the small-struct fix was subsequently overwritten,
 and the RGB-alpha backport uses float alpha in a byte-valued channel.
 
-This audit changes production code only to link libosmesa to Threads::Threads.
-The rendering fixes described below remain recommendations, not applied fixes.
+This file records the initial findings against the baseline above. The known
+fixes have since been applied and committed. See mesa-history-followup.txt for
+commit mappings, deeper candidate review, current tests, and remaining work.
 
 Scope and method
 ----------------
@@ -240,10 +241,10 @@ S02. fetch_texel_deriv() passes texdy[2] as dq/dy where texdy[3] is required.
   src/swrast/s_fragprog.c:88; upstream ad935c3f4708. Our perspective-derivative
   and fast-interpreter work does not change this texture LOD callback typo.
 
-S03. Backface specular conversion still uses UNCLAMPED_FLOAT_TO_RGB_CHAN for
-  SS_SPEC although the SWvertex secondary attribute is float-valued.
-  src/swrast_setup/ss_triangle.c:169; upstream 64e32ffb6e7d. Audit two-sided
-  lighting, separate specular color, and the downstream secondary-color type.
+S03. Backface specular conversion uses UNCLAMPED_FLOAT_TO_RGB_CHAN for
+  SS_SPEC. The follow-up type audit ruled this candidate out: the destination
+  SWvertex.specular is GLchan[4], so conversion to channel values is correct.
+  Upstream 64e32ffb6e7d concerns a float-valued destination absent here.
 
 S04. Slang instruction growth and parser cleanup retain incomplete OOM paths.
   src/shader/slang/slang_emit.c, new_instruction() and its consumers:
@@ -262,12 +263,13 @@ S06. Image addressing uses GLint for row/image sizes and accumulated offsets.
   Adapt pointer-sized checked arithmetic, including the bitmap branch and
   caller validation; merely changing one declaration is not a full audit.
 
-S07. HashFindFreeKeyBlock() calls locking HashLookup() while holding the same
-  mutex; HashWalk() runs callbacks under its table mutex and advances through
-  entry after a callback that may delete it. Upstream 038d2607ab75 and
-  deff09921563 separate these concerns. The public high-texture-name probe
-  returned normally on this FreeBSD host, so a hang was NOT reproduced here.
-  Retained recursive locking still merits a platform-specific review.
+S07. The baseline HashLookup() does not lock, so the recursive free-key
+  deadlock in upstream 038d2607ab75 is absent. However, callers do not all
+  serialize lookup against mutation. The follow-up applies a locked public
+  lookup and private unlocked helper for the already-locked free-key search.
+  HashWalk() also runs callbacks under the table mutex and advances through
+  entries they may delete. This was reproduced and fixed; see the follow-up
+  for the adaptation of deff09921563 and the callback regression.
 
 S08. Thread promotion still resets global dispatch/context pointers while
   another thread can test/read them, and first-use transition state lacks the
@@ -348,10 +350,10 @@ Reproduction and validation
 ---------------------------
 
 Files beside this report:
-  mesa-history-probe.c        Public-API diagnostics; not added to CTest.
+  mesa-history-probe.c        Public-API diagnostics; now also run by CTest.
   run-mesa-history-probes.py  Runs each probe separately, limits runtime and
                              output, and disables crash core files.
-  mesa-history-results.txt    Output from the final ordinary build run.
+  mesa-history-results.txt    Preserved output from the initial baseline run.
   mesa-history-triage.tsv     Full commit IDs, dispositions, and evidence.
 
 From the repository root, for the default mangled build on this POSIX host:
@@ -364,11 +366,11 @@ From the repository root, for the default mangled build on this POSIX host:
   python3 audit/run-mesa-history-probes.py /tmp/osmesa-history-probe \
     --scalar normal-matrix texture-matrix macro continue atan rgb-alpha
 
-The diagnostics intentionally return nonzero for known defects and may crash.
-Use the runner, which executes each in its own process. They are an audit aid,
-not an enabled regression suite asserting the current bugs as desired behavior.
-The material-scalar diagnostic can return zero without instrumentation even
-though it reads beyond its scalar; its evidence comes from ASan.
+On the original baseline these diagnostics returned nonzero or crashed for
+known defects. The current versions assert the repaired behavior and are
+registered with CTest. Use the runner to isolate each diagnostic process.
+The original material-scalar diagnostic could return zero despite the
+overread; the current version requires the correct GL_INVALID_ENUM result.
 
 Sanitizer configuration used:
 

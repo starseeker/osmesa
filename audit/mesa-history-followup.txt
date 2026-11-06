@@ -1,0 +1,259 @@
+Mesa history fixes and candidate follow-up, 2026-11-06
+====================================================
+
+This follows mesa-history-2026-11-06.txt, which records the original
+findings against bfa90de. All nineteen reproduced fix groups F01-F19
+have now been repaired. The triage TSV has current dispositions; the
+original results file remains a record of the baseline failures.
+
+Applied known fixes
+-------------------
+
+  24b721c  Link libosmesa to Threads::Threads. FreeBSD's libc thread
+           stubs were insufficient for the existing context tests.
+  36e043c  F01: normalize generic ARB attribute indices for alias checks.
+  c6fccf1  F02/F16: validate scalar/vector material calls and shininess.
+  03c0647  F03: allow smoothed shader lines without a bound texture.
+  c597efb  F06: restore bit-preserving half-float conversions.
+  20a14b2  F05/F13: use opaque byte alpha; resolve cube-axis ties.
+  b37fbbb  F07/F08: correct normal and texture matrix state lookups.
+  0133492  F09: parse nested parentheses in macro arguments.
+  89a34bf  F15/F18/F19: restore clip, transform, texture, sRGB, and
+           depth-bounds attribute state.
+  8c0125e  F17: unmap old buffer storage before BufferData replacement.
+  d4d781c  F12: blend the active floating-point span storage.
+  d91c44e  F14: sample stretched blits at pixel centers and clamp edges.
+  d218bb8  F04/F10: restore minimum local-struct size; emit loop tails
+           before conditional continue and preserve break-with-else.
+  5f00725  F11: restore reproducible builtin source/generation and fix
+           atan(0,-1). See tools/README.txt for regeneration.
+
+Additional fixes discovered while checking the repairs:
+
+  93888ed, ec63f9d: preserve unclamped half-float RGBA and luminance
+           values on readback. Negative values were being discarded.
+  9e6be21: use unsigned shifts for vertex attribute bit 31 and standard
+           offsetof for software vertices. UBSan identified both
+           signed-shift and null-base member-address operations.
+  475128f: register and strengthen the history regression tests.
+
+Candidate review
+----------------
+
+S01. Generic span clipping: still warrants a coordinated adaptation.
+
+  The retained clip_span() masks fragments to the left without advancing
+  the span's origin. This is sufficient for masked writes, but does not
+  automatically protect a depth/color read that obtains the whole row
+  before applying that mask. The optimized OSMesa span guard is a separate
+  path. Polygon clipping is also still conditional on CLIP_BIT.
+
+  Mesa 6a3004b9ae58, f25e1007c2da, and a61dce363929 should be considered
+  together. Later span layouts differ from ours: this fork has legacy
+  interpolants, byte/short color unions, and populated attribute arrays.
+  Moving x/end alone would change attribute alignment and interpolation.
+  A useful follow-up is a direct generic-span test covering left/right
+  clipping, prepopulated arrays, depth bounds, stencil, and scissoring,
+  followed by consistent adjustment of arrays and interpolants.
+
+  No broad clipping port has been made on the strength of text matches
+  alone. A public-API failure in this generic path remains unestablished.
+
+S02. Fragment texture derivative: applied in 5569357.
+
+  dq/dy now uses texdy[3], matching the Q coordinate and texdx[3]. This
+  directly adapts ad935c3f4708. The projective mipmap probe is a passing
+  control, not a claim of independently reproducing this callback typo;
+  the GLSL projection path can already divide the coordinates earlier.
+
+S03. Backface specular conversion: not applicable to the retained type.
+
+  The initial description of the destination as float-valued was wrong.
+  SWvertex.specular in src/swrast/swrast.h is GLchan[4]. SS_SPEC converts
+  float lighting values to that channel representation, as it should.
+  Upstream 64e32ffb6e7d fixes a later float-valued destination.
+
+  Replacing our conversion with COPY_4V would neither improve precision
+  nor preserve the representation. Float secondary colors would require
+  coordinated changes to vertex layout, emit formats, backface save and
+  restore, interpolation, and rasterizer consumers. That could be a
+  separate precision project if required; it is not a missing bug fix.
+
+S04. Slang allocation failures: parser repair applied; emitter work remains.
+
+  b66e994 adapts 359a58230e06: realloc writes a temporary pointer, so the
+  original function array and count remain valid for cleanup on failure.
+
+  The instruction emitter needs more than the single null check in
+  83760d961fba. new_instruction() loses the old array pointer, increments
+  the count, and initializes the result without checking allocation.
+  Its callers commonly dereference the result immediately. Subroutine
+  growth/resolution also has unchecked allocation paths, and
+  _slang_emit_code() currently reports success unconditionally.
+
+  A complete adaptation needs retained allocation ownership, a failure
+  state propagated through recursive emitters, checked subroutine
+  resolution, a failed compile result, and allocation-fault injection.
+  Adding a null return in the allocator alone would move the crash into
+  its callers. That larger change has not been represented as completed.
+
+S05. Display-list light allocation: applied in 898a4be.
+
+  save_Lightfv now tests the allocated Node pointer, not OPCODE_LIGHT.
+  This is the direct 525145a9f696 fix. The branch error is source-confirmed;
+  no allocation-fault injector was added for it.
+
+S06. Image addressing: pointer-width fix applied in fbaa467.
+
+  This adapts 6510e0734563 to _mesa_image_address(), including its bitmap
+  branch and skip-plus-coordinate additions. The direct diagnostic
+  reserves virtual address space without accessing it. The old RGBA
+  row calculation reports signed overflow and returns offset zero for
+  a four-gigabyte stride. The repaired RGBA and bitmap cases both return
+  4294967296 and pass UBSan.
+
+  This does not establish correctness of every image size: separate
+  _mesa_image_row_stride/_mesa_image_image_stride helpers still return
+  GLint, callers retain narrower variables, and products beyond the
+  pointer range require validation rather than just wider arithmetic.
+  Those are further image-transfer work, not reasons to drop this fix.
+
+S07. Hash lookup and callback walking: adapted in 342ee24.
+
+  The baseline lookup was unlocked, so the specific nested free-key
+  deadlock did not exist. However, callers in texture, buffer, and shader
+  APIs do not all take a common outer lock before lookup. Concurrent
+  insert/remove already locks the table; unprotected traversal was an
+  omission, not a reason to preserve unlocked public lookup.
+
+  The public lookup now locks while traversing. A private unlocked helper
+  serves the already-locked free-key search, adapting 038d2607ab75 without
+  introducing recursive locking. First-entry and free-key results are
+  captured before unlocking. A lookup lock protects entries during the
+  search; object reference ownership after return remains with callers.
+
+  Callback removal reproduced an ASan use-after-free in the original
+  HashWalk. The walk now uses a separate mutex and calls callbacks outside
+  the table mutex. Rather than save an entry pointer across callbacks, it
+  selects successive keys under the table lock. This also handles a
+  callback deleting another entry in the same bucket, which can occur
+  when freeing a program's attached deleted shader. It extends the idea
+  in deff09921563, whose saved-next pointer handles only current removal.
+
+  Walking in key order uses no allocation during context cleanup. Its
+  cost is quadratic within a collision chain. This is acceptable for the
+  retained cleanup use; unusually long chains could justify an alternate
+  traversal representation later. The walk does not provide ownership
+  against independent concurrent destruction of user objects.
+
+S08. Thread promotion: adapted in 3b1c454.
+
+  TSD keys and first-thread detection initialize under one mutex. Threaded
+  mode is published atomically, both context/dispatch getters consult it,
+  and promotion retains the original global pointers. This avoids the
+  old test-then-read of a pointer another thread clears. Setters retain
+  each thread's binding in TSD before the promoted path needs it.
+
+  This follows the concern in 17090cf3efb0 with current synchronization.
+  The concurrent context test now checks distinct viewport bindings while
+  the worker repeatedly rebinds. It passes on FreeBSD. It is a stress
+  regression, not a race-detector proof; Windows was not executed here.
+
+S09. Color-mask aliasing: adapted in 031cd8d.
+
+  memcpy replaces incompatible GLuint-pointer reads of the byte mask,
+  including the related reads in raster flags and span dispatch. The
+  representation and mask values are unchanged. This is a suitable
+  adaptation of a1e9b72102f2 to our single draw-buffer mask.
+
+S10. Null constant list: applied in 0832f2b.
+
+  Following 128237927d6f, null-list lookup returns GL_FALSE and sets
+  posOut to -1. Ordinary shader compilation supplies a list; this is a
+  defined failure result rather than a demonstrated rendering regression.
+
+S11. Structural VBO splitting: no current trigger found.
+
+  db0eb3a437fb addresses indexed in-place splitting and batches containing
+  noncontiguous primitive ranges. _tnl_draw_prims is the retained split
+  caller. It sets max_indices to UINT_MAX; oversized vertex ranges with
+  indices use vbo_split_copy. The index-count-limit branch leading to
+  problematic indexed in-place splitting cannot be selected by that limit.
+
+  _mesa_MultiDrawArraysEXT dispatches each range as a separate DrawArrays
+  call, and saved/immediate generated primitive batches are contiguous.
+  No current public path supplying the problematic noncontiguous batch
+  was found. The existing large-start VBO regression passes, but is not
+  claimed to cover every hypothetical internal splitter input.
+
+  A port becomes relevant if we batch separated multidraw ranges, impose
+  a finite index limit, or add another splitter client. There is no
+  demonstrated current benefit from copying that structural patch now.
+
+Other rejected direct ports
+---------------------------
+
+The triage TSV records full hashes and source URLs for these groups.
+
+  Already working or equivalent: vector degrees and vec4 asin, redundant
+  affine texturing protection, no-depth stencil guard, initial program
+  machine zeroing, enlarged slang constant-result arrays, no-color-buffer
+  depth/stencil blits, and attribute-stack underflow bookkeeping. These
+  do not need alternate implementations merely to resemble upstream.
+
+  Different representations: rectangle-coordinate if/else versus later
+  switch fall-through, native versus later normalized depth storage,
+  single versus per-buffer masks, and sRGB storage component order. The
+  corresponding old failure premise is absent or the current control
+  passes. If those representations change, reconsider the relevant fix.
+
+  Removed or unimplemented mechanisms: mapped-renderbuffer blit cleanup,
+  later lazy-MVP and matrix identity optimizations, shader/ARB storage
+  unions and bindless fields, lowered line-loop marker machinery, GLES
+  mapbuffer defaults, assembly/JIT paths, and other drivers/Gallium/NIR.
+  Their patches are strictly irrelevant to the current mechanisms.
+
+  Overwritten old VBO/evaluator hunks: inspect present array sizes and
+  priority rules rather than reapply smaller bounds from older layouts.
+  Current sizes and ordering cover those original premises. The lost
+  local-struct fix was different: it had a present reproduction and was
+  restored as F04.
+
+Validation and reproduction
+---------------------------
+
+On the available FreeBSD 15.1 host:
+
+  cmake --build .build -j4
+  ctest --test-dir .build --output-on-failure
+
+All 48 CTests pass: 35 history cases, ten scalar-program-VM cases, the
+two existing context/lighting cases, and the standalone hash regression.
+gl2_ext_test reports All tests PASSED. vbo_range_test passes its
+54,253,944-byte retained VBO draw with range [1496982,1496984).
+
+All 35 history cases also pass against the AddressSanitizer/UBSan build
+with ASAN_OPTIONS=detect_leaks=0 and UBSAN_OPTIONS=halt_on_error=1.
+Leak checking was not part of this run. The standalone hash regression
+passes ASan, including concurrent lookup and callback removal. The
+concurrent lookup stress is not claimed as a deterministic reproduction
+of the original unlocked traversal race.
+
+For the standalone image-address diagnostic on this Clang/lld POSIX host:
+
+  cc -O1 -fvisibility=hidden -fsanitize=undefined \
+    -ffunction-sections -fdata-sections -DUSE_MGL_NAMESPACE \
+    -Iinclude -Isrc -Isrc/main -Isrc/glapi \
+    audit/image-address-probe.c src/main/image.c \
+    -Wl,--gc-sections -lm -o /tmp/osmesa-image-address-test
+  /tmp/osmesa-image-address-test
+
+Visibility and section collection isolate the actual image-address code
+from the unused image conversion functions and their dependencies. The
+diagnostic needs a 64-bit POSIX host with mmap; it is kept separate from
+the portable CTest set.
+
+Remaining priorities are generic span clipping, complete slang emitter
+allocation-error propagation, and the wider stride-helper/caller review.
+These are bounded follow-up tasks; the report does not claim exhaustive
+OpenGL conformance or that every later Mesa change has been reproduced.
