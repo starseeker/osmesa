@@ -1,0 +1,211 @@
+Larger Mesa follow-up fixes, 2026-11-06
+======================================
+
+The three approved follow-up areas from mesa-history-followup.txt are
+implemented and committed. This work started after 5f55584; the earlier
+report remains the record of the initial fixes and candidate review.
+
+Commits
+-------
+
+  6e63e41  Check pixel-store arithmetic and preserve wide image strides
+  6a8d584  Normalize generic spans before depth and color buffer access
+  036e77c  Correct padded and whole-matrix shader state access
+  ab76e60  Keep inverted bitmap addresses and bounds consistent
+  16a650a  Propagate slang emission allocation failures through cleanup
+
+Image strides and offsets
+------------------------
+
+Pixel format sizing and address calculations now live in image_layout.c.
+The row/image stride helpers and their source-stride consumers use signed
+pointer-sized values, including texture conversion/compression, readback,
+pixel drawing, and the FXT1 upscaling helper. Signed division preserves
+negative strides rather than converting them through an unsigned size.
+
+Checked calculations cover row alignment, image products, skip offsets,
+inverted rows, accumulated offsets, and wrapping of the base address.
+Client transfer entry paths reject unrepresentable layouts before reads
+or writes. This validates arithmetic, not the allocation size behind an
+arbitrary client pointer; the application still supplies that storage.
+
+PBO validation computes an integer byte range with an exclusive upper
+bound. It includes both inverted-row extrema and a partial final bitmap
+byte. The old check accepted a four-byte PBO for an eight-byte inverted
+read and missed a bitmap crossing a byte boundary. Bitmap addressing and
+stride inversion now also agree with one another.
+
+Tests exercise ordinary alignment, skips and image heights, negative
+strides, overflow, and pointer boundaries without constructing huge
+images. Public tests perform upload, DrawPixels, and ReadPixels with a
+four-gigabyte row stride, reject undersized PBOs, verify reversed stencil
+bitmap rows, and recover from a rejected 3D layout with a valid upload.
+
+The large-stride test reserves virtual address space with PROT_NONE and
+makes only two pages accessible. It touches eight bytes of pixel payload.
+It does not allocate four gigabytes of physical RAM. The POSIX large-range
+portion skips if the reservation is unavailable; the other tests remain
+active. On this FreeBSD host the large-range tests ran successfully.
+
+Generic span clipping
+---------------------
+
+The adaptation of Mesa 6a3004b9ae58, f25e1007c2da, and a61dce363929 now
+normalizes horizontal spans before renderbuffer reads as well as writes.
+Polygon spans receive the same bounds check. Horizontal extent checks use
+wide arithmetic so extreme coordinates do not overflow signed integers.
+
+Left clipping moves populated arrays with memmove and advances the
+matching interpolants. The implementation covers byte/short/float colors,
+secondary colors, indices, depth, coverage, masks, fog, W, texture
+coordinates, LOD, and shader varyings in this fork's retained layout.
+An adjusted span uses a local copy so its interpolation changes do not
+alter values reused by the rasterizer for another row. Fully visible
+horizontal spans keep an inline path without array movement or copying.
+
+Direct tests use the actual clipping implementation, including overlapping
+array movement, each color representation, interpolants, masks, and
+extreme coordinates. Public rendering tests combine clipped pixel colors,
+depth bounds, stencil, scissoring, and smooth polygon gradients.
+
+A brief before/after triangle check used 128x128 frames, 64 instances,
+20 warmup frames, and 1,000 measured frames, alternating three runs per
+library. All image checksums matched. Before times were 0.169-0.176 s;
+after times were 0.153-0.194 s. Shared-machine variation prevents a precise
+performance claim; this sample showed no consistent slowdown.
+
+Slang allocation failures
+------------------------
+
+Instruction growth preserves the old allocation until success. Failures
+stop recursive emission before a parent consumes incomplete child storage.
+Instruction byte counts and subroutine totals also receive overflow checks.
+Subroutine construction and resolution validate allocation before changing
+branch targets. Common cleanup restores the parent program and detaches
+borrowed parameter lists before destroying partial subprograms.
+
+Scope push and variable-list growth report failure without losing the old
+list or corrupting scope depth. Scope cleanup tolerates a registered
+variable whose register allocation failed. The out-of-memory log path
+always sets the error flag, retains old log storage on failed growth, and
+can fall back to a static diagnostic without needing another allocation.
+
+Global-declaration code generation now initializes its assembly context
+and diagnostic pointer. The new sticky error checks initially exposed
+that uninitialized pointer in Obol's shadow shader compilation. A normal
+global-initializer rendering regression and injected-failure cases cover
+the corrected path.
+
+OSMESA_TEST_ALLOCATIONS is OFF by default. An enabled test build exposes
+controls for a serial regression process to fail one selected emission
+allocation. Normal libraries neither contain these controls nor export
+the test support entry points. Tests cover seven GLSL cases and nested
+subroutine IR in three emission modes: structured instructions with and
+without condition codes, and branch instructions with condition codes.
+
+The final test injects 483 failures, checking failure status and diagnostics
+for shader compilation and successful compilation/emission immediately
+after each failure. It exercises global initializers, arithmetic, loops,
+conditionals, textures, indexed matrices, built-in matrix state, vector
+comparison, and nested calls including both resolver allocations.
+
+This is deterministic failure testing of the retained emitter and its
+support paths, not a claim that every parser/linker allocation or every
+OSMesa subsystem has been tested under allocation failure. No deliberate
+system memory pressure or memory-limit exhaustion was used. The sanitizer
+quarantine was reduced to 16 MB for the final run.
+
+Additional matrix fixes found with Obol
+--------------------------------------
+
+Obol's NormalFreeTwoSidedGlslMatchesFixedPipeline case aborted with both
+the pre-clipping library and the current library. The optimized matrix /
+vector emitter expected dense mat2/mat3 sizes, while their storage uses
+four-component columns: eight and twelve components respectively.
+
+A small pixel regression then exposed whole-matrix state lookup selecting
+the register before column zero when no column index was supplied. Both
+issues are fixed in 036e77c, with ordinary and scalar-VM rendering tests
+combining a local mat2 product and a copied normal matrix. The previously
+aborting Obol CAD lighting case now passes.
+
+Validation
+----------
+
+FreeBSD 15.1, Clang, one or two local compiler jobs; external Obol used
+one compiler job. Test execution was serial.
+
+  Normal OSMesa build:       55/55 CTests passed.
+  ASan/UBSan test build:     56/56 CTests passed, 46.69 s total.
+  Injected failures:        483 failure/recovery pairs passed.
+  Obol rendering:           475 passed, six skipped, no failures.
+
+The existing gl2_ext_test and vbo_range_test also pass with the final
+library. The VBO check retains its 54,253,944-byte buffer and high-start
+vertex range; no additional large-buffer stress was introduced.
+
+LeakSanitizer is not supported by this FreeBSD runtime, so these results
+do not claim leak checking. ASan and UBSan were active, with UBSan set to
+stop on the first error. Windows and 32-bit execution were not available.
+
+Normal verification:
+
+  cmake --build .build -j1
+  ctest --test-dir .build --output-on-failure -j1
+
+Allocation-failure/sanitizer verification:
+
+  cmake -S . -B /tmp/osmesa-emission-tests -G Ninja \
+    -DOSMESA_TEST_ALLOCATIONS=ON -DOSMESA_BUILD_EXAMPLES=ON \
+    -DOSMESA_FAST=OFF -DCMAKE_BUILD_TYPE=Debug \
+    '-DCMAKE_C_FLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer -g' \
+    '-DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined' \
+    '-DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=address,undefined'
+  cmake --build /tmp/osmesa-emission-tests -j1
+  ASAN_OPTIONS=detect_leaks=0:quarantine_size_mb=16:thread_local_quarantine_size_kb=64 \
+    UBSAN_OPTIONS=halt_on_error=1 \
+    ctest --test-dir /tmp/osmesa-emission-tests --output-on-failure -j1
+
+The original standalone image-address diagnostic can now be linked
+directly with image_layout.c; section collection is no longer needed:
+
+  cc -g -fsanitize=undefined -DUSE_MGL_NAMESPACE \
+    -Iinclude -Isrc -Isrc/main -Isrc/glapi \
+    audit/image-address-probe.c src/main/image_layout.c \
+    -o /tmp/osmesa-image-address-test
+  /tmp/osmesa-image-address-test
+
+Obol integration
+----------------
+
+Repository: https://github.com/starseeker/obol
+Commit: 3f3df2e70d9bec0bbebdf4e443af5770e1d186a1
+Local clone: /tmp/osmesa-obol
+Build: /tmp/osmesa-obol-build
+
+Obol used the workspace library as an external, name-mangled OSMesa.
+Its object-library build needed an explicit include path in addition to
+the package include setting; that workaround was confined to the temporary
+build configuration. No Obol source changes were made.
+
+  cmake -S /tmp/osmesa-obol -B /tmp/osmesa-obol-build -G Ninja \
+    -DOBOL_BUILD_TESTS=ON -DOBOL_BUILD_BUNDLED_OSMESA=OFF \
+    -DOBOL_USE_SWRAST=ON -DOBOL_USE_SYSTEM_GL=OFF \
+    -DOBOL_FETCH_SUBMODULES=OFF -DCMAKE_BUILD_TYPE=Release \
+    -DOSMesa_INCLUDE_DIR="$PWD/include" \
+    -DOSMesa_LIBRARY="$PWD/.build/src/libosmesa.so" \
+    -DCMAKE_CXX_FLAGS="-I$PWD/include"
+  cmake --build /tmp/osmesa-obol-build --target obol_render_tests -j1
+  LD_LIBRARY_PATH="$PWD/.build/src:/tmp/osmesa-obol-build/lib" \
+    ctest --test-dir /tmp/osmesa-obol-build \
+    -R '^obol_render_tests$' --output-on-failure -j1
+
+The rendering executable ran 481 tests from 73 suites in 15.35 seconds.
+Six were explicitly skipped: three software-backend feature contracts for
+3D texture updates, legacy bump mapping, and variance shadow maps, plus
+their three retained native-OpenGL visual references. Some shadow rendering
+uses Obol's documented fallback after unsupported legacy shader constructs;
+passing the suite does not establish full shadow-map shader support.
+
+The separate concurrent-render/stress executable was not part of this run.
+The OSMesa context/thread and hash concurrency regressions did run.

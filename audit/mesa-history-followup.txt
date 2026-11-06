@@ -6,6 +6,11 @@ findings against bfa90de. All nineteen reproduced fix groups F01-F19
 have now been repaired. The triage TSV has current dispositions; the
 original results file remains a record of the baseline failures.
 
+The larger span, stride, and emitter follow-ups described below have since
+been implemented. See mesa-larger-fixes.txt for their commits, the current
+55/56-test results, and Obol integration. This file preserves the earlier
+candidate review and its validation counts.
+
 Applied known fixes
 -------------------
 
@@ -253,7 +258,7 @@ from the unused image conversion functions and their dependencies. The
 diagnostic needs a 64-bit POSIX host with mmap; it is kept separate from
 the portable CTest set.
 
-Remaining priorities are generic span clipping, complete slang emitter
-allocation-error propagation, and the wider stride-helper/caller review.
-These are bounded follow-up tasks; the report does not claim exhaustive
-OpenGL conformance or that every later Mesa change has been reproduced.
+The priorities identified at this stage were generic span clipping,
+slang emitter allocation-error propagation, and stride-helper/caller review.
+They are now implemented; see mesa-larger-fixes.txt. Neither report claims
+exhaustive OpenGL conformance or reproduction of every later Mesa change.
