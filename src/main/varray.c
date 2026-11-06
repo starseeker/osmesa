@@ -65,15 +65,17 @@ update_array(GLcontext *ctx, struct gl_client_array *array,
     /* Releasing an orphan must not remove a replacement with the same name. */
     _mesa_reference_buffer_object(ctx, &array->BufferObj,
                                   ctx->Array.ArrayBufferObj);
-    /* Compute the index of the last array element that's inside the buffer.
-     * Later in glDrawArrays we'll check if start + count > _MaxElement to
-     * be sure we won't go out of bounds.
+    /* Count complete elements without signed pointer arithmetic.  Invalid
+     * offsets describe an empty range, rather than wrapping to a large one.
      */
-    if (ctx->Array.ArrayBufferObj->Name)
-	array->_MaxElement = ((GLsizeiptrARB) ctx->Array.ArrayBufferObj->Size
-			      - (GLsizeiptrARB) array->Ptr + array->StrideB
-			      - elementSize) / array->StrideB;
-    else
+    if (ctx->Array.ArrayBufferObj->Name) {
+        const uintptr_t offset = (uintptr_t) array->Ptr;
+        const uintptr_t bytes = (uintptr_t) ctx->Array.ArrayBufferObj->Size;
+        uintptr_t count = 0;
+        if (offset <= bytes && (uintptr_t) elementSize <= bytes - offset)
+            count = 1 + (bytes - offset - elementSize) / array->StrideB;
+        array->_MaxElement = (GLuint) MIN2(count, UINT_MAX);
+    } else
 #endif
 	array->_MaxElement = 2 * 1000 * 1000 * 1000; /* just a big number */
 

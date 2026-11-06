@@ -119,7 +119,7 @@ buffer_object_subdata_range_good(GLcontext * ctx, GLenum target,
 	_mesa_error(ctx, GL_INVALID_OPERATION, "%s", caller);
 	return NULL;
     }
-    if (offset + size > bufObj->Size) {
+    if (offset > bufObj->Size || size > bufObj->Size - offset) {
 	_mesa_error(ctx, GL_INVALID_VALUE,
 		    "%s(size + offset > buffer size)", caller);
 	return NULL;
@@ -370,9 +370,10 @@ _mesa_buffer_subdata(GLcontext *ctx, GLenum target, GLintptrARB offset,
     (void) target;
 
     /* this should have been caught in _mesa_BufferSubData() */
-    ASSERT(size + offset <= bufObj->Size);
+    ASSERT(offset >= 0 && size >= 0 && offset <= bufObj->Size &&
+           size <= bufObj->Size - offset);
 
-    if (bufObj->Data) {
+    if (size && bufObj->Data) {
 	memcpy((GLubyte *) bufObj->Data + offset, data, size);
     }
 }
@@ -404,7 +405,8 @@ _mesa_buffer_get_subdata(GLcontext *ctx, GLenum target, GLintptrARB offset,
     (void) ctx;
     (void) target;
 
-    if (bufObj->Data && ((GLsizeiptrARB)(size + offset) <= bufObj->Size)) {
+    if (size > 0 && offset >= 0 && offset <= bufObj->Size &&
+        size <= bufObj->Size - offset && bufObj->Data) {
 	memcpy(data, (GLubyte *) bufObj->Data + offset, size);
     }
 }

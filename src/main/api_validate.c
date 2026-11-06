@@ -30,6 +30,34 @@
 #include "state.h"
 
 
+/* Validate the complete index range before mapping or reading it.  The
+ * count and offset are untrusted API values: neither count * width nor
+ * offset + bytes may be evaluated before proving that it fits.
+ */
+static GLboolean
+index_buffer_range_good(GLcontext *ctx, GLsizei count, GLenum type,
+                        const GLvoid *indices, const char *caller)
+{
+    const struct gl_buffer_object *obj = ctx->Array.ElementArrayBufferObj;
+    const uintptr_t offset = (uintptr_t) indices;
+    const GLuint width = type == GL_UNSIGNED_INT ? sizeof(GLuint) :
+                         type == GL_UNSIGNED_SHORT ? sizeof(GLushort) : 1;
+
+    if (!obj->Name)
+        return indices != NULL;
+    if (obj->Pointer) {
+        _mesa_error(ctx, GL_INVALID_OPERATION, "%s(mapped index buffer)", caller);
+        return GL_FALSE;
+    }
+    if (offset > (uintptr_t) obj->Size ||
+        (uintptr_t) count > ((uintptr_t) obj->Size - offset) / width) {
+        _mesa_warning(ctx, "%s index out of buffer bounds", caller);
+        return GL_FALSE;
+    }
+    return GL_TRUE;
+}
+
+
 /**
  * Find the max index in the given element/index buffer
  */
@@ -48,6 +76,8 @@ max_buffer_index(GLcontext *ctx, GLuint count, GLenum type,
 				    GL_ELEMENT_ARRAY_BUFFER_ARB,
 				    GL_READ_ONLY,
 				    elementBuf);
+        if (!map)
+            return UINT_MAX;
 	/* Actual address is the sum of pointers */
 	indices = (const GLvoid *) ADD_POINTERS(map, (const GLubyte *) indices);
     }
@@ -117,30 +147,8 @@ _mesa_validate_DrawElements(GLcontext *ctx,
 	     && ctx->Array.ArrayObj->VertexAttrib[0].Enabled))
 	return GL_FALSE;
 
-    /* Vertex buffer object tests */
-    if (ctx->Array.ElementArrayBufferObj->Name) {
-	/* use indices in the buffer object */
-	GLuint indexBytes;
-
-	if (type == GL_UNSIGNED_INT) {
-	    indexBytes = count * sizeof(GLuint);
-	} else if (type == GL_UNSIGNED_BYTE) {
-	    indexBytes = count * sizeof(GLubyte);
-	} else {
-	    ASSERT(type == GL_UNSIGNED_SHORT);
-	    indexBytes = count * sizeof(GLushort);
-	}
-
-	/* make sure count doesn't go outside buffer bounds */
-	if (indexBytes > ctx->Array.ElementArrayBufferObj->Size) {
-	    _mesa_warning(ctx, "glDrawElements index out of buffer bounds");
-	    return GL_FALSE;
-	}
-    } else {
-	/* not using a VBO */
-	if (!indices)
-	    return GL_FALSE;
-    }
+    if (!index_buffer_range_good(ctx, count, type, indices, "glDrawElements"))
+        return GL_FALSE;
 
     if (ctx->Const.CheckArrayBounds) {
 	/* find max array index */
@@ -197,30 +205,8 @@ _mesa_validate_DrawRangeElements(GLcontext *ctx, GLenum mode,
 	     && ctx->Array.ArrayObj->VertexAttrib[0].Enabled))
 	return GL_FALSE;
 
-    /* Vertex buffer object tests */
-    if (ctx->Array.ElementArrayBufferObj->Name) {
-	/* use indices in the buffer object */
-	GLuint indexBytes;
-
-	if (type == GL_UNSIGNED_INT) {
-	    indexBytes = count * sizeof(GLuint);
-	} else if (type == GL_UNSIGNED_BYTE) {
-	    indexBytes = count * sizeof(GLubyte);
-	} else {
-	    ASSERT(type == GL_UNSIGNED_SHORT);
-	    indexBytes = count * sizeof(GLushort);
-	}
-
-	/* make sure count doesn't go outside buffer bounds */
-	if (indexBytes > ctx->Array.ElementArrayBufferObj->Size) {
-	    _mesa_warning(ctx, "glDrawRangeElements index out of buffer bounds");
-	    return GL_FALSE;
-	}
-    } else {
-	/* not using a VBO */
-	if (!indices)
-	    return GL_FALSE;
-    }
+    if (!index_buffer_range_good(ctx, count, type, indices, "glDrawRangeElements"))
+        return GL_FALSE;
 
     if (ctx->Const.CheckArrayBounds) {
 	GLuint max = max_buffer_index(ctx, count, type, indices,
@@ -251,6 +237,11 @@ _mesa_validate_DrawArrays(GLcontext *ctx,
 	return GL_FALSE;
     }
 
+    if (start < 0) {
+        _mesa_error(ctx, GL_INVALID_VALUE, "glDrawArrays(start < 0)");
+        return GL_FALSE;
+    }
+
     if (mode > GL_POLYGON) {
 	_mesa_error(ctx, GL_INVALID_ENUM, "glDrawArrays(mode)");
 	return GL_FALSE;
@@ -265,7 +256,8 @@ _mesa_validate_DrawArrays(GLcontext *ctx,
 	return GL_FALSE;
 
     if (ctx->Const.CheckArrayBounds) {
-	if (start + count > (GLint) ctx->Array._MaxElement)
+	if ((GLuint) start > ctx->Array._MaxElement ||
+            (GLuint) count > ctx->Array._MaxElement - (GLuint) start)
 	    return GL_FALSE;
     }
 

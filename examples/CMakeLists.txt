@@ -97,6 +97,19 @@ target_link_libraries(span_render_test osmesa ${M_LIBRARY})
 target_compile_definitions(span_render_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_span_render COMMAND span_render_test)
 
+add_executable(buffer_range_test buffer_range_test.c)
+target_link_libraries(buffer_range_test osmesa ${M_LIBRARY})
+target_compile_definitions(buffer_range_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_buffer_range COMMAND buffer_range_test)
+
+# Exercise validation without handing large counts to the draw pipeline.
+add_executable(draw_validation_test draw_validation_test.c
+  ../src/main/api_validate.c)
+target_include_directories(draw_validation_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/main
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/glapi)
+add_test(NAME osmesa_draw_validation COMMAND draw_validation_test)
+
 add_executable(builtin_uniform_test builtin_uniform_test.c)
 target_link_libraries(builtin_uniform_test osmesa ${M_LIBRARY})
 target_compile_definitions(builtin_uniform_test PRIVATE GL_DLL_IMPORTS)
