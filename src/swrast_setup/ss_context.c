@@ -26,6 +26,7 @@
  */
 
 #include "glheader.h"
+#include <stddef.h>
 #include "imports.h"
 #include "colormac.h"
 #include "ss_context.h"
@@ -89,8 +90,7 @@ _swsetup_RenderPrimitive(GLcontext *ctx, GLenum mode)
 /**
  * Helper macros for setup_vertex_format()
  */
-#define SWZ ((SWvertex *)0)
-#define SWOffset(MEMBER) (((char *)&(SWZ->MEMBER)) - ((char *)SWZ))
+#define SWOffset(MEMBER) offsetof(SWvertex, MEMBER)
 
 #define EMIT_ATTR( ATTR, STYLE, MEMBER )	\
 do {						\

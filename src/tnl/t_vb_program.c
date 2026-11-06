@@ -370,7 +370,7 @@ run_vp(GLcontext *ctx, struct tnl_pipeline_stage *stage)
      * every vertex. */
     numInputs = 0;
     for (i = 0; i < VERT_ATTRIB_MAX; i++) {
-	if (program->Base.InputsRead & (1 << i)) {
+	if (program->Base.InputsRead & (1u << i)) {
 	    inputs[numInputs] = i;
 	    inputSizes[numInputs] = VB->AttribPtr[i]->size;
 	    inputStrides[numInputs] = VB->AttribPtr[i]->stride;

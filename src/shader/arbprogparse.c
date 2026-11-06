@@ -2555,7 +2555,7 @@ parse_src_reg(GLcontext * ctx, const GLubyte ** inst,
     /* Add attributes to InputsRead only if they are used the program.
      * This avoids the handling of unused ATTRIB declarations in the drivers. */
     if (*File == PROGRAM_INPUT)
-	Program->Base.InputsRead |= (1 << *Index);
+	Program->Base.InputsRead |= (1u << *Index);
 
     return 0;
 }
