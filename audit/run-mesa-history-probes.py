@@ -13,6 +13,7 @@ CASES = (
     "continue-nested", "continue-do", "break-else", "half-float-store",
     "blit-nearest-flip", "blit-linear-flip", "transform-flags",
     "shader-destroy", "texture-q-derivative", "matrix-padding",
+    "global-initializer",
     "depth-texture-restore", "srgb-enable-restore", "depth-bounds-restore",
     "degrees", "asin", "macro-simple", "srgb",
 )

@@ -62,12 +62,11 @@ slang_info_log_message(slang_info_log * log, const char *prefix,
 	size += slang_string_length(prefix) + 2;
     if (log->text != NULL) {
 	GLuint old_len = slang_string_length(log->text);
-	log->text = (char *)
-#if 0
-		    slang_alloc_realloc(log->text, old_len + 1, old_len + size);
-#else
-		    _mesa_realloc(log->text, old_len + 1, old_len + size);
-#endif
+        char *text = (char *) _mesa_realloc(log->text, old_len + 1,
+                                            old_len + size);
+        if (!text)
+            return 0;
+        log->text = text;
     } else {
 #if 0
 	log->text = (char *)(slang_alloc_malloc(size));
@@ -134,9 +133,11 @@ slang_info_log_warning(slang_info_log * log, const char *msg, ...)
 void
 slang_info_log_memory(slang_info_log * log)
 {
+    log->error_flag = GL_TRUE;
     if (!slang_info_log_message(log, "Error", "Out of memory.")) {
+        if (!log->dont_free_text)
+            free(log->text);
 	log->dont_free_text = GL_TRUE;
-	log->error_flag = GL_TRUE;
 	log->text = out_of_memory;
     }
 }

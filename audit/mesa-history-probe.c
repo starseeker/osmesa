@@ -53,6 +53,9 @@ shader_probe(const char *name)
         glMatrixMode(GL_MODELVIEW);
         glScalef(2, 4, 8);
         expected[0] = 128; expected[1] = 64; expected[2] = 32;
+    } else if (!strcmp(name, "global-initializer")) {
+        fs = "float a=0.25;uniform float x;void main(){gl_FragColor=vec4(a*x);}";
+        expected[0]=expected[1]=expected[2]=expected[3]=64;
     } else if (!strcmp(name, "matrix-padding")) {
         vs = "uniform float x; varying vec3 n; void main(){"
              "mat3 nm=gl_NormalMatrix;mat2 m=mat2(x*0.25,0.0,0.0,x*0.125);"

@@ -73,7 +73,7 @@ _slang_delete_var_table(slang_var_table *vt)
  * XXX we should take a maxTemps parameter to indicate how many temporaries
  * are available for the current shader/program target.
  */
-void
+GLboolean
 _slang_push_var_table(slang_var_table *vt)
 {
     struct table *t = (struct table *) _slang_alloc(sizeof(struct table));
@@ -87,7 +87,9 @@ _slang_push_var_table(slang_var_table *vt)
 	}
 	vt->Top = t;
 	if (dbg) printf("Pushing level %d\n", t->Level);
+        return GL_TRUE;
     }
+    return GL_FALSE;
 }
 
 
@@ -116,7 +118,10 @@ _slang_pop_var_table(slang_var_table *vt)
 	else
 	    comp = 0;
 
-	assert(store->Index >= 0);
+        /* A variable may have been registered before register allocation
+         * failed. It owns no register range in that case. */
+        if (store->Index < 0)
+            continue;
 	for (j = 0; j < store->Size; j++) {
 	    assert(t->Temps[store->Index * 4 + j + comp] == VAR);
 	    t->Temps[store->Index * 4 + j + comp] = FREE;
@@ -149,7 +154,7 @@ _slang_pop_var_table(slang_var_table *vt)
 /**
  * Add a new variable to the given symbol table.
  */
-void
+GLboolean
 _slang_add_variable(slang_var_table *vt, slang_variable *v)
 {
     struct table *t;
@@ -157,12 +162,16 @@ _slang_add_variable(slang_var_table *vt, slang_variable *v)
     t = vt->Top;
     assert(t);
     if (dbg) printf("Adding var %s\n", (char *) v->a_name);
-    t->Vars = (slang_variable **)
-	      _slang_realloc(t->Vars,
-			     t->NumVars * sizeof(slang_variable *),
-			     (t->NumVars + 1) * sizeof(slang_variable *));
-    t->Vars[t->NumVars] = v;
-    t->NumVars++;
+    {
+        slang_variable **vars = (slang_variable **) _slang_realloc(t->Vars,
+                                  t->NumVars * sizeof(*vars),
+                                  (t->NumVars + 1) * sizeof(*vars));
+        if (!vars)
+            return GL_FALSE;
+        t->Vars = vars;
+        t->Vars[t->NumVars++] = v;
+    }
+    return GL_TRUE;
 }
 
 

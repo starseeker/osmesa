@@ -14,13 +14,13 @@ _slang_new_var_table(GLuint maxRegisters);
 extern void
 _slang_delete_var_table(slang_var_table *vt);
 
-extern void
+extern GLboolean
 _slang_push_var_table(slang_var_table *parent);
 
 extern void
 _slang_pop_var_table(slang_var_table *t);
 
-extern void
+extern GLboolean
 _slang_add_variable(slang_var_table *t, struct slang_variable_ *v);
 
 extern struct slang_variable_ *

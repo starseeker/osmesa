@@ -2659,7 +2659,10 @@ _slang_gen_operation(slang_assemble_ctx * A, slang_operation *oper)
 	case SLANG_OPER_BLOCK_NEW_SCOPE: {
 	    slang_ir_node *n;
 
-	    _slang_push_var_table(A->vartable);
+            if (!_slang_push_var_table(A->vartable)) {
+                slang_info_log_memory(A->log);
+                return NULL;
+            }
 
 	    oper->type = SLANG_OPER_BLOCK_NO_NEW_SCOPE; /* temp change */
 	    n = _slang_gen_operation(A, oper);
@@ -3191,7 +3194,10 @@ _slang_codegen_function(slang_assemble_ctx * A, slang_function * fun)
     A->curFuncEndLabel = _slang_label_new("__endOfFunc__main");
 
     /* push new vartable scope */
-    _slang_push_var_table(A->vartable);
+    if (!A->curFuncEndLabel || !_slang_push_var_table(A->vartable)) {
+        slang_info_log_memory(A->log);
+        return GL_FALSE;
+    }
 
     /* Generate IR tree for the function body code */
     n = _slang_gen_operation(A, fun->body);

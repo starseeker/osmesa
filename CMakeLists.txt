@@ -8,6 +8,8 @@ include(CheckCXXCompilerFlag)
 check_cxx_compiler_flag(-O2 O2_COMPILER_FLAG)
 check_cxx_compiler_flag(-O3 O3_COMPILER_FLAG)
 option(OSMESA_FAST "Use faster math (with reduced consistency cross platform)" ON)
+option(OSMESA_TEST_ALLOCATIONS
+  "Enable test-only deterministic slang emission allocation failures" OFF)
 
 find_package(Threads REQUIRED)
 if (WIN32)

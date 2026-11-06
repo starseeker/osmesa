@@ -88,10 +88,12 @@ struct prog_instruction *
 {
     struct prog_instruction *newInst;
 
+    if ((size_t) numNewInst > SIZE_MAX / sizeof(struct prog_instruction))
+        return NULL;
     newInst = (struct prog_instruction *)
 	      _mesa_realloc(oldInst,
-			    numOldInst * sizeof(struct prog_instruction),
-			    numNewInst * sizeof(struct prog_instruction));
+			    (size_t) numOldInst * sizeof(struct prog_instruction),
+			    (size_t) numNewInst * sizeof(struct prog_instruction));
 
     return newInst;
 }

@@ -190,6 +190,9 @@ set(osmesa_srcs
   )
 
 add_library(osmesa SHARED ${osmesa_srcs})
+if (OSMESA_TEST_ALLOCATIONS)
+  target_compile_definitions(osmesa PRIVATE OSMESA_TEST_ALLOCATIONS)
+endif ()
 set_target_properties(osmesa PROPERTIES UNITY_BUILD ON)
 # grammar_mesa.c must not be merged into a unity batch because it directly
 # #includes grammar.c (a non-compiled .c file).  Files that use heavy

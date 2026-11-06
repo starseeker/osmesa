@@ -86,6 +86,15 @@ target_link_libraries(span_render_test osmesa ${M_LIBRARY})
 target_compile_definitions(span_render_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_span_render COMMAND span_render_test)
 
+if (OSMESA_TEST_ALLOCATIONS)
+  target_sources(osmesa PRIVATE slang_test_support.c)
+  add_executable(slang_allocation_test slang_allocation_test.c)
+  target_link_libraries(slang_allocation_test osmesa ${M_LIBRARY})
+  target_compile_definitions(slang_allocation_test PRIVATE GL_DLL_IMPORTS)
+  add_test(NAME osmesa_slang_allocation COMMAND slang_allocation_test)
+  set_tests_properties(osmesa_slang_allocation PROPERTIES TIMEOUT 180)
+endif ()
+
 add_executable(hash_walk_test hash_walk_test.c
   ../src/main/hash.c ../src/glapi/glthread.c)
 target_include_directories(hash_walk_test PRIVATE
@@ -109,7 +118,7 @@ if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../audit/mesa-history-probe.c)
       srgb-enable-restore depth-bounds-restore degrees asin macro-simple srgb
       continue-nested continue-do break-else half-float-store
       blit-nearest-flip blit-linear-flip transform-flags
-      shader-destroy texture-q-derivative matrix-padding)
+      shader-destroy texture-q-derivative matrix-padding global-initializer)
     add_test(NAME osmesa_history_${case} COMMAND mesa_history_test ${case})
     set_tests_properties(osmesa_history_${case} PROPERTIES TIMEOUT 15)
   endforeach()
