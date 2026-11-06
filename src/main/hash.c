@@ -63,6 +63,7 @@ struct _mesa_HashTable {
     struct HashEntry *Table[TABLE_SIZE];  /**< the lookup table */
     GLuint MaxKey;                        /**< highest key inserted so far */
     _glthread_Mutex Mutex;                /**< mutual exclusion lock */
+    _glthread_Mutex WalkMutex;            /**< serialize callback walks */
     GLboolean InDeleteAll;                /**< Debug check */
 };
 
@@ -79,6 +80,7 @@ _mesa_NewHashTable(void)
     struct _mesa_HashTable *table = CALLOC_STRUCT(_mesa_HashTable);
     if (table) {
 	_glthread_INIT_MUTEX(table->Mutex);
+	_glthread_INIT_MUTEX(table->WalkMutex);
     }
     return table;
 }
@@ -110,6 +112,7 @@ _mesa_DeleteHashTable(struct _mesa_HashTable *table)
 	    entry = next;
 	}
     }
+    _glthread_DESTROY_MUTEX(table->WalkMutex);
     _glthread_DESTROY_MUTEX(table->Mutex);
     free(table);
 }
@@ -124,8 +127,8 @@ _mesa_DeleteHashTable(struct _mesa_HashTable *table)
  *
  * \return pointer to user's data or NULL if key not in table
  */
-void *
-_mesa_HashLookup(const struct _mesa_HashTable *table, GLuint key)
+static void *
+hash_lookup_unlocked(const struct _mesa_HashTable *table, GLuint key)
 {
     GLuint pos;
     const struct HashEntry *entry;
@@ -144,6 +147,20 @@ _mesa_HashLookup(const struct _mesa_HashTable *table, GLuint key)
     return NULL;
 }
 
+/* Protect the hash entries while searching.  The caller remains responsible
+ * for keeping the returned user object alive after the table lock is released.
+ */
+void *
+_mesa_HashLookup(const struct _mesa_HashTable *table, GLuint key)
+{
+    struct _mesa_HashTable *table2 = (struct _mesa_HashTable *) table;
+    void *data;
+    assert(table);
+    _glthread_LOCK_MUTEX(table2->Mutex);
+    data = hash_lookup_unlocked(table, key);
+    _glthread_UNLOCK_MUTEX(table2->Mutex);
+    return data;
+}
 
 
 /**
@@ -299,14 +316,33 @@ _mesa_HashWalk(const struct _mesa_HashTable *table,
     GLuint pos;
     ASSERT(table);
     ASSERT(callback);
-    _glthread_LOCK_MUTEX(table2->Mutex);
+    _glthread_LOCK_MUTEX(table2->WalkMutex);
     for (pos = 0; pos < TABLE_SIZE; pos++) {
-	struct HashEntry *entry;
-	for (entry = table->Table[pos]; entry; entry = entry->Next) {
-	    callback(entry->Key, entry->Data, userData);
-	}
+        GLuint previous = 0;
+        for (;;) {
+            const struct HashEntry *entry;
+            GLuint key = 0;
+            void *data = NULL;
+
+            /* Callbacks may remove the current or another bucket entry.
+             * Select the next key under the table lock without retaining
+             * an entry pointer across the callback.  Walking each bucket
+             * in key order needs no allocation during context cleanup. */
+            _glthread_LOCK_MUTEX(table2->Mutex);
+            for (entry = table->Table[pos]; entry; entry = entry->Next) {
+                if (entry->Key > previous && (!key || entry->Key < key)) {
+                    key = entry->Key;
+                    data = entry->Data;
+                }
+            }
+            _glthread_UNLOCK_MUTEX(table2->Mutex);
+            if (!key)
+                break;
+            previous = key;
+            callback(key, data, userData);
+        }
     }
-    _glthread_UNLOCK_MUTEX(table2->Mutex);
+    _glthread_UNLOCK_MUTEX(table2->WalkMutex);
 }
 
 
@@ -326,8 +362,9 @@ _mesa_HashFirstEntry(struct _mesa_HashTable *table)
     _glthread_LOCK_MUTEX(table->Mutex);
     for (pos = 0; pos < TABLE_SIZE; pos++) {
 	if (table->Table[pos]) {
+	    GLuint key = table->Table[pos]->Key;
 	    _glthread_UNLOCK_MUTEX(table->Mutex);
-	    return table->Table[pos]->Key;
+	    return key;
 	}
     }
     _glthread_UNLOCK_MUTEX(table->Mutex);
@@ -421,15 +458,16 @@ _mesa_HashFindFreeKeyBlock(struct _mesa_HashTable *table, GLuint numKeys)
     _glthread_LOCK_MUTEX(table->Mutex);
     if (maxKey - numKeys > table->MaxKey) {
 	/* the quick solution */
+	GLuint key = table->MaxKey + 1;
 	_glthread_UNLOCK_MUTEX(table->Mutex);
-	return table->MaxKey + 1;
+	return key;
     } else {
 	/* the slow solution */
 	GLuint freeCount = 0;
 	GLuint freeStart = 1;
 	GLuint key;
 	for (key = 1; key != maxKey; key++) {
-	    if (_mesa_HashLookup(table, key)) {
+	    if (hash_lookup_unlocked(table, key)) {
 		/* darn, this key is already in use */
 		freeCount = 0;
 		freeStart = key+1;
