@@ -58,6 +58,7 @@ void
 slang_operation_destruct(slang_operation * oper)
 {
     GLuint i;
+    if (!oper) return;
 
     for (i = 0; oper->children && i < oper->num_children; i++)
 	slang_operation_destruct(oper->children + i);

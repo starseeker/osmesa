@@ -741,6 +741,10 @@ parse_child_operation(slang_parse_ctx * C, slang_output_ctx * O,
 
     /* grow child array */
     ch = slang_operation_grow(&oper->num_children, &oper->children);
+    if (!ch) {
+        slang_info_log_memory(C->L);
+        return GL_FALSE;
+    }
     if (statement)
 	return parse_statement(C, O, ch);
     return parse_expression(C, O, ch);
@@ -1418,7 +1422,10 @@ parse_function_prototype(slang_parse_ctx * C, slang_output_ctx * O,
     if (_slang_function_has_return_value(func)) {
 	slang_variable *p = slang_variable_scope_grow(func->parameters);
 	slang_atom a_retVal = slang_atom_pool_atom(C->atoms, "__retVal");
-	assert(a_retVal);
+        if (!p || !a_retVal) {
+            slang_info_log_memory(C->L);
+            return GL_FALSE;
+        }
 	p->a_name = a_retVal;
 	p->type = func->header.type;
 	p->type.qualifier = SLANG_QUAL_OUT;
@@ -1772,7 +1779,8 @@ parse_function(slang_parse_ctx * C, slang_output_ctx * O, int definition,
 	A.vartable = O->vartable;
 	A.log = C->L;
 
-	_slang_codegen_function(&A, *parsed_func_ret);
+        if (!_slang_codegen_function(&A, *parsed_func_ret))
+            return GL_FALSE;
     }
     return GL_TRUE;
 }
@@ -2124,7 +2132,7 @@ _slang_compile(GLcontext *ctx, struct gl_shader *shader)
 	return GL_FALSE;
 
     slang_info_log_construct(&info_log);
-    ctx->Shader.MemPool = _slang_new_mempool(1024*1024);
+    ctx->Shader.MemPool = _slang_new_mempool(_slang_initial_pool_size());
     success = GL_FALSE;
     if (!ctx->Shader.MemPool) {
         slang_info_log_memory(&info_log);
@@ -2161,6 +2169,10 @@ _slang_compile(GLcontext *ctx, struct gl_shader *shader)
     }
     _slang_code_object_ctr(&obj);
     success = compile_shader(ctx, &obj, type, &info_log, shader);
+    if (_slang_mempool_failed((slang_mempool *) ctx->Shader.MemPool)) {
+        slang_info_log_memory(&info_log);
+        success = GL_FALSE;
+    }
     _slang_code_object_dtr(&obj);
  log_result:
     /* free shader's prev info log */

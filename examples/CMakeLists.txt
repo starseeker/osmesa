@@ -122,6 +122,7 @@ if (OSMESA_TEST_ALLOCATIONS)
       COMMAND slang_${stage}_allocation_test)
     set_tests_properties(osmesa_slang_${stage}_allocation PROPERTIES TIMEOUT 180)
   endforeach()
+  set_tests_properties(osmesa_slang_frontend_allocation PROPERTIES TIMEOUT 600)
 endif ()
 
 add_executable(hash_walk_test hash_walk_test.c

@@ -197,7 +197,7 @@ slang_ir_storage *
 _slang_new_ir_storage(enum register_file file, GLint index, GLint size)
 {
     slang_ir_storage *st;
-    st = (slang_ir_storage *) _slang_alloc(sizeof(slang_ir_storage));
+    st = (slang_ir_storage *) _slang_alloc_ir(sizeof(slang_ir_storage));
     if (st) {
 	st->File = file;
 	st->Index = index;

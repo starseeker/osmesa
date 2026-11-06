@@ -36,6 +36,15 @@ typedef struct slang_mempool_ slang_mempool;
 extern slang_mempool *
 _slang_new_mempool(GLuint initialSize);
 
+extern GLboolean _slang_mempool_failed(const slang_mempool *pool);
+#ifdef OSMESA_TEST_ALLOCATIONS
+extern void *_slang_alloc_ir(GLuint bytes);
+extern GLuint _slang_initial_pool_size(void);
+#else
+#define _slang_alloc_ir(bytes) _slang_alloc(bytes)
+#define _slang_initial_pool_size() (1024 * 1024)
+#endif
+
 extern void
 _slang_delete_mempool(slang_mempool *pool);
 
