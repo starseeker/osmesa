@@ -272,9 +272,7 @@ _glthread_SetTSD(_glthread_TSD *, void *);
 
 #if   !defined(GL_CALL)
 # if defined(THREADS)
-#  define GET_DISPATCH() \
-   ((__builtin_expect( _glapi_Dispatch != NULL, 1 )) \
-       ? _glapi_Dispatch : _glapi_get_dispatch())
+#  define GET_DISPATCH() _glapi_get_dispatch()
 # else
 #  define GET_DISPATCH() _glapi_Dispatch
 # endif /* defined(THREADS) */

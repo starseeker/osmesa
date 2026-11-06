@@ -31,6 +31,16 @@ exercise_display_lists(void)
     return glGetError() != GL_NO_ERROR;
 }
 
+static int
+check_binding(OSMesaContext context, int width, int height)
+{
+    GLint viewport[4];
+    glGetIntegerv(GL_VIEWPORT, viewport);
+    return OSMesaGetCurrentContext() != context ||
+	viewport[2] != width || viewport[3] != height ||
+	glGetError() != GL_NO_ERROR;
+}
+
 #ifdef _WIN32
 static DWORD WINAPI
 #else
@@ -39,12 +49,19 @@ static void *
 worker_main(void *arg)
 {
     struct thread_binding *binding = (struct thread_binding *)arg;
+    int i;
 
     if (!OSMesaMakeCurrent(binding->context, binding->buffer,
 		GL_UNSIGNED_BYTE, binding->width, binding->height) ||
 	OSMesaGetCurrentContext() != binding->context ||
 	exercise_display_lists())
 	binding->failed = 1;
+    for (i = 0; i < 2000 && !binding->failed; i++) {
+	if (!OSMesaMakeCurrent(binding->context, binding->buffer,
+		GL_UNSIGNED_BYTE, binding->width, binding->height) ||
+	    check_binding(binding->context, binding->width, binding->height))
+	    binding->failed = 1;
+    }
     if (!OSMesaMakeCurrent(NULL, NULL, 0, 0, 0))
 	binding->failed = 1;
 #ifdef _WIN32
@@ -58,7 +75,7 @@ int
 main(void)
 {
     enum { WIDTH = 16, HEIGHT = 16 };
-    struct thread_binding worker = {NULL, NULL, WIDTH, HEIGHT, 0};
+    struct thread_binding worker = {NULL, NULL, 8, 8, 0};
     OSMesaContext main_context = NULL;
     unsigned char *main_buffer = NULL;
 #ifdef _WIN32
@@ -67,6 +84,7 @@ main(void)
     pthread_t thread;
 #endif
     int failed = 0;
+    int i;
 
     main_context = OSMesaCreateContextExt(OSMESA_RGBA, 24, 0, 0, NULL);
     worker.context = OSMesaCreateContextExt(OSMESA_RGBA, 24, 0, 0, NULL);
@@ -92,6 +110,8 @@ main(void)
 	failed = 1;
 	goto cleanup;
     }
+    for (i = 0; i < 20000; i++)
+	failed |= check_binding(main_context, WIDTH, HEIGHT);
     if (WaitForSingleObject(thread, INFINITE) != WAIT_OBJECT_0 ||
 	worker.failed) {
 	fprintf(stderr, "worker-thread context exercise failed\n");
@@ -104,6 +124,8 @@ main(void)
 	failed = 1;
 	goto cleanup;
     }
+    for (i = 0; i < 20000; i++)
+	failed |= check_binding(main_context, WIDTH, HEIGHT);
     if (pthread_join(thread, NULL) != 0 || worker.failed) {
 	fprintf(stderr, "worker-thread context exercise failed\n");
 	failed = 1;
@@ -111,8 +133,8 @@ main(void)
     }
 #endif
 
-    /* The second thread makes glapi switch to TSD.  Core entry points on the
-     * original thread must consult that TSD rather than the cleared global. */
+    /* Core entry points must retain the original thread's binding after
+     * promotion as well as while the other thread is changing bindings. */
     if (!OSMesaMakeCurrent(main_context, main_buffer, GL_UNSIGNED_BYTE,
 		WIDTH, HEIGHT) ||
 	OSMesaGetCurrentContext() != main_context || exercise_display_lists()) {

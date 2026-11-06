@@ -140,32 +140,40 @@ static GLint NoOpUnused(void)
  * the variables \c _glapi_Dispatch and \c _glapi_Context are used for this
  * purpose.
  *
- * In the "normal" threaded case, the variables \c _glapi_Dispatch and
- * \c _glapi_Context will be \c NULL if an application is detected as being
- * multithreaded.  Single-threaded applications will use \c _glapi_Dispatch
- * and \c _glapi_Context just like the case without any threading support.
- * When \c _glapi_Dispatch and \c _glapi_Context are \c NULL, the thread state
- * data \c _gl_DispatchTSD and \c ContextTSD are used.  Drivers and the
- * static dispatch functions access these variables via \c _glapi_get_dispatch
- * and \c _glapi_get_context.
- *
- * There is a race condition in setting \c _glapi_Dispatch to \c NULL.  It is
- * possible for the original thread to be setting it at the same instant a new
- * thread, perhaps running on a different processor, is clearing it.  Because
- * of that, \c ThreadSafe, which can only ever be changed to \c GL_TRUE, is
- * used to determine whether or not the application is multithreaded.
- *
- * In the TLS case, the variables \c _glapi_Dispatch and \c _glapi_Context are
- * hardcoded to \c NULL.  Instead the TLS variables \c _glapi_tls_Dispatch and
- * \c _glapi_tls_Context are used.  Having \c _glapi_Dispatch and
- * \c _glapi_Context be hardcoded to \c NULL maintains binary compatability
- * between TLS enabled loaders and non-TLS DRI drivers.
+ * Threaded builds retain the original thread's global pointers during
+ * promotion to per-thread storage.  Entry points select their storage through
+ * synchronized getters, so a reader cannot observe a pointer being cleared
+ * between its test and use.  Both TSD keys are initialized under the same
+ * mutex that protects first-thread detection.
  */
 /*@{*/
 
 #if defined(THREADS)
 
-static GLboolean ThreadSafe = GL_FALSE;  /**< In thread-safe mode? */
+static GLint ThreadSafe = GL_FALSE;
+_glthread_DECLARE_STATIC_MUTEX(ThreadCheckMutex);
+
+#if defined(_MSC_VER)
+#define THREAD_SAFE_LOAD() InterlockedCompareExchange((volatile LONG *)&ThreadSafe, 0, 0)
+#define THREAD_SAFE_STORE() InterlockedExchange((volatile LONG *)&ThreadSafe, 1)
+#elif defined(__GNUC__) || defined(__clang__)
+#define THREAD_SAFE_LOAD() __atomic_load_n(&ThreadSafe, __ATOMIC_ACQUIRE)
+#define THREAD_SAFE_STORE() __atomic_store_n(&ThreadSafe, GL_TRUE, __ATOMIC_RELEASE)
+#else
+/* Portable fallback for compilers without atomic intrinsics. */
+static GLint
+thread_safe_load(void)
+{
+    GLint value;
+    _glthread_LOCK_MUTEX(ThreadCheckMutex);
+    value = ThreadSafe;
+    _glthread_UNLOCK_MUTEX(ThreadCheckMutex);
+    return value;
+}
+#define THREAD_SAFE_LOAD() thread_safe_load()
+/* Stores are made with ThreadCheckMutex held. */
+#define THREAD_SAFE_STORE() (ThreadSafe = GL_TRUE)
+#endif
 static _glthread_TSD _gl_DispatchTSD;    /**< Per-thread dispatch pointer */
 static _glthread_TSD ContextTSD;         /**< Per-thread context pointer */
 
@@ -186,21 +194,20 @@ void
 _glapi_check_multithread(void)
 {
 #if defined(THREADS)
-    if (!ThreadSafe) {
-	static unsigned long knownID;
-	static GLboolean firstCall = GL_TRUE;
-	if (firstCall) {
-	    knownID = _glthread_GetID();
-	    firstCall = GL_FALSE;
-	} else if (knownID != _glthread_GetID()) {
-	    ThreadSafe = GL_TRUE;
-	    _glapi_set_dispatch(NULL);
-	    _glapi_set_context(NULL);
-	}
-    } else if (!_glapi_get_dispatch()) {
-	/* make sure that this thread's dispatch pointer isn't null */
-	_glapi_set_dispatch(NULL);
+    static unsigned long knownID;
+    static GLboolean firstCall = GL_TRUE;
+    if (THREAD_SAFE_LOAD())
+        return;
+    _glthread_LOCK_MUTEX(ThreadCheckMutex);
+    if (firstCall) {
+        _glthread_InitTSD(&_gl_DispatchTSD);
+        _glthread_InitTSD(&ContextTSD);
+        knownID = _glthread_GetID();
+        firstCall = GL_FALSE;
+    } else if (knownID != _glthread_GetID()) {
+        THREAD_SAFE_STORE();
     }
+    _glthread_UNLOCK_MUTEX(ThreadCheckMutex);
 #endif
 }
 
@@ -216,8 +223,10 @@ _glapi_set_context(void *context)
 {
     (void) __unused_noop_functions; /* silence a warning */
 #if   defined(THREADS)
+    _glapi_check_multithread();
     _glthread_SetTSD(&ContextTSD, context);
-    _glapi_Context = (ThreadSafe) ? NULL : context;
+    if (!THREAD_SAFE_LOAD())
+        _glapi_Context = context;
 #else
     _glapi_Context = context;
 #endif
@@ -234,7 +243,7 @@ PUBLIC void *
 _glapi_get_context(void)
 {
 #if   defined(THREADS)
-    if (ThreadSafe) {
+    if (THREAD_SAFE_LOAD()) {
 	return _glthread_GetTSD(&ContextTSD);
     } else {
 	return _glapi_Context;
@@ -265,8 +274,10 @@ _glapi_set_dispatch(struct _glapi_table *dispatch)
     }
 
 #if   defined(THREADS)
+    _glapi_check_multithread();
     _glthread_SetTSD(&_gl_DispatchTSD, (void *) dispatch);
-    _glapi_Dispatch = (ThreadSafe) ? NULL : dispatch;
+    if (!THREAD_SAFE_LOAD())
+        _glapi_Dispatch = dispatch;
 #else /*THREADS*/
     _glapi_Dispatch = dispatch;
 #endif /*THREADS*/
@@ -282,13 +293,13 @@ _glapi_get_dispatch(void)
 {
     struct _glapi_table * api;
 #if   defined(THREADS)
-    api = (ThreadSafe)
+    api = (THREAD_SAFE_LOAD())
 	  ? (struct _glapi_table *) _glthread_GetTSD(&_gl_DispatchTSD)
 	  : _glapi_Dispatch;
 #else
     api = _glapi_Dispatch;
 #endif
-    return api;
+    return api ? api : (struct _glapi_table *) __glapi_noop_table;
 }
 
 
