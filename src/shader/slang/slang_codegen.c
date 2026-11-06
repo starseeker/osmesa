@@ -287,7 +287,12 @@ _slang_sizeof_type_specifier(const slang_type_specifier *spec)
 	    break;
 	case SLANG_SPEC_STRUCT:
 	    sz = _slang_field_offset(spec, 0); /* special use */
-	    if (sz > 4) {
+	    /* Field addressing assumes a struct starts at the first component
+	     * of its register.  A scalar-sized struct must not share a packed
+	     * scalar temporary's register component. */
+	    if (sz == 1) {
+		sz = 2;
+	    } else if (sz > 4) {
 		sz = (sz + 3) & ~0x3; /* round up to multiple of four */
 	    }
 	    break;
@@ -685,24 +690,6 @@ new_break_if_true(slang_ir_node *loopNode, slang_ir_node *cond)
     return n;
 }
 
-
-/**
- * Make new IR_CONT_IF_TRUE node.
- */
-static slang_ir_node *
-new_cont_if_true(slang_ir_node *loopNode, slang_ir_node *cond)
-{
-    slang_ir_node *n;
-    assert(loopNode);
-    assert(loopNode->Opcode == IR_LOOP);
-    n = new_node1(IR_CONT_IF_TRUE, cond);
-    if (n) {
-	/* insert this node at head of linked list */
-	n->List = loopNode->List;
-	loopNode->List = n;
-    }
-    return n;
-}
 
 
 static slang_ir_node *
@@ -1780,24 +1767,14 @@ _slang_gen_if(slang_assemble_ctx * A, const slang_operation *oper)
     cond = _slang_gen_operation(A, &oper->children[0]);
     cond = new_cond(cond);
 
-    if (is_operation_type(&oper->children[1], SLANG_OPER_BREAK)) {
+    if (is_operation_type(&oper->children[1], SLANG_OPER_BREAK)
+	&& !haveElseClause) {
 	/* Special case: generate a conditional break */
 	ifBody = new_break_if_true(A->CurLoop, cond);
-	if (haveElseClause) {
-	    elseBody = _slang_gen_operation(A, &oper->children[2]);
-	    return new_seq(ifBody, elseBody);
-	}
-	return ifBody;
-    } else if (is_operation_type(&oper->children[1], SLANG_OPER_CONTINUE)) {
-	/* Special case: generate a conditional break */
-	ifBody = new_cont_if_true(A->CurLoop, cond);
-	if (haveElseClause) {
-	    elseBody = _slang_gen_operation(A, &oper->children[2]);
-	    return new_seq(ifBody, elseBody);
-	}
 	return ifBody;
     } else {
-	/* general case */
+	/* Keep conditional continues in IR_IF so emit_cont_break() emits
+	 * the enclosing loop tail before jumping to the next iteration. */
 	ifBody = _slang_gen_operation(A, &oper->children[1]);
 	if (haveElseClause)
 	    elseBody = _slang_gen_operation(A, &oper->children[2]);
