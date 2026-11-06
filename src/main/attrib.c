@@ -1553,6 +1553,26 @@ _mesa_PopClientAttrib(void)
 void
 _mesa_free_attrib_data(GLcontext *ctx)
 {
+    while (ctx->ClientAttribStackDepth > 0) {
+        struct gl_attrib_node *head, *node;
+        head = ctx->ClientAttribStack[--ctx->ClientAttribStackDepth];
+        ctx->ClientAttribStack[ctx->ClientAttribStackDepth] = NULL;
+        for (node = head; node; node = node->next) {
+            if (node->kind == GL_CLIENT_VERTEX_ARRAY_BIT) {
+                struct gl_array_attrib *array =
+                    (struct gl_array_attrib *) node->data;
+                adjust_buffer_object_ref_counts(ctx, array, -1);
+                _mesa_unbind_buffer_object(ctx, array->ArrayBufferObj);
+                _mesa_unbind_buffer_object(ctx, array->ElementArrayBufferObj);
+            } else if (node->kind == GL_CLIENT_PACK_BIT ||
+                       node->kind == GL_CLIENT_UNPACK_BIT) {
+                struct gl_pixelstore_attrib *store =
+                    (struct gl_pixelstore_attrib *) node->data;
+                _mesa_unbind_buffer_object(ctx, store->BufferObj);
+            }
+        }
+        free_client_attrib_list(head);
+    }
     while (ctx->AttribStackDepth > 0) {
 	struct gl_attrib_node *attr, *next;
 

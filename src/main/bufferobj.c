@@ -154,6 +154,20 @@ _mesa_new_buffer_object(GLcontext *ctx, GLuint name, GLenum target)
 }
 
 
+#ifdef OSMESA_TEST_ALLOCATIONS
+_glthread_DECLARE_STATIC_MUTEX(BufferCountLock);
+static GLint LiveBuffers;
+PUBLIC GLint
+_mesa_test_live_buffers(void)
+{
+    GLint count;
+    _glthread_LOCK_MUTEX(BufferCountLock);
+    count = LiveBuffers;
+    _glthread_UNLOCK_MUTEX(BufferCountLock);
+    return count;
+}
+#endif
+
 /**
  * Delete a buffer object.
  *
@@ -164,7 +178,14 @@ void
 _mesa_delete_buffer_object(GLcontext *ctx, struct gl_buffer_object *bufObj)
 {
     (void) ctx;
-
+    if (!bufObj) return;
+#ifdef OSMESA_TEST_ALLOCATIONS
+    if (bufObj->Name) {
+        _glthread_LOCK_MUTEX(BufferCountLock);
+        LiveBuffers--;
+        _glthread_UNLOCK_MUTEX(BufferCountLock);
+    }
+#endif
     if (bufObj->Data)
 	free(bufObj->Data);
     _glthread_DESTROY_MUTEX(bufObj->Mutex);
@@ -236,6 +257,13 @@ _mesa_initialize_buffer_object(struct gl_buffer_object *obj,
     _glthread_INIT_MUTEX(obj->Mutex);
     obj->RefCount = 1;
     obj->Name = name;
+#ifdef OSMESA_TEST_ALLOCATIONS
+    if (name) {
+        _glthread_LOCK_MUTEX(BufferCountLock);
+        LiveBuffers++;
+        _glthread_UNLOCK_MUTEX(BufferCountLock);
+    }
+#endif
     obj->Usage = GL_STATIC_DRAW_ARB;
     obj->Access = GL_READ_WRITE_ARB;
 }
@@ -444,12 +472,10 @@ _mesa_buffer_unmap(GLcontext *ctx, GLenum target,
 void
 _mesa_init_buffer_objects(GLcontext *ctx)
 {
-    /* Allocate the default buffer object and set refcount so high that
-     * it never gets deleted.
-     */
-    ctx->Array.NullBufferObj = _mesa_new_buffer_object(ctx, 0, 0);
-    if (ctx->Array.NullBufferObj)
-	ctx->Array.NullBufferObj->RefCount = 1000;
+    /* Name zero is an immutable sentinel, never refcounted or deleted.
+     * Shared vertex arrays may outlive the context that initialized them. */
+    static struct gl_buffer_object nullBuffer;
+    ctx->Array.NullBufferObj = &nullBuffer;
 
     ctx->Array.ArrayBufferObj = ctx->Array.NullBufferObj;
     ctx->Array.ElementArrayBufferObj = ctx->Array.NullBufferObj;

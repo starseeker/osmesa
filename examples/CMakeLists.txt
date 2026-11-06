@@ -61,6 +61,11 @@ target_compile_definitions(shared_object_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_shared_object COMMAND shared_object_test)
 set_tests_properties(osmesa_shared_object PROPERTIES TIMEOUT 30)
 
+add_executable(context_cleanup_test context_cleanup_test.c)
+target_link_libraries(context_cleanup_test osmesa ${M_LIBRARY})
+target_compile_definitions(context_cleanup_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_context_cleanup COMMAND context_cleanup_test)
+
 # Constant-material lighting must match per-vertex material processing even
 # when a flat batch repeats its normals.  Also accepts grid/frame counts as
 # arguments for local throughput measurements without a timing-based CI gate.
@@ -101,6 +106,7 @@ set_tests_properties(osmesa_builtin_uniform_scalar PROPERTIES
   ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
 
 if (OSMESA_TEST_ALLOCATIONS)
+  target_compile_definitions(context_cleanup_test PRIVATE OSMESA_TEST_ALLOCATIONS)
   target_compile_definitions(shared_object_test PRIVATE OSMESA_TEST_ALLOCATIONS)
   target_sources(osmesa PRIVATE slang_test_support.c)
   add_executable(slang_allocation_test slang_allocation_test.c)

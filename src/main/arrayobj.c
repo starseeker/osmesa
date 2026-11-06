@@ -93,7 +93,23 @@ _mesa_new_array_object(GLcontext *ctx, GLuint name)
 void
 _mesa_delete_array_object(GLcontext *ctx, struct gl_array_object *obj)
 {
-    (void) ctx;
+    if (!obj) return;
+#if FEATURE_ARB_vertex_buffer_object
+    {
+        GLuint i;
+        _mesa_unbind_buffer_object(ctx, obj->Vertex.BufferObj);
+        _mesa_unbind_buffer_object(ctx, obj->Normal.BufferObj);
+        _mesa_unbind_buffer_object(ctx, obj->Color.BufferObj);
+        _mesa_unbind_buffer_object(ctx, obj->SecondaryColor.BufferObj);
+        _mesa_unbind_buffer_object(ctx, obj->FogCoord.BufferObj);
+        _mesa_unbind_buffer_object(ctx, obj->Index.BufferObj);
+        _mesa_unbind_buffer_object(ctx, obj->EdgeFlag.BufferObj);
+        for (i = 0; i < MAX_TEXTURE_UNITS; i++)
+            _mesa_unbind_buffer_object(ctx, obj->TexCoord[i].BufferObj);
+        for (i = 0; i < VERT_ATTRIB_MAX; i++)
+            _mesa_unbind_buffer_object(ctx, obj->VertexAttrib[i].BufferObj);
+    }
+#endif
     free(obj);
 }
 
@@ -306,24 +322,7 @@ _mesa_DeleteVertexArraysAPPLE(GLsizei n, const GLuint *ids)
 		CALL_BindVertexArrayAPPLE(ctx->Exec, (0));
 	    }
 
-#if FEATURE_ARB_vertex_buffer_object
-	    /* Unbind any buffer objects that might be bound to arrays in
-	     * this array object.
-	     */
-	    _mesa_unbind_buffer_object(ctx, obj->Vertex.BufferObj);
-	    _mesa_unbind_buffer_object(ctx, obj->Normal.BufferObj);
-	    _mesa_unbind_buffer_object(ctx, obj->Color.BufferObj);
-	    _mesa_unbind_buffer_object(ctx, obj->SecondaryColor.BufferObj);
-	    _mesa_unbind_buffer_object(ctx, obj->FogCoord.BufferObj);
-	    _mesa_unbind_buffer_object(ctx, obj->Index.BufferObj);
-	    for (i = 0; i < MAX_TEXTURE_UNITS; i++) {
-		_mesa_unbind_buffer_object(ctx, obj->TexCoord[i].BufferObj);
-	    }
-	    _mesa_unbind_buffer_object(ctx, obj->EdgeFlag.BufferObj);
-	    for (i = 0; i < VERT_ATTRIB_MAX; i++) {
-		_mesa_unbind_buffer_object(ctx, obj->VertexAttrib[i].BufferObj);
-	    }
-#endif
+
 
 	    /* The ID is immediately freed for re-use */
 	    _mesa_remove_array_object(ctx, obj);

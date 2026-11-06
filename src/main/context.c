@@ -707,13 +707,14 @@ free_shared_state(GLcontext *ctx, struct gl_shared_state *ss)
     _mesa_delete_ati_fragment_shader(ctx, ss->DefaultFragmentShader);
 #endif
 
+    /* Array objects own buffer references, including deleted names. */
+    _mesa_HashDeleteAll(ss->ArrayObjects, delete_arrayobj_cb, ctx);
+    _mesa_DeleteHashTable(ss->ArrayObjects);
+
 #if FEATURE_ARB_vertex_buffer_object || FEATURE_ARB_pixel_buffer_object
     _mesa_HashDeleteAll(ss->BufferObjects, delete_bufferobj_cb, ctx);
     _mesa_DeleteHashTable(ss->BufferObjects);
 #endif
-
-    _mesa_HashDeleteAll(ss->ArrayObjects, delete_arrayobj_cb, ctx);
-    _mesa_DeleteHashTable(ss->ArrayObjects);
 
 #if FEATURE_ARB_shader_objects
     _mesa_HashWalk(ss->ShaderObjects, free_shader_program_data_cb, ctx);
@@ -1213,7 +1214,10 @@ _mesa_free_context_data(GLcontext *ctx)
     _mesa_free_query_data(ctx);
 
 #if FEATURE_ARB_vertex_buffer_object
-    _mesa_delete_buffer_object(ctx, ctx->Array.NullBufferObj);
+    _mesa_unbind_buffer_object(ctx, ctx->Array.ArrayBufferObj);
+    _mesa_unbind_buffer_object(ctx, ctx->Array.ElementArrayBufferObj);
+    _mesa_unbind_buffer_object(ctx, ctx->Pack.BufferObj);
+    _mesa_unbind_buffer_object(ctx, ctx->Unpack.BufferObj);
 #endif
     _mesa_delete_array_object(ctx, ctx->Array.DefaultArrayObj);
 
