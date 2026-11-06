@@ -75,6 +75,17 @@ target_compile_definitions(pixel_store_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_pixel_store COMMAND pixel_store_test)
 set_tests_properties(osmesa_pixel_store PROPERTIES TIMEOUT 15)
 
+add_executable(span_clip_test span_clip_test.c ../src/swrast/s_span_clip.c)
+target_include_directories(span_clip_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/main
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/glapi)
+add_test(NAME osmesa_span_clip COMMAND span_clip_test)
+
+add_executable(span_render_test span_render_test.c)
+target_link_libraries(span_render_test osmesa ${M_LIBRARY})
+target_compile_definitions(span_render_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_span_render COMMAND span_render_test)
+
 add_executable(hash_walk_test hash_walk_test.c
   ../src/main/hash.c ../src/glapi/glthread.c)
 target_include_directories(hash_walk_test PRIVATE

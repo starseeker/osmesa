@@ -237,6 +237,11 @@ _swrast_compute_lambda(GLfloat dsdx, GLfloat dsdy, GLfloat dtdx, GLfloat dtdy,
 		       GLfloat dqdx, GLfloat dqdy, GLfloat texW, GLfloat texH,
 		       GLfloat s, GLfloat t, GLfloat q, GLfloat invQ);
 
+/* Normalizes horizontal spans before any renderbuffer read. The caller
+ * owns interpolant preservation if it will reuse the span for another row. */
+extern GLboolean
+_swrast_clip_span(const GLcontext *ctx, SWspan *span);
+
 extern void
 _swrast_write_index_span(GLcontext *ctx, SWspan *span);
 

@@ -148,6 +148,7 @@ set(osmesa_srcs
   swrast/s_points.c
   swrast/s_readpix.c
   swrast/s_span.c
+  swrast/s_span_clip.c
   swrast/s_stencil.c
   swrast/s_texcombine.c
   swrast/s_texfilter.c
