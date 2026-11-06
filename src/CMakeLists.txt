@@ -213,7 +213,9 @@ set_source_files_properties(
   vbo/vbo_save_api.c
   PROPERTIES SKIP_UNITY_BUILD_INCLUSION ON
 )
-target_link_libraries(osmesa ${M_LIBRARY})
+# Context and dispatch storage use the thread API inside the library.  Link it
+# here so callers do not have to supply the dependency themselves.
+target_link_libraries(osmesa PRIVATE ${M_LIBRARY} Threads::Threads)
 install(TARGETS osmesa
   RUNTIME DESTINATION ${BIN_DIR}
   LIBRARY DESTINATION ${LIB_DIR}
