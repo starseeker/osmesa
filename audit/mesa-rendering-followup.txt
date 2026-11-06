@@ -1,0 +1,211 @@
+Buffer ranges, uniform structures and rendering follow-up
+========================================================
+
+This continues mesa-cleanup-varyings.txt and implements its three approved
+recommendations. These are fixes and tests for the retained renderer;
+they are not additional verbatim Mesa cherry-picks.
+
+Buffer and draw ranges
+----------------------
+
+Subdata validation checks offset first and compares size against remaining
+bytes. It never evaluates an unchecked signed offset + size. Transfers of
+zero bytes at the buffer end still succeed without passing null pointers
+to memcpy. Vertex-pointer bounds use unsigned offsets and a count of
+complete elements; offsets outside the store describe an empty range.
+
+Indexed draws validate both the byte offset and index count before any
+mapping or reading of the element buffer. Available bytes are divided by
+index width, avoiding count multiplication overflow. Mapped index buffers
+are rejected. DrawArrays rejects negative starts, compares bounded ranges
+by subtraction, and computes its last index using unsigned arithmetic.
+
+The regressions allocate a sixteen-byte buffer and exercise extreme API
+arguments. Isolated draw validation checks large counts without sending
+them to the draw pipeline. The previous validator fails the new test at
+INT_MAX + INT_MAX. No huge allocation or actual large draw is required.
+
+Uniform structure arrays
+------------------------
+
+User uniforms are flattened into addressable basic leaves, including
+arrays of structures, nested structure arrays, scalar/vector/matrix array
+members and constant-indexed sampler array members. Canonical names such
+as lights[1].inner.weights[0] retain their array length and register stride.
+Basic array elements have padded register storage even when scalar-sized.
+
+Uniform lookup accepts both the final array name and its [0] spelling,
+resolves interior elements, and rejects malformed or out-of-range indices.
+Reflection reports one basic array leaf with its element count rather
+than counting its backing registers or matrix columns as active uniforms.
+Matrix columns and unrelated constant/state registers are not API uniform
+locations. Bulk updates at interior elements stop at the array end;
+non-array bulk counts and type mismatches report errors without writes.
+
+The linker compares complete structural type descriptions across stages,
+including structure type names, field names/order, nesting and array
+lengths. It also checks each linked leaf's type and size. Declaration
+metadata survives cloning and is released on normal and failed paths.
+Identical same-stage redeclarations reuse their actual storage; a changed
+array declaration is rejected before registration.
+
+Constant qualified member paths read their leaf storage directly. Whole
+numeric structure values and dynamically indexed structure arrays are
+assembled in temporary storage, allowing the existing array machinery to
+address them. Index expressions with side effects execute once. Structure
+layout includes complete array-member spans, and field type information
+preserves array lengths.
+
+The new tests also exposed several retained compiler defects:
+
+  - Dynamic scalar array loads lost their destination component swizzle.
+  - Field addressing did not first emit dynamically indexed bases.
+  - Temporary field views were treated as owners of whole allocations.
+  - A per-component allocation-size table had only one entry per register,
+    corrupting bookkeeping beyond 32 registers despite the 128-register
+    limit. The table now covers every component.
+  - Oversized register requests underflowed the allocator's search bound.
+  - Vector-index swizzle creation dereferenced a failed allocation.
+  - Failed nested structure construction left partial scopes/pointers for
+    cleanup, and field/subscript generation continued after failed type
+    queries. Partial destruction and failure propagation are now checked.
+
+Tests cover rendering in both VM modes, reordered stage declarations,
+reflection, interior/bulk updates, matrix transpose, whole structure copies,
+index side effects, nested arrays, sampler arrays, redeclarations and five
+cross-stage type mismatches. Additional local probes run the seven numeric
+aggregate expressions in the fragment stage, in normal/scalar modes and
+under ASan/UBSan; all pass. The compiler fault source now includes dynamic
+uniform structure and matrix arrays; failed relinks retain values in
+structure-array leaves and still render before retrying successfully.
+
+Limits of this implementation: dynamic numeric aggregate reads copy the
+aggregate into temporaries and are constrained by the existing temporary
+register budget. This is not a performance claim or complete GLSL
+conformance claim. Whole aggregate copies containing samplers are rejected;
+constant qualified sampler leaves work. The retained sampler addressing
+model still requires constant sampler-array indices.
+
+The relevant naming/reflection/update API is OpenGL 2.1 section 2.15.3:
+  https://registry.khronos.org/OpenGL/specs/gl/glspec21.pdf
+Structural type identity is described in GLSL 1.20 section 4.2:
+  https://registry.khronos.org/OpenGL/specs/gl/GLSLangSpec.1.20.pdf
+
+Framebuffer attachment lifetime
+-------------------------------
+
+Deleting a renderbuffer now detaches it from both currently bound read and
+draw framebuffers, updates their visual state, and releases references in
+order. Other framebuffer objects keep their references. Negative deletion
+counts now report GL_INVALID_VALUE. Texture attachment deletion marks
+framebuffer state dirty so the next render checks completeness without
+requiring an intervening attachment query.
+
+The direct regression reproduces the retained renderbuffer attachment
+against the library preceding this round. It checks texture-name reuse
+while an unbound framebuffer retains the old image, bound deletion, split
+read/draw attachments, and rendering immediately after the final color
+attachment is deleted. It accepts any incomplete status where multiple
+completeness conditions fail, rather than requiring a particular priority.
+
+The attachment-deletion rules are in EXT_framebuffer_object sections
+4.4.2.2 and 4.4.2.3:
+  https://registry.khronos.org/OpenGL/extensions/EXT/EXT_framebuffer_object.txt
+
+Direct feature tests and Obol
+-----------------------------
+
+New four-by-four direct OSMesa regressions cover:
+
+  - 3D texture upload, subimage replacement, readback, nearest/linear
+    sampling and redefinition of the same texture name, in fixed-function
+    and shader paths.
+  - DOT3 normal-map lighting and GLSL diffuse/specular response to changed
+    normal-map texels.
+  - Floating-point variance-shadow-map rendering and sampling, and
+    sampler2DShadow depth comparisons.
+  - Framebuffer attachment lifetime and name reuse.
+  - Fixed-function versus shader depth/stencil color, depth and stencil
+    results through pass, depth-fail and stencil-fail operations.
+
+All feature cases run in both normal and scalar VM modes. The bump/shadow
+kernels establish the underlying operations independently of a scene graph;
+Obol supplies an additional check with its actual scene/shader generation.
+
+Obol remains pinned to 3f3df2e70d9bec0bbebdf4e443af5770e1d186a1. Its
+three feature tests skip unconditionally for the swrast backend, and the
+shadow scene factory separately forces isActive to false in that lane.
+Removing just the skips makes the shadow contract fail at its active-state
+assertion before exercising shadows.
+
+For a local probe, the three skip blocks and the forced shadow fallback
+were temporarily removed. The configured software-backend lane then passed
+478 rendering tests with three native-reference-image skips; all three
+concurrency cases passed. The same three enabled feature contracts also
+passed against the library preceding this round. They therefore do not
+justify adding another OSMesa feature implementation now. The earlier
+built-in uniform fixes already address the shadow fallback's stated cause.
+The temporary Obol source edits were restored; no Obol change is committed.
+
+Reproduction notes: use the CTest configuration, which sets
+OBOL_TEST_RENDER_BACKEND=swrast, and point LD_LIBRARY_PATH at this
+workspace's .build/src and /tmp/osmesa-obol-build/lib. Running the executable
+without its configured backend environment causes an unrelated wire-path
+expectation to fail. The configured run passes.
+
+Validation and commits
+----------------------
+
+FreeBSD 15.1, Clang. The normal build uses OSMESA_FAST=ON with test hooks
+excluded. The ASan/UBSan Debug build uses OSMESA_FAST=OFF and test allocation
+hooks enabled. Builds used one compiler job, with at most two independent
+builds overlapping; CTests ran serially. Compiler failures were injected
+using 128-KB arena blocks and small shader programs, without RAM caps or
+actual memory exhaustion. Sanitizer quarantine stayed at 16 MB:
+
+  ASAN_OPTIONS=detect_leaks=0:quarantine_size_mb=16:thread_local_quarantine_size_kb=64
+  UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
+
+The ordinary gl2_ext_test and retained VBO-range example also pass. The
+latter uses its existing approximately 54-MB VBO, rather than a memory
+pressure workload. Normal exports contain no optional allocation hooks.
+Obol's restored checkout is clean and its configured original lane passes
+475 rendering cases, with six skips, and three concurrency cases.
+
+LeakSanitizer remains unavailable on this FreeBSD runtime. No claim of
+complete leak freedom, ThreadSanitizer validation or hosted CI execution
+is made. The deterministic failure tests establish the checked recovery
+paths with bounded local allocations.
+
+Implementation commits:
+
+  dcb8db1  Validate complete buffer and draw ranges without overflowing
+  b2833f6  Support uniform structure arrays and consistent leaf locations
+  93fc5be  Detach deleted renderbuffers and refresh framebuffer state
+  ff3dfc2  Recover from partial structure type construction failures
+
+Final suite results:
+
+  Normal CTests:      75/75 passed (3.84 seconds).
+  ASan/UBSan CTests:  78/78 passed (326.93 seconds).
+  Frontend failures:  2,269 failure/retry pairs passed.
+  Emitter failures:   483 failure/recovery pairs passed.
+  Relink failures:    56 preserved-installed-program/retry pairs passed.
+
+The final sanitizer log has no sanitizer errors, failed assertions or
+non-empty-variable-table diagnostics. The final restored Obol rendering
+and concurrency CTests pass in 14.19 seconds. With the skips/fallback
+removed for the earlier probe, the corresponding run took 12.76 seconds.
+
+Local validation logs:
+
+  /tmp/osmesa-struct-recovery-tests.txt
+  /tmp/osmesa-struct-recovery-asan-tests.txt
+  /tmp/osmesa-rendering-followup-asan-details.txt
+  /tmp/osmesa-obol-final-followup-tests.txt
+  /tmp/osmesa-obol-fully-enabled.txt
+  /tmp/osmesa-obol-fully-enabled-baseline.txt
+
+Normal command: ctest --test-dir .build --output-on-failure
+Sanitizer build: /tmp/osmesa-emission-tests (options/environment above).
+The fragment-stage manual probe is /tmp/osmesa-fragment-structure-probe.c.

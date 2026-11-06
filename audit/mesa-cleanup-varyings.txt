@@ -188,3 +188,7 @@ Recommended further work beyond memory pressure
    shader-versus-fixed-function depth/stencil parity tests would broaden
    ordinary rendering coverage. Establish an actual divergence before
    selecting another larger implementation project.
+
+The three further-work recommendations above were subsequently approved
+and implemented. See mesa-rendering-followup.txt for buffer ranges, uniform
+structure arrays, direct rendering contracts and the Obol skip investigation.
