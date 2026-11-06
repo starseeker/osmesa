@@ -86,6 +86,14 @@ target_link_libraries(span_render_test osmesa ${M_LIBRARY})
 target_compile_definitions(span_render_test PRIVATE GL_DLL_IMPORTS)
 add_test(NAME osmesa_span_render COMMAND span_render_test)
 
+add_executable(builtin_uniform_test builtin_uniform_test.c)
+target_link_libraries(builtin_uniform_test osmesa ${M_LIBRARY})
+target_compile_definitions(builtin_uniform_test PRIVATE GL_DLL_IMPORTS)
+add_test(NAME osmesa_builtin_uniform COMMAND builtin_uniform_test)
+add_test(NAME osmesa_builtin_uniform_scalar COMMAND builtin_uniform_test)
+set_tests_properties(osmesa_builtin_uniform_scalar PROPERTIES
+  ENVIRONMENT "OSMESA_DISABLE_FAST_PROGRAM_VM=1")
+
 if (OSMESA_TEST_ALLOCATIONS)
   target_sources(osmesa PRIVATE slang_test_support.c)
   add_executable(slang_allocation_test slang_allocation_test.c)

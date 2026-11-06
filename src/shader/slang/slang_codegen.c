@@ -724,8 +724,10 @@ new_var(slang_assemble_ctx *A, slang_operation *oper, slang_atom name)
     n = new_node0(IR_VAR);
     if (n) {
 	_slang_attach_storage(n, var);
+        /* Built-in uniform structures are resolved lazily as state vars. */
 	if (var->type.qualifier == SLANG_QUAL_UNIFORM &&
-	    var->type.specifier.type == SLANG_SPEC_STRUCT)
+	    var->type.specifier.type == SLANG_SPEC_STRUCT &&
+            n->Store->File == PROGRAM_UNIFORM)
 	    n->UniformName = (const char *) var->a_name;
     }
     return n;
