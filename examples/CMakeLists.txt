@@ -223,7 +223,12 @@ if (NOT OSMESA_NAME_MANGLING)
 endif()
 
 # TODO - do a version of the Tcl multithreading test using FLTK and C++ threading
-find_package(FLTK)
+# Prefer FLTK's package config so its targets carry dependencies such as
+# Cairo include directories.  Keep the module fallback for older installs.
+find_package(FLTK QUIET CONFIG)
+if (NOT FLTK_FOUND)
+  find_package(FLTK MODULE)
+endif ()
 if (FLTK_FOUND)
   if(NOT TARGET fltk::fltk)
     add_library(fltk::fltk INTERFACE IMPORTED)
