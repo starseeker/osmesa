@@ -105,6 +105,35 @@ static INLINE GLuint get_program_mode(GLcontext *ctx)
 }
 
 
+/* Reset every input, including generic slots that alias legacy attributes
+ * after the material range.  Otherwise a shorter draw can retain a pointer
+ * into the vertex store of a display list that has already been deleted. */
+static INLINE const GLuint *
+vbo_bind_current_arrays(GLcontext *ctx, struct gl_client_array *arrays)
+{
+    struct vbo_context *vbo = vbo_context(ctx);
+    const GLuint *map;
+    GLuint attr;
+
+    switch (get_program_mode(ctx)) {
+    case VP_NONE:
+        map = vbo->map_vp_none;
+        break;
+    case VP_NV:
+    case VP_ARB:
+        map = vbo->map_vp_arb;
+        break;
+    default:
+        ASSERT(0);
+        return NULL;
+    }
+
+    for (attr = 0; attr < VERT_ATTRIB_MAX; attr++)
+        arrays[attr] = vbo->currval[map[attr]];
+    return map;
+}
+
+
 #endif
 
 /*

@@ -205,6 +205,16 @@ if (EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/../audit/mesa-history-probe.c)
   endforeach()
 endif()
 
+# Inactive aliased attributes must release their previous display-list store.
+add_executable(display_list_lifetime_test display_list_lifetime_test.c)
+target_include_directories(display_list_lifetime_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/main
+  ${CMAKE_CURRENT_SOURCE_DIR}/../src/glapi
+)
+target_link_libraries(display_list_lifetime_test osmesa ${M_LIBRARY})
+set_property(TARGET display_list_lifetime_test APPEND PROPERTY COMPILE_DEFINITIONS "GL_DLL_IMPORTS")
+add_test(NAME osmesa_display_list_lifetime COMMAND display_list_lifetime_test)
+
 # TODO -see if we can adapt this as an example:
 # https://github.com/danginsburg/opengles3-book/blob/master/Chapter_2/Hello_Triangle/Hello_Triangle.c
 

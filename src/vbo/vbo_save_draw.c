@@ -110,29 +110,9 @@ static void vbo_bind_vertex_list(GLcontext *ctx,
     const GLuint *map;
     GLuint attr;
 
-    /* Install the default (ie Current) attributes first, then overlay
-     * all active ones.
-     */
-    switch (get_program_mode(ctx)) {
-	case VP_NONE:
-	    memcpy(arrays,      vbo->legacy_currval, 16 * sizeof(arrays[0]));
-	    memcpy(arrays + 16, vbo->mat_currval,    MAT_ATTRIB_MAX * sizeof(arrays[0]));
-	    map = vbo->map_vp_none;
-	    break;
-	case VP_NV:
-	case VP_ARB:
-	    /* The aliasing of attributes for NV vertex programs has already
-	     * occurred.  NV vertex programs cannot access material values,
-	     * nor attributes greater than VERT_ATTRIB_TEX7.
-	     */
-	    memcpy(arrays,      vbo->legacy_currval,  16 * sizeof(arrays[0]));
-	    memcpy(arrays + 16, vbo->generic_currval, 16 * sizeof(arrays[0]));
-	    map = vbo->map_vp_arb;
-	    break;
-	default:
-	    ASSERT(0);
-	    return;
-    }
+    map = vbo_bind_current_arrays(ctx, arrays);
+    if (!map)
+        return;
 
     for (attr = 0; attr < VERT_ATTRIB_MAX; attr++) {
 	GLuint src = map[attr];
