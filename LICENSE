@@ -1,6 +1,11 @@
-This repository contains Mesa libraries.  The examples directory, if present,
-contains additional 3rd party codes.  Check each source code file for specific
+This repository contains a substantially modified derivative of the Mesa 7.0
+software rasterizer.  The repository history records the changes made after
+the original source import.  Those changes are distributed under the
+applicable licenses identified below unless an individual file states other
 terms.
+
+The examples directory, if present, contains additional 3rd party codes.
+Check each source code file for specific terms.
 
 The default Mesa license is:
 
