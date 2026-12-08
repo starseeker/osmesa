@@ -35,24 +35,24 @@
 #endif
 
 #if defined(_MSC_VER)
-#  define COMPILER_DLLEXPORT __declspec(dllexport)
-#  define COMPILER_DLLIMPORT __declspec(dllimport)
+#  define OSMESA_DLLEXPORT __declspec(dllexport)
+#  define OSMESA_DLLIMPORT __declspec(dllimport)
 #  define GLAPIENTRY __stdcall
 #elif defined(__GNUC__) || defined(__clang__)
-#  define COMPILER_DLLEXPORT __attribute__ ((visibility ("default")))
-#  define COMPILER_DLLIMPORT __attribute__ ((visibility ("default")))
+#  define OSMESA_DLLEXPORT __attribute__ ((visibility ("default")))
+#  define OSMESA_DLLIMPORT __attribute__ ((visibility ("default")))
 #else
-#  define COMPILER_DLLEXPORT
-#  define COMPILER_DLLIMPORT
+#  define OSMESA_DLLEXPORT
+#  define OSMESA_DLLIMPORT
 #endif
 
 #ifndef GL_EXPORT
 #  if defined(GL_DLL_EXPORTS) && defined(GL_DLL_IMPORTS)
 #    error "Only GL_DLL_EXPORTS or GL_DLL_IMPORTS can be defined, not both."
 #  elif defined(GL_DLL_EXPORTS)
-#    define GLAPI COMPILER_DLLEXPORT
+#    define GLAPI OSMESA_DLLEXPORT
 #  elif defined(GL_DLL_IMPORTS)
-#    define GLAPI COMPILER_DLLIMPORT
+#    define GLAPI OSMESA_DLLIMPORT
 #  else
 #    define GLAPI
 #  endif
